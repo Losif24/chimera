@@ -202,12 +202,27 @@ def slug(root: Path) -> str:
     return clean.strip("_") or "proyecto"
 
 
+def _con_reintentos(accion):
+    """En Windows, leer el registro mientras otro lo reemplaza (el launcher y
+    ANÁLISIS, o un hilo) da «Acceso denegado» un instante. Se reintenta: leerlo
+    como vacío y guardarlo después borraría la biblioteca entera."""
+    for intento in range(40):
+        try:
+            return accion()
+        except PermissionError:
+            if intento == 39:
+                raise
+            time.sleep(0.025)
+
+
 def _load() -> dict[str, dict]:
     if not REGISTRY_FILE.exists():
         return {}
     try:
-        data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(_con_reintentos(lambda: REGISTRY_FILE.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError:
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -218,7 +233,7 @@ def _save(data: dict[str, dict]) -> None:
     tmp = REGISTRY_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False),
                    encoding="utf-8")
-    os.replace(tmp, REGISTRY_FILE)
+    _con_reintentos(lambda: os.replace(tmp, REGISTRY_FILE))
 
 
 def _project(raw: dict) -> Project:

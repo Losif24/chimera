@@ -70,6 +70,26 @@ def pick_asset(release: dict) -> dict | None:
     return None
 
 
+_QUE_CAMBIA = re.compile(r"^#{2,3}\s*(?:Cambios|Qué cambia)\s*$(.*?)(?=^#{1,3}\s|\Z)", re.M | re.S)
+
+
+def resumen_notas(cuerpo: str) -> str:
+    """Lo que enseña el launcher de unas notas de GitHub: la lista «Cambios»
+    («Qué cambia» en las notas anteriores).
+
+    Las notas llevan banner, insignias y capturas en HTML; el texto Markdown de
+    Qt no entiende ese HTML (la lista salía en blanco) y las imágenes remotas
+    las pinta a tamaño completo, desbordando la página."""
+    texto = cuerpo or ""
+    seccion = _QUE_CAMBIA.search(texto)
+    if seccion:
+        texto = seccion.group(1)
+    texto = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", texto)
+    texto = re.sub(r"<details>.*?</details>", "", texto, flags=re.S)
+    texto = re.sub(r"<[^>]+>", "", texto)
+    return re.sub(r"\n{3,}", "\n\n", texto).strip()
+
+
 def parse_history(releases: list, current: str = __version__) -> list[dict]:
     """Las versiones instalables, la más nueva primero: sin borradores ni
     releases que no traigan instalador."""
@@ -84,7 +104,7 @@ def parse_history(releases: list, current: str = __version__) -> list[dict]:
         out.append({
             "version": version,
             "date": (release.get("published_at") or "")[:10],
-            "notes": release.get("body") or "",
+            "notes": resumen_notas(release.get("body") or ""),
             "sizeMb": round(asset["size"] / 1_048_576, 1),
             "installed": compare(version, current) == 0,
             "newer": compare(version, current) > 0,
@@ -209,7 +229,7 @@ class Updater(QObject):
     def apply_release(self, release: dict) -> None:
         """Separado de la red para poder probarlo con un JSON cualquiera."""
         self._latest = str(release.get("tag_name", "")).lstrip("vV")
-        self._notes = release.get("body") or ""
+        self._notes = resumen_notas(release.get("body") or "")
         self._published = (release.get("published_at") or "")[:10]
         asset = pick_asset(release)
         if not self._latest or not is_newer(self._latest):

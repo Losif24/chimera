@@ -1,3 +1,26 @@
+<p align="center"><img src="packaging/escaparate/banner.png" alt="Chimera" width="100%"></p>
+
+<p align="center">
+  <a href="https://github.com/Losif24/chimera-releases/releases/latest"><img src="https://img.shields.io/github/v/release/Losif24/chimera-releases?style=for-the-badge&label=versi%C3%B3n&color=C9A45C" alt="última versión"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 y 11">
+  <img src="https://img.shields.io/badge/Python-3.13-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/QML-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="QML y Qt 6">
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="packaging/escaparate/launcher.png" alt="Launcher"><p align="center"><sub><b>Launcher</b></sub></p></td>
+    <td width="50%"><img src="packaging/escaparate/code.png" alt="Editor CODE"><p align="center"><sub><b>Editor CODE</b></sub></p></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="packaging/escaparate/analisis.png" alt="Grafo de dependencias en ANÁLISIS"><p align="center"><sub><b>Grafo de dependencias en ANÁLISIS</b></sub></p></td>
+    <td width="50%"><img src="packaging/escaparate/proyecto.png" alt="Explorador de proyectos"><p align="center"><sub><b>Explorador de proyectos</b></sub></p></td>
+  </tr>
+</table>
+
+<p align="center"><sub>Lenguajes compatibles</sub><br><img src="https://skillicons.dev/icons?i=cpp,py,cs,js,ts,java,kotlin,go,rust,swift,dart,php,ruby&perline=13" alt="C/C++, Python, C#, JavaScript, TypeScript, Java, Kotlin, Go, Rust, Swift, Dart, PHP y Ruby"></p>
+<p align="center"><sub>Desarrollado con</sub><br><img src="https://skillicons.dev/icons?i=py,qt,windows" alt="Python, Qt/QML y Windows"></p>
+
 # Chimera
 
 El mapa que un proyecto se dibuja a sí mismo.
@@ -137,6 +160,9 @@ silencio cuando se le pide.
 commands\publicar.bat                    :: todo automático: detecta cambios, elige versión y publica
 commands\publicar.bat --simular          :: sólo enseña qué haría
 commands\publicar.bat -m "Mensaje"       :: con tu mensaje de commit (si no, se escribe solo)
+commands\publicar.bat -c "Un cambio" -c "Otro"   :: los cambios de la versión, sin preguntar
+commands\escaparate.bat --capturas       :: rehace banner y capturas y los sube a chimera-releases
+commands\escaparate.bat --notas          :: rehace también las notas de todas las releases
 commands\build_installer.bat             :: sólo construir y probar, sin subir nada
 commands\subir.bat "Mensaje del commit"  :: sólo el código, sin sacar versión
 ```
@@ -149,6 +175,26 @@ menor (1.1.0) si hay archivos .py/.qml nuevos o un commit que empieza por
 Antes de empezar comprueba Inno Setup, la rama, la sesión de `gh`, que no haya
 commits en GitHub sin bajar y que ningún `.exe` de `dist` esté abierto; si algo
 falla antes del commit, la versión de `__init__.py` vuelve a la de antes.
+
+**Los cambios, a mano.** En una terminal, `publicar` pide los cambios de la versión:
+un cambio por línea y una línea vacía para acabar (Enter directo usa los
+automáticos). Van al commit, a las notas de la release y a
+`packaging/escaparate/cambios.json`, de donde `escaparate --notas` las rehace.
+
+**El escaparate.** Las notas de cada release llevan el banner, las insignias,
+«Cambios», «Visualización», la instalación y la huella; el README público,
+además, los iconos de los lenguajes que entiende. Las imágenes salen del
+programa de verdad con proyectos de demostración
+(`packaging/escaparate/capturas.py`: el launcher por GPU en una ventana oculta,
+CODE y ANÁLISIS sin pantalla) y viven en `escaparate/` de chimera-releases. El
+launcher sólo enseña de esas notas la lista «Cambios» (`resumen_notas` en
+`ui/updater.py`): su texto Markdown no entiende el HTML y pintaría las capturas
+a tamaño completo.
+
+Los avisos `QFontDatabase: Cannot find font directory` y `This plugin does not
+support raise()` eran de las ventanas de prueba sin pantalla (`offscreen`), no
+del programa: las pruebas apuntan `QT_QPA_FONTDIR` a las fuentes de Windows y
+los `.exe` de prueba arrancan sin consola, así que ya no salen.
 
 Hace falta Inno Setup 6 y `gh` con sesión iniciada (`gh auth login`).
 

@@ -184,6 +184,25 @@ class Actualizador(unittest.TestCase):
         self.assertEqual(u2.state, "available")
 
 
+class NotasEnElLauncher(unittest.TestCase):
+    def test_solo_la_lista_de_cambios_sin_html_ni_imagenes(self):
+        import importlib.util
+        ruta = Path(__file__).resolve().parents[1] / "commands" / "publicar.py"
+        spec = importlib.util.spec_from_file_location("publicar_notas", ruta)
+        publicar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(publicar)
+        cuerpo = publicar.notas_release("9.0.0", ["Pestañas fijas", "Arregla el cursor"], sha256="ab" * 32)
+        self.assertEqual(updater.resumen_notas(cuerpo), "- Pestañas fijas\n- Arregla el cursor")
+
+    def test_notas_antiguas_y_sin_seccion(self):
+        self.assertEqual(updater.resumen_notas("## Chimera 1.0\n\n### Qué cambia\n- A\n- B\n\n### Commits\n- x"),
+                         "- A\n- B")
+        self.assertEqual(updater.resumen_notas("## Cambios\n\n- C\n\n## Visualización\n<table></table>"), "- C")
+        self.assertEqual(updater.resumen_notas('<p align="center"><img src="x.png"></p>\n\nTexto ![i](y.png) suelto'),
+                         "Texto  suelto")
+        self.assertEqual(updater.resumen_notas(""), "")
+
+
 class VolverAtras(unittest.TestCase):
     def setUp(self):
         self._dir = Path(tempfile.mkdtemp(prefix="rq_hist_"))

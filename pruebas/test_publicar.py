@@ -71,12 +71,37 @@ class Textos(unittest.TestCase):
         self.assertEqual(publicar.mensaje_automatico(plan, {"ui/updater.py", "ui/terminal.py", "cli/main.py"}),
                          "Chimera 1.0.1: cambios en el launcher, CODE y la línea de órdenes")
 
-    def test_notas_sin_areas_internas(self):
-        notas = publicar.notas_automaticas("1.0.1", "Chimera 1.0.1: cambios en el launcher",
-                                           {"ui/qml/LauncherApp.qml", "pruebas/test_x.py"}, ["Vuelve la fuente"])
-        self.assertIn("- El launcher", notas)
+    def test_notas_automaticas_sin_areas_internas(self):
+        notas = publicar.notas_release("1.0.1", [], {"ui/qml/LauncherApp.qml", "pruebas/test_x.py"},
+                                       ["Vuelve la fuente", "Chimera 1.0.0: cambios en CODE"])
+        self.assertIn("- Mejoras en el launcher", notas)
         self.assertNotIn("pruebas", notas)
         self.assertIn("- Vuelve la fuente", notas)
+        self.assertNotIn("Chimera 1.0.0: cambios", notas)
+
+    def test_notas_con_cambios_a_mano_banner_capturas_y_huella(self):
+        notas = publicar.notas_release("1.3.0", ["Pestañas fijas en CODE"], {"ui/app.py"}, [],
+                                       "ChimeraSetup-1.3.0.exe", "ab" * 32)
+        self.assertIn("- Pestañas fijas en CODE", notas)
+        self.assertNotIn("Mejoras en", notas)
+        self.assertIn("## Cambios", notas)
+        self.assertIn("## Visualización", notas)
+        self.assertIn(f"{publicar.ESCAPARATE}/banner.png", notas)
+        for nombre, _ in publicar.CAPTURAS:
+            self.assertIn(f"{publicar.ESCAPARATE}/{nombre}.png", notas)
+        self.assertIn("versi%C3%B3n-1.3.0", notas)
+        self.assertIn("ab" * 32, notas)
+
+    def test_cambios_escritos_en_la_terminal(self):
+        respuestas = iter(["- arregla el cursor", "  nueva vista de capas ", ""])
+        cambios = publicar.pedir_cambios(lambda _prompt: next(respuestas), lambda *_: None)
+        self.assertEqual(cambios, ["Arregla el cursor", "Nueva vista de capas"])
+        self.assertEqual(publicar.pedir_cambios(lambda _prompt: "", lambda *_: None), [])
+        plan = {"accion": "publicar", "version": "1.3.0"}
+        self.assertEqual(publicar.mensaje_con_cambios(plan, cambios),
+                         "Chimera 1.3.0: arregla el cursor (y 1 cambio más)")
+        self.assertEqual(publicar.mensaje_con_cambios({"accion": "codigo"}, ["Mejora el README."]),
+                         "Mejora el README")
 
 
 if __name__ == "__main__":

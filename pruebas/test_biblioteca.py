@@ -185,6 +185,26 @@ class Registro(RegistroPropio):
         finally:
             shutil.rmtree(otra, ignore_errors=True)
 
+    def test_leer_mientras_otro_guarda_no_pierde_la_biblioteca(self):
+        """Un hilo guarda sin parar y otro lee: ninguna lectura puede salir vacía."""
+        import threading
+        parar = threading.Event()
+
+        def guardar():
+            while not parar.is_set():
+                registry.rename("Demo", "Demo2")
+                registry.rename("Demo2", "Demo")
+
+        hilo = threading.Thread(target=guardar)
+        hilo.start()
+        try:
+            vistas = [len(registry.all_projects()) for _ in range(300)]
+        finally:
+            parar.set()
+            hilo.join()
+        self.assertEqual(set(vistas), {2})
+        self.assertIsNotNone(registry.get("Demo"))
+
     def test_buscar_sin_mayusculas(self):
         self.assertEqual(registry.find("demo").name, "Demo")
         self.assertIsNone(registry.find("nada"))

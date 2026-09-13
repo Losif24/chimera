@@ -4,6 +4,7 @@ publicar.py — publicar Chimera sin pensar en versiones.
     python commands\\publicar.py                    detecta los cambios, elige la versión y publica
     python commands\\publicar.py --simular          sólo enseña lo que haría
     python commands\\publicar.py -m "Mensaje"       con tu mensaje de commit
+    python commands\\publicar.py -c "Un cambio" -c "Otro"   los cambios de la versión, sin preguntar
     python commands\\publicar.py --menor | --mayor  fuerza el tipo de salto
     python commands\\publicar.py 2.0.0              fuerza una versión concreta
     python commands\\publicar.py --solo-instalador  construir y probar, sin subir nada
@@ -18,6 +19,11 @@ Cómo decide, contra la última versión publicada (la release de
   archivos .py/.qml nuevos o un commit que empieza por «nuevo», «añade» o
   «feat»; mayor sólo con --mayor. Si `__init__.py` ya dice una versión más
   alta que la publicada, usa ésa.
+
+En una terminal pregunta qué cambia (una línea por cambio; Enter directo usa
+los automáticos). Esos cambios van a las notas de la release —con el banner, las
+capturas y los iconos de `packaging/escaparate/`— y a `cambios.json`, para que
+`commands/escaparate.py` pueda rehacer las notas sin perderlos.
 
 Después: pruebas → los tres .exe → arranque de prueba de cada uno → instalador
 → commit y etiqueta (con tu usuario de git) → release pública → comprobación de
@@ -48,6 +54,11 @@ ISCC_CANDIDATES = (
 )
 VERSION_RE = re.compile(r'__version__\s*=\s*"([^"]+)"')
 LIMITE_GITHUB = 95 * 1024 * 1024          # GitHub rechaza archivos de más de 100 MB
+#: Banner y capturas, servidos desde el repositorio público (ver `commands/escaparate.py`).
+ESCAPARATE = f"https://raw.githubusercontent.com/{RELEASES_REPO}/main/escaparate"
+CAPTURAS = (("launcher", "Launcher"), ("code", "Editor CODE"), ("analisis", "Grafo de dependencias en ANÁLISIS"),
+            ("proyecto", "Explorador de proyectos"))
+CAMBIOS_JSON = ROOT / "packaging" / "escaparate" / "cambios.json"
 
 #: Lo que va dentro del instalador: si cambia algo de aquí, hay versión nueva.
 PROGRAMA = ("chimera.py", "__init__.py", "__main__.py", "entrega_rapida.py", "cli/", "core/", "render/", "report/",
@@ -68,6 +79,7 @@ AREAS = (
     ("el indexado de proyectos", ("core/",)),
     ("la línea de órdenes", ("cli/", "chimera.py", "__main__.py")),
     ("la identidad visual", ("icon/", "resources/", "packaging/identidad/")),
+    ("el escaparate de GitHub", ("packaging/escaparate/",)),
     ("el instalador", ("installer/", "packaging/chimera.spec")),
     ("las pruebas", ("pruebas/",)),
     ("la publicación", ("commands/",)),
@@ -233,14 +245,95 @@ def mensaje_automatico(plan: dict, archivos) -> str:
     return f"Chimera {plan['version']}: cambios en {texto}"
 
 
-def notas_automaticas(version: str, mensaje: str, archivos, commits: list[str]) -> str:
-    partes = [f"## Chimera {version}", "", mensaje, ""]
-    lista = [a for a in areas(archivos) if a not in ("las pruebas", "la publicación", "la documentación")]
-    if lista:
-        partes += ["### Qué cambia", *[f"- {a[0].upper() + a[1:]}" for a in lista], ""]
-    if commits:
-        partes += ["### Commits", *[f"- {c}" for c in commits], ""]
+#: Lo que no le interesa a quien descarga el instalador.
+_INTERNAS = ("las pruebas", "la publicación", "la documentación", "el escaparate de GitHub")
+
+
+def insignias(version: str | None = None) -> str:
+    etiquetas = []
+    if version:
+        etiquetas.append(f'<img src="https://img.shields.io/badge/versi%C3%B3n-{version}-C9A45C?style=for-the-badge" '
+                         f'alt="versión {version}">')
+    etiquetas += [
+        '<img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 y 11">',
+        '<img src="https://img.shields.io/badge/Python-3.13-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python">',
+        '<img src="https://img.shields.io/badge/QML-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="QML y Qt 6">',
+    ]
+    return '<p align="center">\n  ' + "\n  ".join(etiquetas) + "\n</p>"
+
+
+def galeria(base: str = ESCAPARATE) -> str:
+    filas = []
+    for i in range(0, len(CAPTURAS), 2):
+        celdas = "".join(
+            f'\n    <td width="50%"><img src="{base}/{nombre}.png" alt="{titulo}">'
+            f'<p align="center"><sub><b>{titulo}</b></sub></p></td>'
+            for nombre, titulo in CAPTURAS[i:i + 2])
+        filas.append(f"  <tr>{celdas}\n  </tr>")
+    return "<table>\n" + "\n".join(filas) + "\n</table>"
+
+
+def notas_release(version: str, cambios: list[str], archivos=(), commits=(),
+                  instalador: str | None = None, sha256: str | None = None) -> str:
+    """Las notas de la release: banner, insignias, cambios, capturas e instalación.
+    Sin cambios escritos a mano se nombran las zonas tocadas del programa."""
+    if not cambios:
+        cambios = [f"Mejoras en {a}" for a in areas(archivos) if a not in _INTERNAS]
+        cambios += [c for c in commits if not re.match(r"(Chimera \d|Actualiza )", c)]
+    instalador = instalador or f"ChimeraSetup-{version}.exe"
+    partes = [
+        f'<p align="center"><img src="{ESCAPARATE}/banner.png" alt="Chimera" width="100%"></p>',
+        "", insignias(version), "",
+        "## Cambios", "", *[f"- {c}" for c in (cambios or ["Correcciones y mejoras menores"])], "",
+        "## Visualización", "", galeria(), "",
+        "## Instalación", "",
+        f"1. Descarga **`{instalador}`** desde la sección *Assets*, al final de esta página.",
+        "2. Ejecuta el instalador. Se instala para tu usuario y no requiere permisos de administrador.",
+        "3. Si ya tienes Chimera, no necesitas descargar nada: el launcher te avisará y se actualizará.", "",
+        "Una vez instalado, puedes abrirlo desde <kbd>Win</kbd> + <kbd>R</kbd> o desde cualquier terminal "
+        "con `ch`, `ch-code .` o `ch-an .`.", "",
+    ]
+    if sha256:
+        partes += ["<details>", "<summary>Verificar la integridad del instalador (SHA-256)</summary>", "",
+                   f"`{sha256}`", "</details>", ""]
+    partes += ['<p align="center"><sub>Desarrollado con</sub><br>'
+               '<img src="https://skillicons.dev/icons?i=py,qt,windows" alt="Python, Qt/QML y Windows"></p>']
     return "\n".join(partes)
+
+
+def pedir_cambios(leer=input, mostrar=print) -> list[str]:
+    """Los cambios escritos en la terminal: uno por línea, línea vacía para acabar."""
+    mostrar("\n  \033[1mCambios de esta versión\033[0m: escribe uno por línea y deja una vacía para terminar.")
+    mostrar("  (Enter directo: se usan los cambios automáticos)")
+    cambios = []
+    while True:
+        try:
+            linea = leer("  • ")
+        except EOFError:
+            break
+        linea = linea.strip().lstrip("-•*").strip()
+        if not linea:
+            break
+        cambios.append(linea[0].upper() + linea[1:])
+    return cambios
+
+
+def mensaje_con_cambios(plan: dict, cambios: list[str]) -> str:
+    primero = cambios[0].rstrip(".")
+    resto = f" (y {len(cambios) - 1} cambio{'s' if len(cambios) > 2 else ''} más)" if len(cambios) > 1 else ""
+    if plan["accion"] == "codigo":
+        return primero + resto
+    return f"Chimera {plan['version']}: {primero[0].lower() + primero[1:]}{resto}"
+
+
+def guardar_cambios(version: str, cambios: list[str]) -> None:
+    try:
+        datos = json.loads(CAMBIOS_JSON.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        datos = {}
+    datos[version] = cambios
+    CAMBIOS_JSON.parent.mkdir(parents=True, exist_ok=True)
+    CAMBIOS_JSON.write_text(json.dumps(datos, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 # ── comprobaciones previas ──────────────────────────────────────────────────
@@ -326,12 +419,16 @@ def probar_exes() -> None:
     for exe, rol in zip(EXES, ("launcher", "code", "analysis")):
         home = Path(tempfile.mkdtemp(prefix="chimera_publicar_"))
         env = {**os.environ, "CHIMERA_HOME": str(home), "QT_QPA_PLATFORM": "offscreen",
-               "CHIMERA_SMOKE_MS": "4000"}
+               "CHIMERA_SMOKE_MS": "4000", "CHIMERA_SIN_RED": "1", "CHIMERA_SIN_RESERVA": "1",
+               "QT_QPA_FONTDIR": os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")}
         # «gui» explícito: desde una consola y sin argumentos, Chimera.exe
         # enseña la ayuda y sale con 0 sin abrir nada (prueba en falso).
         args = [str(ROOT / "dist" / "Chimera" / exe)] + (["gui"] if rol == "launcher" else [])
         try:
-            r = correr(args, env=env, capturar=True, timeout=120)
+            # Sin consola que heredar: lo que cuente Qt va a su registro (que se
+            # revisa abajo) y no ensucia esta salida.
+            r = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, timeout=120,
+                               creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
         except subprocess.TimeoutExpired:
             falla(f"{exe} no terminó en 2 minutos.")
         registro = home / "logs" / f"{rol}.log"
@@ -357,11 +454,11 @@ def instalador(version: str) -> Path:
     return salida
 
 
-def commit(mensaje: str) -> bool:
+def commit(mensaje: str, cuerpo: str = "") -> bool:
     git("add", "-A")
     if git("diff", "--cached", "--quiet").returncode == 0:
         return False
-    if git("commit", "-q", "-m", mensaje).returncode:
+    if git("commit", "-q", "-m", mensaje, *(["-m", cuerpo] if cuerpo else [])).returncode:
         falla("git commit falló.")
     return True
 
@@ -437,6 +534,9 @@ def main() -> int:
     parser.add_argument("version", nargs="?", help="fuerza una versión x.y.z")
     parser.add_argument("-m", "--mensaje", help="mensaje del commit (por defecto se escribe solo)")
     parser.add_argument("--notas-archivo", help="archivo .md con las notas de la release")
+    parser.add_argument("-c", "--cambio", action="append", default=[],
+                        help="un cambio de esta versión (se puede repetir); así no pregunta")
+    parser.add_argument("--sin-preguntar", action="store_true", help="no preguntar los cambios en la terminal")
     salto = parser.add_mutually_exclusive_group()
     salto.add_argument("--parche", dest="salto", action="store_const", const="parche", help="fuerza x.y.Z+1")
     salto.add_argument("--menor", dest="salto", action="store_const", const="menor", help="fuerza x.Y+1.0")
@@ -472,7 +572,8 @@ def main() -> int:
     publicada, fuente = ultima_publicada()
     archivos, nuevos, commits = cambios_desde(publicada)
     plan = decidir(publicada, local, archivos, nuevos, commits, forzada, opciones.salto)
-    mensaje = opciones.mensaje or mensaje_automatico(plan, archivos)
+    cambios = [c.strip() for c in opciones.cambio if c.strip()]
+    mensaje = opciones.mensaje or (mensaje_con_cambios(plan, cambios) if cambios else mensaje_automatico(plan, archivos))
 
     paso("Qué hay que publicar")
     print(f"  Publicada: {publicada or '—'} ({fuente})  ·  en __init__.py: {local}")
@@ -491,10 +592,17 @@ def main() -> int:
     if opciones.simular:
         print("\n(simulación: no se ha tocado nada)")
         return 0
+    if (not cambios and not opciones.sin_preguntar and not opciones.notas_archivo
+            and sys.stdin is not None and sys.stdin.isatty()):
+        cambios = pedir_cambios()
+        if cambios and not opciones.mensaje:
+            mensaje = mensaje_con_cambios(plan, cambios)
+            print(f"  Commit:    {mensaje}")
+    cuerpo = "\n".join(f"- {c}" for c in cambios) if len(cambios) > 1 else ""
 
     if plan["accion"] == "codigo":
         paso("Subiendo el código")
-        if commit(mensaje):
+        if commit(mensaje, cuerpo):
             print(f"  ✓ commit: {mensaje}")
         subir_codigo(None)
         print(f"\n\033[1;32m✓ Código subido (sin versión nueva: sigue la {publicada}).\033[0m")
@@ -514,9 +622,11 @@ def main() -> int:
     if opciones.notas_archivo:
         notas = Path(opciones.notas_archivo).read_text(encoding="utf-8")
     else:
-        notas = notas_automaticas(version, mensaje, archivos, commits)
+        notas = notas_release(version, cambios, archivos, commits, setup.name, huella(setup))
+    if cambios:
+        guardar_cambios(version, cambios)
     paso("Commit, etiqueta y subida del código")
-    if commit(mensaje):
+    if commit(mensaje, cuerpo):
         print(f"  ✓ commit: {mensaje}")
     subir_codigo(version)
     print(f"  ✓ {RAMA} y v{version} en GitHub")

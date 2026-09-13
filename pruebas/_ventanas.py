@@ -156,12 +156,25 @@ def carga() -> None:
     (borrable / "src").mkdir(parents=True)
     (borrable / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
     cli(["index", str(borrable), "borrable"])
-    papelera, archivos_proyecto.mandar_a_papelera = archivos_proyecto.mandar_a_papelera, \
-        lambda ruta, ventana=0: shutil.rmtree(ruta)
+    def papelera_falsa(ruta, ventana=0):
+        # Recién indexado, Windows (antivirus, indexador) aún puede tener algún
+        # archivo abierto un instante: la Papelera de verdad espera, esto también.
+        for _ in range(30):
+            try:
+                shutil.rmtree(ruta)
+                return
+            except OSError:
+                time.sleep(0.1)
+        shutil.rmtree(ruta)
+
+    avisos_bridge: list[str] = []
+    v.bridge.notice.connect(avisos_bridge.append)
+    papelera, archivos_proyecto.mandar_a_papelera = archivos_proyecto.mandar_a_papelera, papelera_falsa
     try:
         js(v, "app.deleteProject('borrable')")
         check("proyecto: eliminar manda la carpeta a la Papelera",
-              esperar(5000, lambda: not borrable.exists()) and esperar(2000, lambda: registry.get("borrable") is None))
+              esperar(10000, lambda: not borrable.exists()) and esperar(3000, lambda: registry.get("borrable") is None),
+              " / ".join(avisos_bridge))
     finally:
         archivos_proyecto.mandar_a_papelera = papelera
     v.cerrar()

@@ -1,0 +1,25 @@
+{
+  "1.0.0": [
+    "Primera versión pública de Chimera, formada por tres aplicaciones que trabajan juntas: el launcher, el editor CODE y ANÁLISIS, para explorar las dependencias de un proyecto.",
+    "Instalación por usuario, sin permisos de administrador, con actualizaciones automáticas desde el launcher.",
+    "Nueva identidad visual basada en grabados de dominio público."
+  ],
+  "1.1.0": [
+    "Nuevos comandos `ch`, `ch-code` y `ch-an` para abrir Chimera desde <kbd>Win</kbd> + <kbd>R</kbd> o desde la terminal.",
+    "Nuevas opciones «Abrir con Chimera CODE» y «Analizar con Chimera» en el menú contextual del Explorador de Windows.",
+    "Desde la biblioteca ya es posible navegar por los archivos de un proyecto, renombrarlos, copiarlos o enviarlos a la Papelera, y abrir un archivo concreto en CODE.",
+    "Cada proyecto puede renombrarse, duplicarse, reubicarse o quitarse de la biblioteca sin salir del launcher.",
+    "Los atajos de teclado de CODE ahora son configurables. La terminal se abre con <kbd>Ctrl</kbd> + <kbd>Mayús</kbd> + <kbd>Ñ</kbd>.",
+    "Desde Novedades se puede volver a una versión anterior u omitir una actualización."
+  ],
+  "1.2.0": [
+    "Los archivos se abren mucho más rápido: de unos cinco segundos a menos de uno. CODE reutiliza el mismo proceso para todas sus ventanas y el launcher lo mantiene preparado en segundo plano.",
+    "`ch-code` y el menú contextual del Explorador envían el archivo directamente a CODE cuando ya está abierto.",
+    "Rediseño del cursor y de las guías de sangría, ahora más sobrios y fáciles de seguir.",
+    "La lista de archivos de cada proyecto es más compacta, y ya se puede eliminar un proyecto completo. Se envía a la Papelera después de confirmar su nombre.",
+    "El launcher se minimiza automáticamente al abrir un archivo desde la biblioteca."
+  ],
+  "1.2.1": [
+    "Mejora en la descripcion del proyecto"
+  ]
+}

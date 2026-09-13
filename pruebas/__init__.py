@@ -21,3 +21,11 @@ lo que se rompe no suele ser una función, es el acuerdo entre dos — el escán
 guarda `.model` y el que resuelve espera `model.py`, y cada uno por separado
 está perfecto.
 """
+import os
+import sys
+
+# Las ventanas de prueba van sin pantalla (`offscreen`), y esa plataforma busca
+# las fuentes en la carpeta de Qt, que ya no trae ninguna: sin esto cada proceso
+# avisa «QFontDatabase: Cannot find font directory». Las de Windows sirven igual.
+if sys.platform == "win32":
+    os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
