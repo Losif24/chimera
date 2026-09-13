@@ -421,7 +421,7 @@ ApplicationWindow {
     // Los del menú Archivo, con las teclas de VS Code.
     Shortcut { sequences: root.atajo("archivo.nuevo"); onActivated: root.newUntitled() }
     Shortcut { sequences: root.atajo("archivo.nuevoEnCarpeta"); onActivated: if (!root._nothingOpen) root._newEntry("file") }
-    Shortcut { sequences: root.atajo("ventana.nueva"); onActivated: app.newWindow() }
+    Shortcut { sequences: root.atajo("ventana.nueva"); onActivated: ipc.send("code", { cmd: "newWindow" }) }
     Shortcut { sequences: root.atajo("analisis.ver"); onActivated: root.openInAnalysis() }
     Shortcut { sequences: root.atajo("archivo.abrir"); onActivated: root.showOpenFile() }
     Shortcut { sequences: root.atajo("carpeta.abrir"); onActivated: openFolderDialog.open() }
@@ -946,7 +946,7 @@ ApplicationWindow {
         // se ve una terminal muerta en vez de volver a arrancar sola.
         root.terminalOpen = false;
         root.closed();
-        if (root._quitAfterClose) Qt.quit();
+        if (root._quitAfterClose) ipc.cerrarTodas();
     }
 
     function _projectRoot() {
@@ -1113,7 +1113,7 @@ ApplicationWindow {
                             enabled: !root._nothingOpen
                             onTriggered: root._newEntry("folder")
                         }
-                        MenuAction { text: "Nueva ventana"; hint: root.textoAtajo("ventana.nueva"); onTriggered: app.newWindow() }
+                        MenuAction { text: "Nueva ventana"; hint: root.textoAtajo("ventana.nueva"); onTriggered: ipc.send("code", { cmd: "newWindow" }) }
                         MenuLine {}
                         MenuAction { text: "Abrir archivo…"; hint: root.textoAtajo("archivo.abrir"); onTriggered: root.showOpenFile() }
                         MenuAction { text: "Abrir carpeta…"; hint: root.textoAtajo("carpeta.abrir"); onTriggered: openFolderDialog.open() }

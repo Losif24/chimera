@@ -83,17 +83,46 @@ class Tocar(Carpeta):
         with self.assertRaises(ValueError):
             archivos.crear(self.raiz, "", "main.py", False)
 
-    def test_papelera_por_qt_y_nunca_la_raiz(self):
-        with mock.patch.object(archivos.QFile, "moveToTrash", return_value=(True, "")) as papelera:
-            archivos.a_papelera(self.raiz, "paquete/util.py")
-        papelera.assert_called_once_with(str(self.raiz.resolve() / "paquete" / "util.py"))
-        with self.assertRaises(ValueError):
-            archivos.a_papelera(self.raiz, "")
-        with self.assertRaises(ValueError):
-            archivos.a_papelera(self.raiz, "no_existe.py")
-        with mock.patch.object(archivos.QFile, "moveToTrash", return_value=(False, "")):
+    def test_papelera_nunca_la_raiz_ni_lo_que_no_existe(self):
+        with mock.patch.object(archivos, "mandar_a_papelera") as papelera:
+            archivos.a_papelera(self.raiz, "paquete/util.py", 1234)
+            papelera.assert_called_once_with(self.raiz.resolve() / "paquete" / "util.py", 1234)
             with self.assertRaises(ValueError):
-                archivos.a_papelera(self.raiz, "main.py")
+                archivos.a_papelera(self.raiz, "")
+            with self.assertRaises(ValueError):
+                archivos.a_papelera(self.raiz, "no_existe.py")
+
+    def test_eliminar_el_proyecto_entero_pero_no_carpetas_del_sistema(self):
+        with mock.patch.object(archivos, "mandar_a_papelera") as papelera:
+            archivos.eliminar_proyecto(self.raiz)
+            papelera.assert_called_once_with(self.raiz.resolve(), 0)
+            for prohibida in (Path.home(), Path(Path.home().anchor)):
+                with self.assertRaises(ValueError, msg=str(prohibida)):
+                    archivos.eliminar_proyecto(prohibida)
+            with self.assertRaises(ValueError):
+                archivos.eliminar_proyecto(self.raiz / "no_existe")
+            self.assertEqual(papelera.call_count, 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_la_llamada_a_windows_esta_bien_armada(self):
+        """Con una COPIA (no toca la Papelera): si la estructura estuviera mal,
+        Windows no encontraría el origen ni el destino."""
+        destino = self.raiz / "destino"
+        destino.mkdir()
+        codigo, cancelado = archivos._shfileop(archivos._FO_COPY, self.raiz / "main.py", destino, 0,
+                                               archivos._FOF_SILENT | archivos._FOF_NOCONFIRMATION
+                                               | archivos._FOF_NOERRORUI | archivos._FOF_NOCONFIRMMKDIR)
+        self.assertEqual((codigo, cancelado), (0, False))
+        self.assertEqual((destino / "main.py").read_text(encoding="utf-8"), "print(1)\n")
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_si_windows_no_puede_se_dice(self):
+        with mock.patch.object(archivos, "_shfileop", return_value=(0x78, False)):
+            with self.assertRaises(ValueError):
+                archivos.mandar_a_papelera(self.raiz / "main.py")
+        with mock.patch.object(archivos, "_shfileop", return_value=(0, True)):
+            with self.assertRaisesRegex(ValueError, "Cancelado"):
+                archivos.mandar_a_papelera(self.raiz / "main.py")
 
 
 class Copiar(Carpeta):

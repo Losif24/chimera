@@ -211,7 +211,9 @@ class CodeHighlighter(QSyntaxHighlighter):
     #: Como fondo de carácter costaba ~1,3 s por fotograma en un archivo de
     #: 17.248 líneas (el editor dibuja el documento entero); pintado desde
     #: `indentGuides` sólo existe para las líneas que se ven.
-    _INDENT_ALPHA = 0x30
+    #: Ahora sólo tiñe el hilo de UN píxel del bloque del cursor (el resto
+    #: de guías son grises casi invisibles): con un 19 % no se veía.
+    _INDENT_ALPHA = 0x99
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
@@ -546,7 +548,7 @@ class CodeHighlighter(QSyntaxHighlighter):
                     continue
                 if run is not None:
                     runs.append(run)
-                open_runs[level] = {"x": x, "w": w, "line": n + 1, "rows": 1,
+                open_runs[level] = {"x": x, "w": w, "line": n + 1, "rows": 1, "level": level,
                                     "color": self._indent_colors[level % len(self._indent_colors)]}
         runs.extend(open_runs.values())
         return runs

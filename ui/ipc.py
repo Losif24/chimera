@@ -14,11 +14,7 @@ acepta conexiones, pero su mutex sigue ahí, así que nadie la da por cerrada.
 """
 from __future__ import annotations
 
-import getpass
-import hashlib
 import json
-import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -27,7 +23,13 @@ import shiboken6
 from PySide6.QtCore import Property, QObject, QProcess, Signal, Slot
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-ROLES = ("launcher", "code", "analysis")
+from ..entrega_rapida import RESERVA as _RESERVA
+from ..entrega_rapida import nombre_tuberia
+
+#: Un CODE preparado de fondo por el launcher, sin candado de «code»: se
+#: queda con él (y enseña su ventana ya creada) al primer encargo.
+RESERVA = _RESERVA
+ROLES = ("launcher", "code", "analysis", RESERVA)
 
 #: El .exe de cada rol dentro de la carpeta instalada.
 EXE_NAMES = {
@@ -48,12 +50,8 @@ _ACK = b"ok"
 
 
 def server_name(role: str) -> str:
-    """Por usuario, para no cruzarse con otra sesión de Windows; y con
-    `CHIMERA_HOME` (las pruebas) aparte, para no hablar con la app real."""
-    user = re.sub(r"[^A-Za-z0-9_-]", "", getpass.getuser()) or "user"
-    home = os.environ.get("CHIMERA_HOME", "")
-    suffix = "-" + hashlib.sha1(home.encode("utf-8")).hexdigest()[:8] if home else ""
-    return f"chimera-{role}-{user}{suffix}"
+    """El mismo nombre que usa `entrega_rapida.py` (sin Qt)."""
+    return nombre_tuberia(role)
 
 
 def split_message(args: list[str]) -> tuple[list[str], dict | None]:
@@ -88,6 +86,8 @@ else:
 
 #: Los mutex tomados por este proceso: viven lo que viva él.
 _HELD: dict[str, int] = {}
+#: Los Hub cerrados (ver `Hub.close`).
+_CERRADOS: list = []
 
 
 def _mutex_name(role: str) -> str:
@@ -189,8 +189,10 @@ def launch(role: str, message: dict | None = None) -> bool:
 
 
 def send(role: str, message: dict) -> bool:
-    """Al rol abierto; si no lo está, lo arranca con el mensaje."""
-    return deliver(role, message) or launch(role, message)
+    """Al rol abierto; si no lo está, a la reserva de CODE o lo arranca."""
+    return (deliver(role, message)
+            or (role == "code" and not is_running("code") and deliver(RESERVA, message))
+            or launch(role, message))
 
 
 class Hub(QObject):
@@ -205,6 +207,7 @@ class Hub(QObject):
         self._initial = initial or {}
         self._server = QLocalServer(self)
         self._server.newConnection.connect(self._accept)
+        self._sockets: set = set()
 
     role = Property(str, lambda self: self._role, constant=True)
     #: El mensaje con el que se arrancó este proceso (vacío si ninguno).
@@ -225,6 +228,20 @@ class Hub(QObject):
         return True
 
     def close(self) -> None:
+        # Un Hub que ya atendió conexiones NO se puede destruir a mitad de
+        # programa: el recolector de Python lo borra cuando le toca y Qt
+        # revienta en el siguiente `processEvents` (2 de cada 15 vueltas,
+        # reproducido). Cerrado se queda vivo hasta salir: pesa nada.
+        _CERRADOS.append(self)
+        for sock in list(self._sockets):
+            if shiboken6.isValid(sock):
+                for signal in (sock.readyRead, sock.disconnected):
+                    try:
+                        signal.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+                sock.abort()
+        self._sockets.clear()
         self._server.close()
         _release(self._role)
 
@@ -250,9 +267,11 @@ class Hub(QObject):
 
             def closed(sock=sock, read=read):
                 read()
+                self._sockets.discard(sock)
                 if shiboken6.isValid(sock):
                     sock.deleteLater()
 
+            self._sockets.add(sock)
             sock.readyRead.connect(read)
             sock.disconnected.connect(closed)
             read()

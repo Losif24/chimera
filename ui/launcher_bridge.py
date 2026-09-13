@@ -7,6 +7,7 @@ siguen vivos. Por eso arranca rápido y no compite con ellos por las bases.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,8 @@ PREF_DEFAULTS = {
     "autoUpdate": "true",
     "backgroundDownload": "true",
     "selectedApp": "code",
+    "codeAlInstante": "true",       # CODE preparado de fondo (ver `ipc.RESERVA`)
+    "minimizarAlAbrirArchivo": "true",
 }
 
 #: Si una app no dice «lista» en este tiempo, se deja de esperar.
@@ -51,6 +54,8 @@ class LauncherBridge(QObject):
         self._hub = hub
         self._running = {role: False for role in APPS}
         self._launching: dict[str, float] = {}
+        self._inicio = time.monotonic()
+        self._ultima_reserva = -1e9
         self._poll = QTimer(self)
         self._poll.setInterval(1500)
         self._poll.timeout.connect(self.refreshRunning)
@@ -81,6 +86,19 @@ class LauncherBridge(QObject):
                     self.notice.emit(f"{_label(role)} no llegó a abrirse. Mira los registros.")
         if changed:
             self.appsChanged.emit()
+        self._mantener_reserva()
+
+    def _mantener_reserva(self) -> None:
+        """Con el launcher abierto y CODE cerrado, deja un CODE preparado de
+        fondo: abrir un archivo pasa de ~5 s a lo que tarda en enseñarse."""
+        if os.environ.get("CHIMERA_SIN_RESERVA") or self.pref("codeAlInstante") != "true":
+            return
+        ahora = time.monotonic()
+        if (self._running["code"] or "code" in self._launching or ahora - self._inicio < 3
+                or ahora - self._ultima_reserva < 45 or ipc.is_running(ipc.RESERVA)):
+            return
+        self._ultima_reserva = ahora
+        ipc.launch("code", {"cmd": "reserva"})
 
     @Slot(str, "QVariantMap", result=bool)
     def open(self, role: str, message: dict) -> bool:
@@ -91,6 +109,10 @@ class LauncherBridge(QObject):
         alive = ipc.is_running(role)
         if ipc.deliver(role, message):
             self.markReady(role)
+            return True
+        if role == "code" and not alive and ipc.deliver(ipc.RESERVA, message):
+            self._launching[role] = time.monotonic()
+            self.appsChanged.emit()
             return True
         # Abierta pero ocupada: la copia que se arranca le entrega el
         # encargo con paciencia y se va (ver `app.run`); no es un arranque.
@@ -114,6 +136,7 @@ class LauncherBridge(QObject):
         """Pide a CODE y ANÁLISIS que se cierren (CODE pregunta si hay cambios
         sin guardar). Devuelve los que estaban abiertos."""
         asked = [role for role in APPS if ipc.deliver(role, {"cmd": "quit"})]
+        ipc.deliver(ipc.RESERVA, {"cmd": "quit"})
         return asked
 
     @Slot(result=bool)
@@ -185,6 +208,8 @@ class LauncherBridge(QObject):
             _save_launcher_prefs(prefs)
         except OSError:
             return
+        if key == "codeAlInstante" and value != "true":
+            ipc.deliver(ipc.RESERVA, {"cmd": "quit"})
         self.prefsChanged.emit()
 
     # ── un proyecto por dentro (ver `archivos_proyecto.py`) ─────────────────
@@ -203,9 +228,19 @@ class LauncherBridge(QObject):
     def createEntry(self, raiz: str, rel_carpeta: str, nombre: str, carpeta: bool) -> dict:
         return self._intentar(lambda: {"rel": archivos.crear(raiz, rel_carpeta, nombre, carpeta)})
 
-    @Slot(str, str, result="QVariantMap")
-    def trashEntry(self, raiz: str, rel: str) -> dict:
-        return self._intentar(lambda: archivos.a_papelera(raiz, rel) or {})
+    @Slot(str, str)
+    def trashEntry(self, raiz: str, rel: str) -> None:
+        """En segundo plano: una carpeta grande tarda en ir a la Papelera."""
+        nombre = rel.rpartition("/")[2]
+        ventana = self._hwnd()
+        self._en_segundo_plano(lambda: archivos.a_papelera(raiz, rel, ventana),
+                               lambda _r: f"«{nombre}» está en la Papelera.", raiz)
+
+    @staticmethod
+    def _hwnd() -> int:
+        """La ventana del launcher, para que el aviso de Windows salga encima."""
+        ventana = QGuiApplication.focusWindow() or next(iter(QGuiApplication.topLevelWindows()), None)
+        return int(ventana.winId()) if ventana is not None else 0
 
     @staticmethod
     def _intentar(accion) -> dict:
@@ -250,12 +285,6 @@ class LauncherBridge(QObject):
                                lambda hechos: f"Pegado: {len(hechos)} elemento(s).", raiz)
 
     @Slot(str)
-    def openSingleFile(self, ruta: str) -> None:
-        """CODE sólo para este archivo, en una ventana aparte."""
-        if not ipc.launch("code", {"cmd": "soloArchivo", "path": ruta}):
-            self.notice.emit("No se encontró el ejecutable de CODE.")
-
-    @Slot(str)
     def revealInExplorer(self, ruta: str) -> None:
         if sys.platform == "win32":
             subprocess.Popen(["explorer", "/select,", str(Path(ruta))])
@@ -294,6 +323,24 @@ class LauncherBridge(QObject):
             pass
         self.libraryChanged.emit()
         return ""
+
+    @Slot(str)
+    def deleteProject(self, nombre: str) -> None:
+        """La carpeta del proyecto a la Papelera y fuera de la biblioteca."""
+        proyecto = registry.get(nombre)
+        if proyecto is None:
+            self.notice.emit("Ese proyecto ya no está en la biblioteca.")
+            return
+        raiz, ventana = proyecto.root_path, self._hwnd()
+        self.notice.emit(f"Mandando «{nombre}» a la Papelera…")
+
+        def trabajo():
+            archivos.eliminar_proyecto(raiz, ventana)
+            registry.forget(nombre)
+            self.libraryChanged.emit()
+
+        self._en_segundo_plano(trabajo, lambda _r: f"«{nombre}» está en la Papelera y fuera de la biblioteca.",
+                               str(raiz))
 
     @Slot(str, result=bool)
     def forgetProject(self, nombre: str) -> bool:

@@ -1431,22 +1431,69 @@ Item {
                 Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
             }
 
-            // El arcoíris de sangría: una columna por nivel, del paso de línea
-            // entero y fundida entre filas seguidas —como fondo de carácter
-            // dejaba una raya negra en cada interlineado—. Sólo lo visible.
-            Repeater {
-                model: {
+            // Las guías de sangría como hilos: una línea de un píxel por nivel,
+            // casi invisible y desvanecida en los extremos. Sólo se enciende
+            // la del bloque del cursor —con el color de su nivel, un nudo
+            // arriba y un codo abajo donde termina—; en la cabecera de un
+            // bloque (`def …:`) se enciende su cuerpo. Sólo lo visible.
+            Item {
+                id: guias
+                anchors.fill: parent
+                property color _tinta: theme.ink
+                readonly property color reposo: Qt.rgba(_tinta.r, _tinta.g, _tinta.b, 0.12)
+                readonly property var tramos: {
                     pane._guidesRevision; pane.lineHeight; pane.fontPx; pane.fontFamily;
                     if (!pane.indentRainbow || pane.path === "") return [];
                     return highlighter.indentGuides(gutter._firstLine - 1, gutter._visibleLines + 2);
                 }
-                delegate: Rectangle {
-                    required property var modelData
-                    x: editor.leftPadding + modelData.x
-                    y: editor.topPadding + (modelData.line - 1) * pane.lineHeight
-                    width: modelData.w
-                    height: modelData.rows * pane.lineHeight
-                    color: modelData.color
+                readonly property int activo: {
+                    var lista = guias.tramos, cur = pane.currentLine, niveles = 0, mejor = -1, i;
+                    for (i = 0; i < lista.length; i++) {
+                        if (lista[i].line <= cur && cur < lista[i].line + lista[i].rows) {
+                            niveles++;
+                            if (mejor < 0 || lista[i].level > lista[mejor].level) mejor = i;
+                        }
+                    }
+                    for (i = 0; i < lista.length; i++)
+                        if (lista[i].line === cur + 1 && lista[i].level === niveles) return i;
+                    return mejor;
+                }
+                Repeater {
+                    model: guias.tramos
+                    delegate: Item {
+                        id: hilo
+                        required property var modelData
+                        required property int index
+                        readonly property bool encendido: index === guias.activo
+                        property color tinta: encendido ? modelData.color : guias.reposo
+                        Behavior on tinta { ColorAnimation { duration: 140 } }
+                        readonly property real borde: Math.min(0.45, pane.lineHeight * 0.5 / Math.max(1, height))
+                        x: editor.leftPadding + Math.round(modelData.x)
+                        y: editor.topPadding + (modelData.line - 1) * pane.lineHeight
+                        width: 1
+                        height: modelData.rows * pane.lineHeight
+                        Rectangle {
+                            anchors.fill: parent
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: hilo.encendido ? hilo.tinta : "transparent" }
+                                GradientStop { position: hilo.borde; color: hilo.tinta }
+                                GradientStop { position: 1 - hilo.borde; color: hilo.tinta }
+                                GradientStop { position: 1; color: "transparent" }
+                            }
+                        }
+                        Rectangle {
+                            visible: hilo.encendido
+                            x: -2; y: -2
+                            width: 5; height: 5; radius: 2.5
+                            color: hilo.tinta
+                        }
+                        Rectangle {
+                            visible: hilo.encendido && hilo.modelData.rows > 1
+                            y: hilo.height - Math.round(pane.lineHeight * 0.5)
+                            width: Math.max(4, Math.round(pane.lineHeight * 0.35)); height: 1
+                            color: hilo.tinta
+                        }
+                    }
                 }
             }
 
@@ -1665,9 +1712,8 @@ Item {
                 height: monoMetrics.height
             }
 
-            // ── el caret: se desliza en vez de saltar, parpadea con un
-            // desvanecido en vez de encenderse/apagarse de golpe, y lleva
-            // un resplandor sutil detrás — pedido tal cual. Encima de
+            // ── el caret: una barra blanca simple (sin resplandor, pedido)
+            // que se desliza en vez de saltar y parpadea normal. Encima de
             // TODO lo demás de `body` a propósito: es lo primero que hay
             // que ver, no algo que una selección o un aviso puedan tapar.
             //
@@ -1681,26 +1727,15 @@ Item {
             // el primer tramo del movimiento —el que más se nota— sale más
             // rápido todavía.
             Rectangle {
-                id: caretGlow
-                visible: pane.path !== "" && editor.activeFocus
-                x: editor.x + editor.cursorRectangle.x - width / 2 + 1
-                y: editor.y + editor.cursorRectangle.y
-                width: 8
-                height: editor.cursorRectangle.height
-                radius: width / 2
-                color: pane.accentColor
-                opacity: 0.30 * caret.opacity
-                Behavior on x { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
-                Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
-            }
-            Rectangle {
                 id: caret
                 visible: pane.path !== "" && editor.activeFocus
                 x: editor.x + editor.cursorRectangle.x
                 y: editor.y + editor.cursorRectangle.y
                 width: 2
                 height: editor.cursorRectangle.height
-                color: pane.accentColor
+                // Blanco sobre fondo oscuro; con un tema claro, la tinta del tema.
+                property color _fondo: theme.surface
+                color: _fondo.hslLightness < 0.5 ? "#FFFFFF" : theme.ink
 
                 Behavior on x { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
                 Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
@@ -1709,13 +1744,10 @@ Item {
                     id: blink
                     running: caret.visible
                     loops: Animation.Infinite
-                    PauseAnimation { duration: 500 }
-                    NumberAnimation { target: caret; property: "opacity"
-                                      from: 1.0; to: 0.15; duration: 400
-                                      easing.type: Easing.InOutSine }
-                    NumberAnimation { target: caret; property: "opacity"
-                                      from: 0.15; to: 1.0; duration: 400
-                                      easing.type: Easing.InOutSine }
+                    PauseAnimation { duration: 530 }
+                    PropertyAction { target: caret; property: "opacity"; value: 0 }
+                    PauseAnimation { duration: 530 }
+                    PropertyAction { target: caret; property: "opacity"; value: 1 }
                 }
 
                 // Un caret que se apaga a media palabra molesta más de lo

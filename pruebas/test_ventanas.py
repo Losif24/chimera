@@ -26,7 +26,9 @@ RAPIDAS = bool(os.environ.get("CHIMERA_PRUEBAS_RAPIDAS"))
 def escenario(nombre: str, plataforma: str | None = "offscreen", timeout: int = 240) -> dict:
     home = Path(tempfile.mkdtemp(prefix=f"chimera_{nombre}_"))
     salida = home / "resultado.json"
-    env = {**os.environ, "CHIMERA_HOME": str(home), "CHIMERA_SIN_RED": "1", "PYTHONIOENCODING": "utf-8"}
+    # Sin CODE de reserva salvo en el escenario que lo prueba (lo quita él).
+    env = {**os.environ, "CHIMERA_HOME": str(home), "CHIMERA_SIN_RED": "1", "CHIMERA_SIN_RESERVA": "1",
+           "PYTHONIOENCODING": "utf-8"}
     env.pop("QT_QPA_PLATFORM", None)
     if plataforma:
         env["QT_QPA_PLATFORM"] = plataforma
@@ -59,6 +61,27 @@ class Ventanas(unittest.TestCase):
     @unittest.skipIf(RAPIDAS or sys.platform != "win32", "necesita Windows con GPU")
     def test_portada_con_alfa_renderizada_por_gpu(self):
         self._revisar(escenario("gpu", plataforma=None))
+
+    def test_cada_ventana_sale_con_cero(self):
+        """Abrir y salir de verdad (`chimera.py <rol>`): los escenarios salen con
+        `os._exit`, y un cierre que revienta sólo se ve aquí."""
+        for comando, rol in (("gui", "launcher"), ("code", "code"), ("analisis", "analysis")):
+            with self.subTest(rol=rol):
+                home = Path(tempfile.mkdtemp(prefix=f"chimera_salida_{rol}_"))
+                try:
+                    env = {**os.environ, "CHIMERA_HOME": str(home), "CHIMERA_SIN_RED": "1",
+                           "CHIMERA_SIN_RESERVA": "1", "QT_QPA_PLATFORM": "offscreen",
+                           "CHIMERA_SMOKE_MS": "2500", "PYTHONIOENCODING": "utf-8"}
+                    r = subprocess.run([sys.executable, str(PAQUETE / "chimera.py"), comando], env=env,
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                       timeout=120)
+                    registro = home / "logs" / f"{rol}.log"
+                    texto = registro.read_text(encoding="utf-8", errors="replace") if registro.exists() else ""
+                    self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+                    self.assertTrue(registro.exists(), "no llegó a abrir la ventana")
+                    self.assertNotIn("excepción", texto)
+                finally:
+                    shutil.rmtree(home, ignore_errors=True)
 
 
 if __name__ == "__main__":

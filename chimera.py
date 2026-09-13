@@ -89,6 +89,11 @@ if getattr(sys, "frozen", False):
     elif _ARGS and _ARGS[0].startswith("--mensaje"):
         sys.argv.insert(1, "gui")
 
+    # Con la ventana ya abierta (o la reserva de CODE), el encargo se le
+    # pasa por su tubería sin cargar Qt ni la línea de órdenes.
+    if importlib.import_module("chimera.entrega_rapida").intentar(sys.argv[1:]):
+        sys.exit(0)
+
     # Empaquetado con PyInstaller: el archivo ya no vive dentro de una
     # carpeta llamada «chimera», sino en el directorio temporal de
     # extracción del propio empaquetador, así que preguntarle al sistema

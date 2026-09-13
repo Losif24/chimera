@@ -70,6 +70,25 @@ contrario, y cada uno arranca al otro si no está abierto. Hay una sola copia
 por programa; abrir otra le pasa el encargo a la que ya corre. Los errores de
 cada uno quedan en `%APPDATA%\Chimera\logs`.
 
+### Abrir rápido
+
+Abrir CODE en frío cuesta segundos (Qt Quick y compilar el editor). Por eso:
+
+- **Todas las ventanas de CODE viven en un proceso y un motor de QML**
+  (`AnfitrionCode` en `ui/app.py`): «un archivo solo», «Nueva ventana» y lo
+  que llega por `ipc` abren otra ventana en ~0,5 s. Lo que es para «CODE» en
+  general va a la última ventana usada que no sea de un archivo suelto.
+- **CODE de reserva**: con el launcher abierto y CODE cerrado, el launcher
+  deja uno preparado de fondo con su ventana ya creada y oculta (Ajustes →
+  «Abrir CODE al instante»). El primer encargo la enseña (medido con los
+  `.exe`: 0,47 s frente a 2,5-5 s) y esa reserva pasa a ser CODE. Sin
+  launcher, la reserva se cierra sola.
+- **Sin cargar Qt para pasar un encargo** (`entrega_rapida.py`): `ch-code
+  archivo` o el clic derecho con CODE (o su reserva) abierto escriben la línea
+  en la tubería y salen.
+- Al abrir un archivo desde la biblioteca, el launcher se minimiza en cuanto
+  se ve la ventana (Ajustes → «Minimizar el launcher al abrir un archivo»).
+
 ### Desde Win+R, la terminal y el Explorador
 
 El instalador deja tres comandos (en Win+R y, en una terminal nueva, en
@@ -99,9 +118,12 @@ abrir, renombrar (F2), copiar (Ctrl+C, se pega también en el Explorador),
 copiar la ruta, mostrar en el Explorador y mandar a la Papelera (Supr). Nuevo
 archivo, nueva carpeta y Pegar (Ctrl+V, también lo copiado en el Explorador).
 El menú «Proyecto» renombra el proyecto, copia la carpeta entera, guarda una
-copia en otra carpeta, la reubica si se movió y lo quita de la biblioteca
-(sólo el índice: los archivos no se tocan). Nada sale de la carpeta del
-proyecto (`ui/archivos_proyecto.py`).
+copia en otra carpeta, la reubica si se movió, lo quita de la biblioteca
+(sólo el índice: los archivos no se tocan) o lo **elimina**: la carpeta
+entera a la Papelera, escribiendo su nombre para confirmar. Nada sale de la
+carpeta del proyecto (`ui/archivos_proyecto.py`), y la Papelera va por
+`SHFileOperationW` con aviso: si algo no cabe en ella, Windows pregunta en
+vez de borrarlo para siempre en silencio.
 
 ### Publicar una versión
 
@@ -250,6 +272,12 @@ otra carpeta o cambiar de proyecto sin volver a ANÁLISIS.
 **Autoguardado** opcional (icono de la barra): guarda 1,2 s después de
 dejar de teclear, la pestaña que sea aunque hayas cambiado a otra mientras
 esperaba.
+
+**Cursor y sangría**: el cursor es una barra blanca simple. Las guías de
+sangría son hilos de un píxel casi invisibles que se desvanecen en los
+extremos; sólo se enciende el del bloque donde está el cursor, con el color
+de su nivel, un nudo arriba y un codo donde termina (en la cabecera de un
+bloque, `def …:`, se enciende su cuerpo).
 
 **Escribir código, más cómodo**: Intro mantiene la sangría de la línea de
 arriba y la aumenta sola tras abrir un bloque (`{`, `(`, `[`, o `:` en

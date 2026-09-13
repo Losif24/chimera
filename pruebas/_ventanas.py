@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -27,7 +28,7 @@ from PySide6.QtTest import QTest
 from ..cli.main import main as cli
 from ..core.store import registry
 from ..ui import app as uiapp
-from ..ui import ipc
+from ..ui import archivos_proyecto, ipc
 from ..ui.updater import Updater
 
 #: Ruido de Qt que no es un fallo del programa.
@@ -148,6 +149,21 @@ def carga() -> None:
     check("proyecto: la página sigue tras renombrar", js(v, "paginaProyecto.entradas.length") == 3)
     app_renombra = js(v, "app.renameProject('demo-2', 'demo')")
     check("proyecto: vuelve a su nombre", app_renombra == "" and registry.get("demo") is not None, app_renombra)
+
+    # Eliminar un proyecto: la carpeta «a la Papelera» (aquí se borra de
+    # verdad, para no llenar la del usuario) y fuera de la biblioteca.
+    borrable = registry.HOME / "borrable"
+    (borrable / "src").mkdir(parents=True)
+    (borrable / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    cli(["index", str(borrable), "borrable"])
+    papelera, archivos_proyecto.mandar_a_papelera = archivos_proyecto.mandar_a_papelera, \
+        lambda ruta, ventana=0: shutil.rmtree(ruta)
+    try:
+        js(v, "app.deleteProject('borrable')")
+        check("proyecto: eliminar manda la carpeta a la Papelera",
+              esperar(5000, lambda: not borrable.exists()) and esperar(2000, lambda: registry.get("borrable") is None))
+    finally:
+        archivos_proyecto.mandar_a_papelera = papelera
     v.cerrar()
     esperar(200)
 
@@ -179,12 +195,29 @@ def carga() -> None:
     v.cerrar()
     esperar(200)
 
-    v = uiapp.montar("code", ipc.Hub("code"), Updater())
+    # Varias ventanas en un proceso: un archivo suelto abre la suya, rápido,
+    # y lo que es para «CODE» sigue yendo a la ventana principal.
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": demo}), Updater())
     esperar(600)
+    anfitrion = v.anfitrion
+    inicio = time.monotonic()
     v.hub.messageReceived.emit({"cmd": "soloArchivo", "path": f"{demo}/paquete/util.py"})
-    esperar(500)
-    check("ch-code <archivo>: sólo ese archivo", js(v, "codeEditor.standalone") is True
-          and str(js(v, "codeEditor.path")).endswith("util.py") and js(v, "codeEditor.sidebarOpen") is False)
+    esperar(3000, lambda: len(anfitrion.ventanas) == 2)
+    tardo = time.monotonic() - inicio
+    check("ch-code <archivo>: otra ventana en el mismo proceso", len(anfitrion.ventanas) == 2)
+    check("ch-code <archivo>: se abre en menos de 1,5 s", tardo < 1.5, f"{tardo:.2f} s")
+    if len(anfitrion.ventanas) == 2:
+        sola = anfitrion.ventanas[1]
+        esperar(300)
+        check("ch-code <archivo>: sólo ese archivo", js(sola, "codeEditor.standalone") is True
+              and str(js(sola, "codeEditor.path")).endswith("util.py") and js(sola, "codeEditor.sidebarOpen") is False)
+        v.hub.messageReceived.emit({"cmd": "openFile", "path": f"{demo}/notas.md"})
+        esperar(500)
+        check("un encargo para CODE va a la ventana principal", str(js(v, "codeEditor.path")).endswith("notas.md")
+              and str(js(sola, "codeEditor.path")).endswith("util.py"))
+        js(sola, "codeEditor.close()")
+        esperar(300)
+        check("cerrar una ventana deja las demás", len(anfitrion.ventanas) == 1 and anfitrion.ventanas[0] is v)
     v.cerrar()
     esperar(200)
 
@@ -236,6 +269,24 @@ def extremo_a_extremo() -> None:
               [r["title"] for r in bridge.recentCode()])
         check("cerrar apps avisa a las dos", sorted(bridge.closeApps()) == ["analysis", "code"])
         check("las dos se cierran", esperar(20000, lambda: not bridge.anyAppRunning()))
+
+        # CODE de reserva: el launcher lo deja listo y un archivo se ve enseguida.
+        os.environ.pop("CHIMERA_SIN_RESERVA", None)
+        bridge.setPref("codeAlInstante", "true")
+        check("el launcher prepara CODE de reserva", esperar(90000, lambda: ipc.is_running(ipc.RESERVA)))
+        esperar(8000)                               # que termine de crear su ventana
+        listos.clear()
+        inicio = time.monotonic()
+        js(v, f"win.abrirArchivo('{carpeta.as_posix()}/leeme.md')")
+        check("la reserva enseña el archivo", esperar(15000, lambda: "code" in listos))
+        tardo = time.monotonic() - inicio
+        check("con reserva, un archivo se ve en menos de 1,5 s", tardo < 1.5, f"{tardo:.2f} s")
+        check("la reserva pasa a ser CODE", ipc.is_running("code") and not ipc.is_running(ipc.RESERVA))
+        esperar(400)
+        check("y el launcher se minimiza", js(v, "win.visibility === Window.Minimized") is True)
+        ipc.deliver("code", {"cmd": "quit"})
+        check("CODE se cierra", esperar(20000, lambda: not ipc.is_running("code")))
+        bridge.setPref("codeAlInstante", "false")
     finally:
         for rol in ("code", "analysis"):
             ipc.deliver(rol, {"cmd": "quit"})

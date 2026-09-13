@@ -100,9 +100,23 @@ ApplicationWindow {
         }
     }
 
+    //: Un archivo pedido desde la biblioteca: al verse su ventana, el launcher
+    //: se minimiza (Ajustes → «Minimizar al abrir un archivo»).
+    property bool _minimizarAlListo: false
+    Timer { id: minimizarCaduca; interval: 20000; onTriggered: win._minimizarAlListo = false }
+    function abrirArchivo(ruta) {
+        win._minimizarAlListo = app.pref("minimizarAlAbrirArchivo") === "true";
+        minimizarCaduca.restart();
+        win.openApp("code", { cmd: "soloArchivo", path: ruta });
+    }
+
     function _onReady(role) {
         var awaited = !!win._awaiting[role];
         app.markReady(role);
+        if (role === "code" && win._minimizarAlListo) {
+            win._minimizarAlListo = false;
+            win.showMinimized();
+        }
         if (!awaited) return;
         var next = Object.assign({}, win._awaiting);
         delete next[role];
@@ -1284,6 +1298,19 @@ ApplicationWindow {
                             checked: app.pref("backgroundDownload") === "true"
                             onToggled: { app.setPref("backgroundDownload", checked ? "false" : "true"); checked = !checked; }
                         }
+                        SectionTitle { text: "RAPIDEZ"; Layout.topMargin: 14 }
+                        ToggleRow {
+                            label: "Abrir CODE al instante"
+                            detail: "Con el launcher abierto deja CODE preparado de fondo (usa algo de memoria)"
+                            checked: app.pref("codeAlInstante") === "true"
+                            onToggled: { app.setPref("codeAlInstante", checked ? "false" : "true"); checked = !checked; }
+                        }
+                        ToggleRow {
+                            label: "Minimizar el launcher al abrir un archivo"
+                            detail: "Desde la biblioteca, en cuanto se ve la ventana de CODE"
+                            checked: app.pref("minimizarAlAbrirArchivo") === "true"
+                            onToggled: { app.setPref("minimizarAlAbrirArchivo", checked ? "false" : "true"); checked = !checked; }
+                        }
 
                         SectionTitle { text: "AL ABRIR UNA APP"; Layout.topMargin: 14 }
                         RowLayout {
@@ -1378,7 +1405,7 @@ ApplicationWindow {
                     }
                     function abrir(e) {
                         if (e.dir) paginaProyecto.irA(e.rel);
-                        else app.openSingleFile(paginaProyecto.ruta(e.rel));
+                        else win.abrirArchivo(paginaProyecto.ruta(e.rel));
                     }
                     readonly property var migas: {
                         var partes = paginaProyecto.carpeta ? paginaProyecto.carpeta.split("/") : [];
@@ -1498,7 +1525,7 @@ ApplicationWindow {
                                         color: index === paginaProyecto.migas.length - 1 ? "#FFFFFF"
                                              : (migaRaton.containsMouse ? win.accentColor : "#9A9080")
                                         font.family: theme.ui
-                                        font.pixelSize: 13
+                                        font.pixelSize: 12
                                         rightPadding: 4
                                         MouseArea { id: migaRaton; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: paginaProyecto.irA(modelData.rel) }
                                     }
@@ -1525,7 +1552,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
-                            spacing: 2
+                            spacing: 0
                             boundsBehavior: Flickable.StopAtBounds
                             model: paginaProyecto.visibles
                             ScrollBar.vertical: ThinScrollBar { visible: size < 1.0 }
@@ -1534,8 +1561,8 @@ ApplicationWindow {
                                 required property var modelData
                                 readonly property bool editando: paginaProyecto.renombrando === modelData.rel
                                 width: listaArchivos.width - 10
-                                height: 38
-                                radius: 6
+                                height: 28
+                                radius: 4
                                 color: entrada.editando || paginaProyecto.seleccion === modelData.rel ? "#221C15"
                                      : entradaRaton.containsMouse ? "#1B1712" : "transparent"
                                 MouseArea {
@@ -1553,12 +1580,12 @@ ApplicationWindow {
                                 }
                                 RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 8
-                                    spacing: 10
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 6
+                                    spacing: 8
                                     Icon {
                                         name: entrada.modelData.dir ? "folder" : "file"
-                                        size: 15
+                                        size: 13
                                         tint: entrada.modelData.dir ? win.accentColor : "#9A9080"
                                     }
                                     Text {
@@ -1568,7 +1595,7 @@ ApplicationWindow {
                                         color: "#EDE6D8"
                                         elide: Text.ElideMiddle
                                         font.family: theme.ui
-                                        font.pixelSize: 13
+                                        font.pixelSize: 12
                                     }
                                     TextField {
                                         id: campoNombre
@@ -1577,7 +1604,9 @@ ApplicationWindow {
                                         text: entrada.modelData.name
                                         color: "#FFFFFF"
                                         font.family: theme.ui
-                                        font.pixelSize: 13
+                                        font.pixelSize: 12
+                                        topPadding: 2
+                                        bottomPadding: 2
                                         selectByMouse: true
                                         background: Rectangle { radius: 4; color: "#14110E"; border.width: 1; border.color: win.accentColor }
                                         // Tras cerrarse el menú, que si no se queda el foco.
@@ -1600,7 +1629,7 @@ ApplicationWindow {
                                     Text {
                                         text: entrada.modelData.sizeText
                                         color: "#7C7264"
-                                        Layout.preferredWidth: 70
+                                        Layout.preferredWidth: 60
                                         horizontalAlignment: Text.AlignRight
                                         font.family: theme.ui
                                         font.pixelSize: 11
@@ -1608,7 +1637,7 @@ ApplicationWindow {
                                     Text {
                                         text: entrada.modelData.modified
                                         color: "#6E6456"
-                                        Layout.preferredWidth: 110
+                                        Layout.preferredWidth: 100
                                         font.family: theme.ui
                                         font.pixelSize: 11
                                     }
@@ -1624,9 +1653,9 @@ ApplicationWindow {
                                             ]
                                             delegate: Rectangle {
                                                 required property var modelData
-                                                width: 28; height: 26; radius: 5
+                                                width: 22; height: 20; radius: 4
                                                 color: botonRaton.containsMouse ? "#2B251D" : "transparent"
-                                                Icon { anchors.centerIn: parent; name: modelData.icono; size: 13; tint: botonRaton.containsMouse ? "#FFFFFF" : "#ADA391" }
+                                                Icon { anchors.centerIn: parent; name: modelData.icono; size: 11; tint: botonRaton.containsMouse ? "#FFFFFF" : "#ADA391" }
                                                 MouseArea {
                                                     id: botonRaton
                                                     anchors.fill: parent
@@ -1687,7 +1716,14 @@ ApplicationWindow {
                     function pedirBorrar(e) {
                         confirmarDialog.pedir("Mandar a la Papelera", "«" + e.name + "»" + (e.dir ? " y todo lo que contiene" : "")
                                               + " irá a la Papelera de Windows; desde ahí se puede recuperar.", "A la Papelera",
-                                              function() { paginaProyecto.resultado(app.trashEntry(paginaProyecto.p.root, e.rel), "«" + e.name + "» está en la Papelera."); });
+                                              function() { app.trashEntry(paginaProyecto.p.root, e.rel); });
+                    }
+                    function pedirEliminar() {
+                        var nombre = paginaProyecto.p.name;
+                        confirmarDialog.pedir("Eliminar «" + nombre + "»",
+                                              "La carpeta entera (" + paginaProyecto.p.root + ") va a la Papelera de Windows y el proyecto sale de la biblioteca. "
+                                              + "Si algo no cabe en la Papelera, Windows te preguntará antes. Cierra CODE y ANÁLISIS si lo tienen abierto.",
+                                              "Eliminar", function() { app.deleteProject(nombre); win.page = "library"; }, nombre);
                     }
                     function pedirQuitar() {
                         var nombre = paginaProyecto.p.name;
@@ -1741,6 +1777,7 @@ ApplicationWindow {
                         ThemedMenuItem { text: "Reubicar la carpeta…"; onTriggered: reubicarDialog.open() }
                         MenuLine {}
                         ThemedMenuItem { text: "Quitar de la biblioteca…"; onTriggered: paginaProyecto.pedirQuitar() }
+                        ThemedMenuItem { text: "Eliminar el proyecto (a la Papelera)…"; onTriggered: paginaProyecto.pedirEliminar() }
                     }
 
                     FolderDialog {
@@ -1902,12 +1939,23 @@ ApplicationWindow {
         property string texto: ""
         property string boton: ""
         property var alAceptar: null
-        function pedir(titulo, texto, boton, alAceptar) {
+        //: Si no está vacío, hay que escribirlo tal cual para poder aceptar.
+        property string escribir: ""
+        readonly property bool listo: confirmarDialog.escribir === "" || campoConfirmar.text.trim() === confirmarDialog.escribir
+        function pedir(titulo, texto, boton, alAceptar, escribir) {
             confirmarDialog.titulo = titulo;
             confirmarDialog.texto = texto;
             confirmarDialog.boton = boton;
             confirmarDialog.alAceptar = alAceptar;
+            confirmarDialog.escribir = escribir || "";
+            campoConfirmar.text = "";
             confirmarDialog.open();
+            if (confirmarDialog.escribir) campoConfirmar.forceActiveFocus();
+        }
+        function aceptar() {
+            if (!confirmarDialog.listo) return;
+            confirmarDialog.close();
+            if (confirmarDialog.alAceptar) confirmarDialog.alAceptar();
         }
         anchors.centerIn: parent
         width: 460
@@ -1918,14 +1966,32 @@ ApplicationWindow {
             spacing: 14
             Text { text: confirmarDialog.titulo; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 18; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.WordWrap }
             Text { text: confirmarDialog.texto; color: "#C2B8A6"; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.family: theme.ui; font.pixelSize: 13 }
+            Text {
+                visible: confirmarDialog.escribir !== ""
+                text: "Escribe «" + confirmarDialog.escribir + "» para confirmar:"
+                color: "#9A9080"
+                font.family: theme.ui
+                font.pixelSize: 12
+            }
+            TextField {
+                id: campoConfirmar
+                visible: confirmarDialog.escribir !== ""
+                Layout.fillWidth: true
+                color: "#FFFFFF"
+                font.family: theme.ui
+                font.pixelSize: 14
+                selectByMouse: true
+                background: Rectangle { implicitHeight: 36; radius: 6; color: "#0E0C0A"; border.width: 1; border.color: confirmarDialog.listo ? "#C0503C" : "#2F281F" }
+                onAccepted: confirmarDialog.aceptar()
+            }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 10
                 ActionButton { label: "Cancelar"; onClicked: confirmarDialog.close() }
                 ActionButton {
                     label: confirmarDialog.boton
-                    tone: "#C0503C"
-                    onClicked: { confirmarDialog.close(); if (confirmarDialog.alAceptar) confirmarDialog.alAceptar(); }
+                    enabled: confirmarDialog.listo
+                    onClicked: confirmarDialog.aceptar()
                 }
             }
         }

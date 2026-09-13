@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from ..core.build import build
+from ..entrega_rapida import encargo_por_ruta
 from ..core.store import registry
 from ..report import as_markdown, as_text, reports
 from . import console
@@ -373,23 +374,10 @@ def encargo_para(rol: str, texto: str, cwd: Path) -> tuple[dict, str | None]:
     o `ch-an`: una carpeta o archivo (relativos a donde se lanzó, así vale
     `ch-code .`) o el nombre de un proyecto registrado. Devuelve el mensaje y,
     si es un proyecto, su nombre para abrirlo al arrancar."""
+    por_ruta = encargo_por_ruta(rol, texto, cwd)
+    if por_ruta is not None:
+        return por_ruta, None
     texto = texto.strip().strip('"')
-    # El Explorador en la raíz de una unidad manda `"C:\"`, y la barra se come
-    # la comilla: llega `C:`, que a secas sería «la carpeta actual de C:».
-    if len(texto) == 2 and texto[1] == ":" and texto[0].isalpha():
-        texto += "\\"
-    ruta = Path(texto).expanduser()
-    if not ruta.is_absolute():
-        ruta = cwd / ruta
-    if texto and ruta.exists():
-        ruta = ruta.resolve()
-        if rol == "code":
-            if ruta.is_file():
-                return {"cmd": "soloArchivo", "path": str(ruta)}, None
-            return {"cmd": "openFolder", "folder": str(ruta)}, None
-        if rol == "analysis":
-            return {"cmd": "openPath", "path": str(ruta)}, None
-        return {"cmd": "abrirRuta", "path": str(ruta)}, None
     proyecto = registry.find(texto) if texto else None
     if proyecto is not None:
         if rol == "launcher":

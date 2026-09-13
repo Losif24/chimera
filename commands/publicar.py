@@ -50,16 +50,18 @@ VERSION_RE = re.compile(r'__version__\s*=\s*"([^"]+)"')
 LIMITE_GITHUB = 95 * 1024 * 1024          # GitHub rechaza archivos de más de 100 MB
 
 #: Lo que va dentro del instalador: si cambia algo de aquí, hay versión nueva.
-PROGRAMA = ("chimera.py", "__init__.py", "__main__.py", "cli/", "core/", "render/", "report/",
+PROGRAMA = ("chimera.py", "__init__.py", "__main__.py", "entrega_rapida.py", "cli/", "core/", "render/", "report/",
             "ui/", "icon/", "resources/", "packaging/chimera.spec", "installer/")
 
 #: Para las notas y el mensaje: la primera coincidencia gana (lo concreto antes).
 AREAS = (
-    ("el launcher", ("ui/qml/LauncherApp.qml", "ui/launcher_bridge.py", "ui/updater.py")),
+    ("el launcher", ("ui/qml/LauncherApp.qml", "ui/launcher_bridge.py", "ui/updater.py",
+                     "ui/archivos_proyecto.py")),
     ("CODE", ("ui/qml/CodeApp.qml", "ui/qml/components/CodeEditor.qml", "ui/qml/components/EditorPane.qml",
               "ui/qml/components/Terminal", "ui/terminal", "ui/highlighter.py",
-              "ui/qml/components/Minimap.qml", "ui/qml/components/ReferencesPanel.qml")),
-    ("la comunicación entre apps", ("ui/app.py", "ui/ipc.py", "ui/logs.py", "ui/bridge.py",
+              "ui/qml/components/Minimap.qml", "ui/qml/components/ReferencesPanel.qml",
+              "ui/qml/components/AtajosDialog.qml", "ui/atajos.py")),
+    ("la comunicación entre apps", ("ui/app.py", "ui/ipc.py", "entrega_rapida.py", "ui/logs.py", "ui/bridge.py",
                                     "ui/iconprovider.py", "ui/qml/shaders/")),
     ("ANÁLISIS", ("ui/qml/Main.qml", "ui/qml/components/", "ui/graphitem.py", "render/", "report/",
                   "core/analysis/")),

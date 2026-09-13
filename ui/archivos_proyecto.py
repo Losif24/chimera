@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -100,16 +101,69 @@ def crear(raiz: str | Path, rel_carpeta: str, nombre: str, carpeta: bool) -> str
     return _relativa(raiz, destino)
 
 
-def a_papelera(raiz: str | Path, rel: str) -> None:
+def a_papelera(raiz: str | Path, rel: str, ventana: int = 0) -> None:
     ruta = dentro(raiz, rel)
     if ruta == Path(raiz).resolve():
-        raise ValueError("No se elimina la carpeta entera del proyecto desde aquí.")
+        raise ValueError("La carpeta entera se elimina con «Eliminar el proyecto».")
     if not ruta.exists():
         raise ValueError("Ya no existe.")
+    mandar_a_papelera(ruta, ventana)
+
+
+def eliminar_proyecto(raiz: str | Path, ventana: int = 0) -> None:
+    """La carpeta ENTERA del proyecto a la Papelera."""
+    carpeta = Path(raiz).resolve()
+    if not carpeta.is_dir():
+        raise ValueError("La carpeta del proyecto ya no existe.")
+    if carpeta.parent == carpeta or carpeta == Path.home().resolve():
+        raise ValueError("Esa carpeta no se elimina desde Chimera.")
+    mandar_a_papelera(carpeta, ventana)
+
+
+def mandar_a_papelera(ruta: Path, ventana: int = 0) -> None:
+    """A la Papelera de Windows y nunca borrado del todo sin preguntar: si no
+    cabe en ella, Windows avisa (`FOF_WANTNUKEWARNING`) en vez de borrarlo en
+    silencio, que es lo que puede hacer `QFile.moveToTrash`."""
+    if sys.platform == "win32":
+        codigo, cancelado = _shfileop(_FO_DELETE, ruta, None, ventana,
+                                      _FOF_ALLOWUNDO | _FOF_NOCONFIRMATION | _FOF_SILENT
+                                      | _FOF_NOERRORUI | _FOF_WANTNUKEWARNING)
+        if cancelado:
+            raise ValueError("Cancelado: no se ha eliminado nada más.")
+        if codigo or ruta.exists():
+            raise ValueError("Windows no dejó mandarlo todo a la Papelera "
+                             "(¿hay algo abierto en otro programa, como CODE o ANÁLISIS?).")
+        return
     resultado = QFile.moveToTrash(str(ruta))
     ok = resultado[0] if isinstance(resultado, tuple) else resultado
     if not ok:
-        raise ValueError("Windows no dejó mandarlo a la Papelera (¿está abierto en otro programa?).")
+        raise ValueError("No se pudo mandar a la Papelera.")
+
+
+_FO_COPY, _FO_DELETE = 2, 3
+_FOF_SILENT, _FOF_NOCONFIRMATION, _FOF_ALLOWUNDO = 0x0004, 0x0010, 0x0040
+_FOF_NOCONFIRMMKDIR, _FOF_NOERRORUI, _FOF_WANTNUKEWARNING = 0x0200, 0x0400, 0x4000
+
+
+def _shfileop(operacion: int, origen: Path, destino: Path | None, ventana: int, banderas: int) -> tuple[int, bool]:
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
+                    ("pFrom", ctypes.c_void_p), ("pTo", ctypes.c_void_p),
+                    ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    # Listas terminadas en doble nulo: la ruta, un nulo propio y el del búfer.
+    desde = ctypes.create_unicode_buffer(str(origen) + "\0")
+    hacia = ctypes.create_unicode_buffer(str(destino) + "\0") if destino is not None else None
+    op = SHFILEOPSTRUCTW(hwnd=ventana or None, wFunc=operacion,
+                         pFrom=ctypes.cast(desde, ctypes.c_void_p),
+                         pTo=ctypes.cast(hacia, ctypes.c_void_p) if hacia is not None else None,
+                         fFlags=banderas)
+    codigo = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    return codigo, bool(op.fAnyOperationsAborted)
 
 
 def nombre_libre(carpeta: Path, nombre: str) -> Path:

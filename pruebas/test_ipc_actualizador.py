@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -100,6 +101,31 @@ class Canal(unittest.TestCase):
             hub.close()
         self.assertFalse(ipc.is_running("code"))
         self.assertFalse(ipc.deliver("code", {"cmd": "focus"}))
+
+    @unittest.skipUnless(sys.platform == "win32", "tuberías con nombre de Windows")
+    def test_entrega_rapida_sin_qt_y_a_la_reserva(self):
+        """`ch-code archivo` con CODE (o su reserva) abierto: lo pasa por la
+        tubería sin cargar Qt, y si no hay nadie no finge haberlo entregado."""
+        from chimera import entrega_rapida as rapida
+        self.assertEqual(rapida.nombre_tuberia("code"), ipc.server_name("code"))
+        archivo = Path(self._home) / "nota ñ.md"
+        archivo.write_text("# hola\n", encoding="utf-8")
+        self.assertFalse(rapida.intentar(["code", str(archivo)]))
+        self.assertFalse(rapida.intentar(["code", "UnProyectoPorNombre"]))
+        hub = ipc.Hub(ipc.RESERVA)
+        recibidos = []
+        hub.messageReceived.connect(recibidos.append)
+        self.assertTrue(hub.listen())
+        try:
+            resultado = []
+            hilo = threading.Thread(target=lambda: resultado.append(rapida.intentar(["code", str(archivo)])))
+            hilo.start()
+            self.assertTrue(_esperar(lambda: not hilo.is_alive(), 10))
+            self.assertEqual(resultado, [True])
+            self.assertTrue(_esperar(lambda: len(recibidos) == 1))
+            self.assertEqual(recibidos[0], {"cmd": "soloArchivo", "path": str(archivo.resolve())})
+        finally:
+            hub.close()
 
 
 def _release(tag, *, nombre=None, digest="", size=10):

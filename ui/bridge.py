@@ -1462,17 +1462,6 @@ class Bridge(QObject):
             pass
 
     @Slot()
-    def newWindow(self) -> None:
-        """Otra ventana de CODE, vacía e independiente (Archivo → Nueva
-        ventana). Es un segundo proceso que no toma el candado de `ipc`: los
-        mensajes de ANÁLISIS siguen yendo a la primera."""
-        from PySide6.QtCore import QProcess
-
-        from . import ipc
-        program, args = ipc.launch_command("code", {"cmd": "newWindow"})
-        QProcess.startDetached(program, args)
-
-    @Slot()
     def openDataFolder(self) -> None:
         """Abre `%APPDATA%\\Chimera` —proyectos, índices y preferencias— en
         el explorador (Archivo → Preferencias)."""

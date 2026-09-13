@@ -11,12 +11,20 @@ CodeEditor {
     id: codeEditor
 
     onReturnToLauncher: ipc.send("launcher", { cmd: "focus" })
-    onClosed: Qt.quit()
+    // Una de varias ventanas del mismo proceso (ver `AnfitrionCode`).
+    onClosed: ipc.cerrada()
 
     Component.onCompleted: {
         var first = ipc.initialMessage;
-        if (first && first.cmd && first.cmd !== "focus") codeEditor.handleMessage(first);
+        // Preparada de antemano y oculta: espera a `activar`.
+        if (first && first.cmd === "reserva") return;
+        codeEditor.activar(first);
+    }
+
+    function activar(m) {
+        if (m && m.cmd && m.cmd !== "focus") codeEditor.handleMessage(m);
         else codeEditor.openLastSession();
+        codeEditor._present();
         ipc.announceReady();
         if (!ipc.isRunning("launcher")) updater.check(false);
     }
@@ -66,6 +74,7 @@ CodeEditor {
     Connections {
         target: ipc
         function onMessageReceived(message) { codeEditor.handleMessage(message); }
+        function onActivarPedido(message) { codeEditor.activar(message); }
     }
 
     // Abierto sin launcher: avisar una vez de que hay versión nueva.
