@@ -271,5 +271,58 @@ def forget(name: str) -> bool:
     return True
 
 
+def rename(old: str, new: str) -> Project | None:
+    """Cambia el nombre de un proyecto. El índice se queda donde está (el campo
+    `db` lo sigue apuntando): con ANÁLISIS abierto el archivo está en uso y
+    moverlo fallaría."""
+    new = new.strip()
+    data = _load()
+    if old not in data or not new or new == old:
+        return _project(data[old]) if old in data and new == old else None
+    if any(k.lower() == new.lower() for k in data if k != old):
+        raise ValueError(f"Ya hay un proyecto llamado «{new}».")
+    raw = data.pop(old)
+    raw["name"] = new
+    data[new] = raw
+    _save(data)
+    return _project(raw)
+
+
+def relocate(name: str, root: Path) -> Project | None:
+    """La carpeta del proyecto se movió: se apunta a la nueva."""
+    data = _load()
+    if name not in data or not Path(root).is_dir():
+        return None
+    data[name]["root"] = str(Path(root).resolve())
+    _save(data)
+    return _project(data[name])
+
+
+def find(name: str) -> Project | None:
+    """Por nombre, sin distinguir mayúsculas."""
+    exacto = get(name)
+    if exacto is not None:
+        return exacto
+    return next((p for p in all_projects() if p.name.lower() == (name or "").lower()), None)
+
+
+def project_for_path(path: Path) -> tuple[Project, str] | None:
+    """El proyecto que contiene `path` (el más profundo) y la ruta relativa."""
+    try:
+        destino = Path(path).resolve()
+    except OSError:
+        return None
+    mejor = None
+    for project in all_projects():
+        try:
+            raiz = project.root_path.resolve()
+            relativa = destino.relative_to(raiz)
+        except (OSError, ValueError):
+            continue
+        if mejor is None or len(str(raiz)) > len(str(mejor[0].root_path)):
+            mejor = (project, relativa.as_posix() if str(relativa) != "." else "")
+    return mejor
+
+
 def db_path_for(name: str) -> Path:
     return STORE / f"{name}.db"

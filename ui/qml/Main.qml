@@ -74,6 +74,7 @@ ApplicationWindow {
         switch (m.cmd) {
         case "focus":
             window._present();
+            if (m.aviso) window.flash(m.aviso);
             break;
         case "openProject":
             if (m.name && app.projects.current !== m.name) app.projects.open(m.name);
@@ -87,6 +88,20 @@ ApplicationWindow {
             if (m.path) app.graph.select(m.path);
             window._present();
             break;
+        case "openPath": {
+            // `ch-an .` o «Analizar con Chimera»: el proyecto que contiene la
+            // ruta; si no hay ninguno, se indexa la carpeta.
+            var hallado = app.projects.projectForPath(m.path);
+            if (hallado.name) {
+                if (app.projects.current !== hallado.name) app.projects.open(hallado.name);
+                if (hallado.rel) app.graph.select(hallado.rel);
+            } else {
+                window.flash("Indexando " + m.path + "…");
+                app.projects.add(hallado.folder);
+            }
+            window._present();
+            break;
+        }
         case "addProject":
             window._present();
             projectBar.openAddProjectDialog();

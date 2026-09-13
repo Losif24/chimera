@@ -1,19 +1,33 @@
 """
-publicar.py — sacar una versión de Chimera de principio a fin.
+publicar.py — publicar Chimera sin pensar en versiones.
 
-    python commands\\publicar.py 3.2.0 -m "Terminal más rápida y launcher nuevo"
-    python commands\\publicar.py                 (sube el último número: 3.1.0 → 3.1.1)
-    python commands\\publicar.py --solo-instalador
+    python commands\\publicar.py                    detecta los cambios, elige la versión y publica
+    python commands\\publicar.py --simular          sólo enseña lo que haría
+    python commands\\publicar.py -m "Mensaje"       con tu mensaje de commit
+    python commands\\publicar.py --menor | --mayor  fuerza el tipo de salto
+    python commands\\publicar.py 2.0.0              fuerza una versión concreta
+    python commands\\publicar.py --solo-instalador  construir y probar, sin subir nada
 
-Pasos: versión en __init__.py → pruebas → PyInstaller (los tres .exe) →
-arranque de prueba de cada .exe → instalador (Inno Setup) → commit y tag en el
-repositorio privado → release con el instalador en el público
-(`Losif24/chimera-releases`), que es lo que el launcher consulta para
-actualizarse. El commit sale con tu usuario de git y tu mensaje, tal cual.
+Cómo decide, contra la última versión publicada (la release de
+`chimera-releases`, o la etiqueta vX.Y.Z más alta si no hay red):
+
+- Sin cambios: no hace nada.
+- Cambios sólo fuera del programa (README, pruebas, guiones): sube el código,
+  sin instalador ni versión nueva.
+- Cambios en el programa: parche (1.0.0 → 1.0.1); menor (1.1.0) si hay
+  archivos .py/.qml nuevos o un commit que empieza por «nuevo», «añade» o
+  «feat»; mayor sólo con --mayor. Si `__init__.py` ya dice una versión más
+  alta que la publicada, usa ésa.
+
+Después: pruebas → los tres .exe → arranque de prueba de cada uno → instalador
+→ commit y etiqueta (con tu usuario de git) → release pública → comprobación de
+que GitHub sirve el instalador con la misma huella. Si algo falla antes del
+commit, `__init__.py` vuelve a la versión que tenía.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -25,6 +39,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASES_REPO = "Losif24/chimera-releases"
+RAMA = "main"
 EXES = ("Chimera.exe", "ChimeraCode.exe", "ChimeraAnalisis.exe")
 ISCC_CANDIDATES = (
     Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe",
@@ -32,22 +47,72 @@ ISCC_CANDIDATES = (
     Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
 )
 VERSION_RE = re.compile(r'__version__\s*=\s*"([^"]+)"')
+LIMITE_GITHUB = 95 * 1024 * 1024          # GitHub rechaza archivos de más de 100 MB
+
+#: Lo que va dentro del instalador: si cambia algo de aquí, hay versión nueva.
+PROGRAMA = ("chimera.py", "__init__.py", "__main__.py", "cli/", "core/", "render/", "report/",
+            "ui/", "icon/", "resources/", "packaging/chimera.spec", "installer/")
+
+#: Para las notas y el mensaje: la primera coincidencia gana (lo concreto antes).
+AREAS = (
+    ("el launcher", ("ui/qml/LauncherApp.qml", "ui/launcher_bridge.py", "ui/updater.py")),
+    ("CODE", ("ui/qml/CodeApp.qml", "ui/qml/components/CodeEditor.qml", "ui/qml/components/EditorPane.qml",
+              "ui/qml/components/Terminal", "ui/terminal", "ui/highlighter.py",
+              "ui/qml/components/Minimap.qml", "ui/qml/components/ReferencesPanel.qml")),
+    ("la comunicación entre apps", ("ui/app.py", "ui/ipc.py", "ui/logs.py", "ui/bridge.py",
+                                    "ui/iconprovider.py", "ui/qml/shaders/")),
+    ("ANÁLISIS", ("ui/qml/Main.qml", "ui/qml/components/", "ui/graphitem.py", "render/", "report/",
+                  "core/analysis/")),
+    ("el indexado de proyectos", ("core/",)),
+    ("la línea de órdenes", ("cli/", "chimera.py", "__main__.py")),
+    ("la identidad visual", ("icon/", "resources/", "packaging/identidad/")),
+    ("el instalador", ("installer/", "packaging/chimera.spec")),
+    ("las pruebas", ("pruebas/",)),
+    ("la publicación", ("commands/",)),
+    ("la documentación", (".md",)),
+)
 
 
+# ── salida ──────────────────────────────────────────────────────────────────
 def paso(texto: str) -> None:
     print(f"\n\033[1;36m▶ {texto}\033[0m", flush=True)
 
 
+def aviso(texto: str) -> None:
+    print(f"\033[33m  ! {texto}\033[0m", flush=True)
+
+
+class Fallo(Exception):
+    pass
+
+
 def falla(texto: str) -> None:
-    print(f"\n\033[1;31m✗ {texto}\033[0m", flush=True)
-    sys.exit(1)
+    raise Fallo(texto)
 
 
 def correr(args: list[str], *, cwd: Path = ROOT, env: dict | None = None, capturar: bool = False,
            timeout: int | None = None) -> subprocess.CompletedProcess:
-    resultado = subprocess.run(args, cwd=cwd, env=env, text=True, encoding="utf-8", errors="replace",
-                               capture_output=capturar, timeout=timeout)
-    return resultado
+    return subprocess.run(args, cwd=cwd, env=env, text=True, encoding="utf-8", errors="replace",
+                          capture_output=capturar, timeout=timeout)
+
+
+def git(*args: str, capturar: bool = True) -> subprocess.CompletedProcess:
+    return correr(["git", *args], capturar=capturar)
+
+
+# ── versiones ───────────────────────────────────────────────────────────────
+def numeros(version: str) -> tuple[int, int, int]:
+    partes = [int(n) for n in re.findall(r"\d+", version or "")[:3]] + [0, 0, 0]
+    return partes[0], partes[1], partes[2]
+
+
+def siguiente(version: str, salto: str = "parche") -> str:
+    mayor, menor, parche = numeros(version)
+    if salto == "mayor":
+        return f"{mayor + 1}.0.0"
+    if salto == "menor":
+        return f"{mayor}.{menor + 1}.0"
+    return f"{mayor}.{menor}.{parche + 1}"
 
 
 def version_actual() -> str:
@@ -60,11 +125,123 @@ def escribir_version(version: str) -> None:
     archivo.write_text(VERSION_RE.sub(f'__version__ = "{version}"', texto, count=1), encoding="utf-8", newline="\n")
 
 
-def siguiente(version: str) -> str:
-    partes = [int(n) for n in re.findall(r"\d+", version)[:3]] + [0, 0, 0]
-    return f"{partes[0]}.{partes[1]}.{partes[2] + 1}"
+# ── qué ha cambiado ─────────────────────────────────────────────────────────
+def es_programa(ruta: str) -> bool:
+    return any(ruta == p or (p.endswith("/") and ruta.startswith(p)) for p in PROGRAMA)
 
 
+def area_de(ruta: str) -> str:
+    for nombre, patrones in AREAS:
+        for patron in patrones:
+            if ruta.startswith(patron) or (patron.startswith(".") and ruta.endswith(patron)):
+                return nombre
+    return "otros archivos"
+
+
+def areas(rutas) -> list[str]:
+    orden = [nombre for nombre, _ in AREAS] + ["otros archivos"]
+    vistas = {area_de(r) for r in rutas if r != "__init__.py"}
+    return [a for a in orden if a in vistas]
+
+
+def decidir(publicada: str | None, local: str, archivos, nuevos, commits,
+            forzada: str | None = None, salto: str | None = None) -> dict:
+    """La decisión, sin tocar git ni la red (para poder probarla)."""
+    programa = sorted(a for a in archivos if es_programa(a))
+    if forzada:
+        return {"accion": "publicar", "version": forzada, "motivo": "versión indicada a mano"}
+    if publicada is None:
+        return {"accion": "publicar", "version": local, "motivo": "no hay ninguna versión publicada todavía"}
+    if numeros(local) > numeros(publicada):
+        return {"accion": "publicar", "version": local,
+                "motivo": f"__init__.py ya dice {local} y la última publicada es {publicada}"}
+    if not archivos:
+        return {"accion": "nada", "version": publicada, "motivo": f"nada ha cambiado desde {publicada}"}
+    if not programa:
+        return {"accion": "codigo", "version": publicada,
+                "motivo": "los cambios no tocan el programa: se sube el código sin versión nueva"}
+    if salto is None:
+        codigo_nuevo = [n for n in nuevos if es_programa(n) and n.endswith((".py", ".qml"))]
+        commit_nuevo = [c for c in commits if re.match(r"(?i)\s*(nuev|añad|agreg|feat)", c)]
+        if codigo_nuevo or commit_nuevo:
+            salto = "menor"
+            razon = f"archivos nuevos del programa ({', '.join(codigo_nuevo[:3])})" if codigo_nuevo \
+                else f"commit de función nueva («{commit_nuevo[0]}»)"
+        else:
+            salto = "parche"
+            razon = f"{len(programa)} archivo(s) del programa modificados"
+    else:
+        razon = f"salto {salto} pedido a mano"
+    return {"accion": "publicar", "version": siguiente(publicada, salto), "motivo": razon, "salto": salto}
+
+
+def ultima_publicada() -> tuple[str | None, str]:
+    r = correr(["gh", "api", f"repos/{RELEASES_REPO}/releases/latest", "--jq", ".tag_name"], capturar=True)
+    if r.returncode == 0 and r.stdout.strip():
+        return r.stdout.strip().lstrip("vV"), "release pública"
+    etiquetas = git("tag", "--list", "v*", "--sort=-v:refname").stdout.split()
+    if etiquetas:
+        return etiquetas[0].lstrip("vV"), "etiqueta local (sin respuesta de GitHub)"
+    return None, "nada publicado"
+
+
+def cambios_desde(version: str | None) -> tuple[set[str], set[str], list[str]]:
+    """Archivos cambiados, archivos nuevos y commits desde `vversion`,
+    sumando lo que aún está sin commitear."""
+    archivos: set[str] = set()
+    nuevos: set[str] = set()
+    commits: list[str] = []
+    etiqueta = f"v{version}" if version else ""
+    if etiqueta and git("rev-parse", "-q", "--verify", f"refs/tags/{etiqueta}").returncode == 0:
+        for linea in git("diff", "--name-status", f"{etiqueta}..HEAD").stdout.splitlines():
+            estado, _, ruta = linea.partition("\t")
+            ruta = ruta.split("\t")[-1]
+            archivos.add(ruta)
+            if estado.startswith("A"):
+                nuevos.add(ruta)
+        commits = [c for c in git("log", f"{etiqueta}..HEAD", "--pretty=%s").stdout.splitlines() if c]
+    elif not etiqueta:
+        archivos |= set(git("ls-files").stdout.splitlines())
+    salida = git("status", "--porcelain=v1", "-z", "-uall").stdout
+    trozos = salida.split("\0")
+    i = 0
+    while i < len(trozos):
+        entrada = trozos[i]
+        i += 1
+        if len(entrada) < 4:
+            continue
+        estado, ruta = entrada[:2], entrada[3:]
+        if estado[0] in "RC":
+            i += 1                                     # la ruta antigua del renombrado
+        archivos.add(ruta)
+        if "?" in estado or "A" in estado:
+            nuevos.add(ruta)
+    return archivos, nuevos, commits
+
+
+def mensaje_automatico(plan: dict, archivos) -> str:
+    # En una versión nombra sólo lo del programa; más de tres zonas, «y más».
+    del_programa = [a for a in archivos if es_programa(a)]
+    lista = areas(del_programa if plan["accion"] == "publicar" and del_programa else archivos)
+    if len(lista) > 3:
+        lista = lista[:3] + ["más"]
+    texto = ", ".join(lista[:-1]) + (" y " if len(lista) > 1 else "") + lista[-1] if lista else "ajustes"
+    if plan["accion"] == "codigo":
+        return f"Actualiza {texto}"
+    return f"Chimera {plan['version']}: cambios en {texto}"
+
+
+def notas_automaticas(version: str, mensaje: str, archivos, commits: list[str]) -> str:
+    partes = [f"## Chimera {version}", "", mensaje, ""]
+    lista = [a for a in areas(archivos) if a not in ("las pruebas", "la publicación", "la documentación")]
+    if lista:
+        partes += ["### Qué cambia", *[f"- {a[0].upper() + a[1:]}" for a in lista], ""]
+    if commits:
+        partes += ["### Commits", *[f"- {c}" for c in commits], ""]
+    return "\n".join(partes)
+
+
+# ── comprobaciones previas ──────────────────────────────────────────────────
 def iscc() -> Path:
     for candidato in ISCC_CANDIDATES:
         if candidato.is_file():
@@ -73,6 +250,47 @@ def iscc() -> Path:
     if encontrado:
         return Path(encontrado)
     falla("No encuentro Inno Setup 6 (ISCC.exe). Instálalo desde https://jrsoftware.org/isdl.php")
+
+
+def exes_abiertos() -> list[str]:
+    """Los .exe de dist\\Chimera que están corriendo: PyInstaller no puede
+    borrar la carpeta con ellos abiertos y el empaquetado se cae a medias."""
+    if sys.platform != "win32":
+        return []
+    dist = str(ROOT / "dist" / "Chimera").lower()
+    r = correr(["powershell", "-NoProfile", "-Command",
+                "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } | "
+                "ForEach-Object { $_.ExecutablePath }"], capturar=True, timeout=60)
+    return sorted({Path(p).name for p in r.stdout.splitlines() if p.strip().lower().startswith(dist)})
+
+
+def previas(subir: bool) -> None:
+    paso("Comprobaciones previas")
+    iscc()
+    abiertos = exes_abiertos()
+    if abiertos:
+        falla(f"Cierra {', '.join(abiertos)} (de dist\\Chimera): con ellos abiertos no se puede empaquetar.")
+    if not subir:
+        return
+    if git("rev-parse", "--is-inside-work-tree").returncode:
+        falla("Esta carpeta no es un repositorio git.")
+    if not git("remote", "get-url", "origin").stdout.strip():
+        falla("El repositorio no tiene remoto «origin».")
+    rama = git("branch", "--show-current").stdout.strip()
+    if rama != RAMA:
+        falla(f"Estás en la rama «{rama}»; se publica desde «{RAMA}».")
+    if correr(["gh", "auth", "status"], capturar=True).returncode:
+        falla("gh no tiene sesión: ejecuta `gh auth login`.")
+    git("fetch", "-q", "origin", "--tags")
+    detras = git("rev-list", "--count", f"HEAD..origin/{RAMA}").stdout.strip()
+    if detras and detras != "0":
+        falla(f"GitHub tiene {detras} commit(s) que aquí no están: haz `git pull` antes de publicar.")
+    grandes = [p for p in ROOT.rglob("*") if p.is_file() and p.stat().st_size > LIMITE_GITHUB
+               and git("check-ignore", "-q", str(p)).returncode != 0 and ".git" not in p.parts]
+    if grandes:
+        falla("Estos archivos pasan del límite de GitHub y no están ignorados:\n  "
+              + "\n  ".join(str(p.relative_to(ROOT)) for p in grandes))
+    print("  ✓ Inno Setup, rama, remoto, sesión de gh y tamaños en orden")
 
 
 # ── pasos ───────────────────────────────────────────────────────────────────
@@ -87,12 +305,14 @@ def pruebas() -> None:
 def empaquetar() -> None:
     paso("Empaquetando los tres .exe (PyInstaller)")
     r = correr([sys.executable, "-m", "PyInstaller", "packaging/chimera.spec", "--noconfirm",
-                "--distpath", "dist", "--workpath", "build"])
+                "--distpath", "dist", "--workpath", "build"], capturar=True)
     if r.returncode:
+        print(r.stdout[-3000:], r.stderr[-3000:])
         falla("PyInstaller falló.")
     for exe in EXES:
         if not (ROOT / "dist" / "Chimera" / exe).is_file():
             falla(f"Falta dist\\Chimera\\{exe}")
+    print("  ✓ dist\\Chimera")
 
 
 def probar_exes() -> None:
@@ -102,7 +322,7 @@ def probar_exes() -> None:
     malas = ("TypeError", "ReferenceError", "is not a type", "excepción", "No se ha podido cargar",
              "module \"", "Cannot assign")
     for exe, rol in zip(EXES, ("launcher", "code", "analysis")):
-        home = Path(tempfile.mkdtemp(prefix="rq_publicar_"))
+        home = Path(tempfile.mkdtemp(prefix="chimera_publicar_"))
         env = {**os.environ, "CHIMERA_HOME": str(home), "QT_QPA_PLATFORM": "offscreen",
                "CHIMERA_SMOKE_MS": "4000"}
         # «gui» explícito: desde una consola y sin argumentos, Chimera.exe
@@ -125,46 +345,46 @@ def probar_exes() -> None:
 
 def instalador(version: str) -> Path:
     paso("Instalador (Inno Setup)")
-    r = correr([str(iscc()), f"/DMyAppVersion={version}", "/Qp", str(ROOT / "installer" / "chimera.iss")])
+    r = correr([str(iscc()), f"/DMyAppVersion={version}", "/Qp", str(ROOT / "installer" / "chimera.iss")],
+               capturar=True)
     salida = ROOT / "dist" / "installer" / f"ChimeraSetup-{version}.exe"
     if r.returncode or not salida.is_file():
+        print(r.stdout[-2000:], r.stderr[-2000:])
         falla("Inno Setup no generó el instalador.")
-    print(f"  ✓ {salida}  ({salida.stat().st_size / 1_048_576:.1f} MB)")
+    print(f"  ✓ {salida.name}  ({salida.stat().st_size / 1_048_576:.1f} MB)")
     return salida
 
 
-def git(*args: str, capturar: bool = True) -> subprocess.CompletedProcess:
-    return correr(["git", *args], capturar=capturar)
+def commit(mensaje: str) -> bool:
+    git("add", "-A")
+    if git("diff", "--cached", "--quiet").returncode == 0:
+        return False
+    if git("commit", "-q", "-m", mensaje).returncode:
+        falla("git commit falló.")
+    return True
 
 
-def commit_y_tag(version: str, mensaje: str) -> None:
-    paso("Commit y etiqueta en el repositorio del código")
-    git("add", "-A", capturar=False)
-    if git("diff", "--cached", "--quiet").returncode != 0:
-        r = git("commit", "-m", mensaje, capturar=False)
-        if r.returncode:
-            falla("git commit falló.")
-    else:
-        print("  (nada nuevo que commitear)")
-    etiqueta = f"v{version}"
-    if not git("tag", "--list", etiqueta).stdout.strip():
-        git("tag", "-a", etiqueta, "-m", f"Chimera {version}")
-    if git("push", "origin", "HEAD", capturar=False).returncode:
-        falla("git push falló (¿hay archivos de más de 100 MB en el historial?).")
-    git("push", "origin", etiqueta, capturar=False)
+def subir_codigo(version: str | None) -> None:
+    if git("push", "-q", "origin", RAMA, capturar=False).returncode:
+        falla("git push falló.")
+    if version:
+        etiqueta = f"v{version}"
+        if not git("tag", "--list", etiqueta).stdout.strip():
+            git("tag", "-a", etiqueta, "-m", f"Chimera {version}")
+        if git("push", "-q", "origin", etiqueta, capturar=False).returncode:
+            falla(f"No se pudo subir la etiqueta {etiqueta}.")
 
 
-def notas_por_defecto(version: str, mensaje: str) -> str:
-    anteriores = [t for t in git("tag", "--list", "v*", "--sort=-v:refname").stdout.split() if t != f"v{version}"]
-    rango = f"{anteriores[0]}..HEAD" if anteriores else "HEAD~10..HEAD"
-    cambios = git("log", rango, "--pretty=- %s").stdout.strip()
-    return f"## Chimera {version}\n\n{mensaje}\n\n### Cambios\n{cambios or '- ' + mensaje}\n"
+def huella(ruta: Path) -> str:
+    digest = hashlib.sha256()
+    with ruta.open("rb") as fh:
+        for trozo in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(trozo)
+    return digest.hexdigest()
 
 
 def release(version: str, setup: Path, notas: str, borrador: bool) -> None:
     paso(f"Release pública en {RELEASES_REPO}")
-    if correr(["gh", "auth", "status"], capturar=True).returncode:
-        falla("gh no tiene sesión: ejecuta `gh auth login`.")
     if correr(["gh", "repo", "view", RELEASES_REPO], capturar=True).returncode:
         r = correr(["gh", "repo", "create", RELEASES_REPO, "--public", "--add-readme",
                     "--description", "Instaladores de Chimera (launcher, CODE y ANÁLISIS)"], capturar=True)
@@ -175,70 +395,140 @@ def release(version: str, setup: Path, notas: str, borrador: bool) -> None:
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
         fh.write(notas)
         archivo_notas = fh.name
-    if correr(["gh", "release", "view", etiqueta, "--repo", RELEASES_REPO], capturar=True).returncode == 0:
-        r = correr(["gh", "release", "upload", etiqueta, str(setup), "--clobber", "--repo", RELEASES_REPO])
-    else:
-        args = ["gh", "release", "create", etiqueta, str(setup), "--repo", RELEASES_REPO,
-                "--title", f"Chimera {version}", "--notes-file", archivo_notas]
-        args += ["--draft"] if borrador else ["--latest"]
-        r = correr(args)
-    os.unlink(archivo_notas)
+    try:
+        if correr(["gh", "release", "view", etiqueta, "--repo", RELEASES_REPO], capturar=True).returncode == 0:
+            r = correr(["gh", "release", "upload", etiqueta, str(setup), "--clobber", "--repo", RELEASES_REPO],
+                       capturar=True)
+        else:
+            args = ["gh", "release", "create", etiqueta, str(setup), "--repo", RELEASES_REPO,
+                    "--title", f"Chimera {version}", "--notes-file", archivo_notas]
+            args += ["--draft"] if borrador else ["--latest"]
+            r = correr(args, capturar=True)
+    finally:
+        os.unlink(archivo_notas)
     if r.returncode:
-        falla("gh release falló.")
+        falla("gh release falló:\n" + r.stderr)
     if borrador:
+        print("  ✓ borrador creado (no lo verán los launchers hasta publicarlo)")
         return
     info = correr(["gh", "api", f"repos/{RELEASES_REPO}/releases/latest"], capturar=True)
     datos = json.loads(info.stdout or "{}")
-    nombres = [a.get("name") for a in datos.get("assets", [])]
-    if datos.get("tag_name") != etiqueta or setup.name not in nombres:
+    asset = next((a for a in datos.get("assets", []) if a.get("name") == setup.name), None)
+    if datos.get("tag_name") != etiqueta or asset is None:
         falla(f"La API no enseña {etiqueta} con {setup.name} como última versión.")
-    print(f"  ✓ https://github.com/{RELEASES_REPO}/releases/tag/{etiqueta}")
+    if asset.get("digest") and asset["digest"] != "sha256:" + huella(setup):
+        falla("La huella que publica GitHub no coincide con el instalador local.")
+    print(f"  ✓ https://github.com/{RELEASES_REPO}/releases/tag/{etiqueta}  (huella verificada)")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Publica una versión de Chimera.")
-    parser.add_argument("version", nargs="?", help="x.y.z (por defecto, la actual +1 en el último número)")
-    parser.add_argument("-m", "--mensaje", help="mensaje del commit (y resumen de la release)")
-    parser.add_argument("--notas", help="notas de la release en Markdown (por defecto, los commits)")
-    parser.add_argument("--notas-archivo", help="archivo .md con las notas de la release")
-    parser.add_argument("--sin-pruebas", action="store_true", help="no correr las pruebas")
-    parser.add_argument("--solo-instalador", action="store_true", help="construir sin subir nada a GitHub")
-    parser.add_argument("--borrador", action="store_true", help="la release queda como borrador")
-    opciones = parser.parse_args()
-
-    actual = version_actual()
-    if opciones.version:
-        version = opciones.version.lstrip("vV")
-    elif opciones.solo_instalador:
-        version = actual
-    else:
-        version = siguiente(actual)
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        falla(f"Versión no válida: {version} (usa x.y.z)")
-    mensaje = opciones.mensaje or f"Chimera {version}"
-    print(f"Chimera {actual} → {version}")
-
-    if version != actual:
-        escribir_version(version)
-    if not opciones.sin_pruebas:
+# ── el guion ────────────────────────────────────────────────────────────────
+def construir(version: str, con_pruebas: bool) -> Path:
+    if con_pruebas:
         pruebas()
     empaquetar()
     probar_exes()
-    setup = instalador(version)
+    return instalador(version)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Publica Chimera: detecta los cambios y elige la versión.")
+    parser.add_argument("version", nargs="?", help="fuerza una versión x.y.z")
+    parser.add_argument("-m", "--mensaje", help="mensaje del commit (por defecto se escribe solo)")
+    parser.add_argument("--notas-archivo", help="archivo .md con las notas de la release")
+    salto = parser.add_mutually_exclusive_group()
+    salto.add_argument("--parche", dest="salto", action="store_const", const="parche", help="fuerza x.y.Z+1")
+    salto.add_argument("--menor", dest="salto", action="store_const", const="menor", help="fuerza x.Y+1.0")
+    salto.add_argument("--mayor", dest="salto", action="store_const", const="mayor", help="fuerza X+1.0.0")
+    parser.add_argument("--simular", action="store_true", help="enseña lo que haría, sin tocar nada")
+    parser.add_argument("--sin-pruebas", action="store_true", help="no correr las pruebas")
+    parser.add_argument("--solo-instalador", action="store_true", help="construir y probar sin subir nada")
+    parser.add_argument("--borrador", action="store_true", help="la release queda como borrador")
+    opciones = parser.parse_args()
+
+    local = version_actual()
+    forzada = opciones.version.lstrip("vV") if opciones.version else None
+    if forzada and not re.fullmatch(r"\d+\.\d+\.\d+", forzada):
+        falla(f"Versión no válida: {forzada} (usa x.y.z)")
+
     if opciones.solo_instalador:
-        print(f"\nListo (sin subir): {setup}")
-        return
+        version = forzada or local
+        if not opciones.simular:
+            previas(subir=False)
+            respaldo = (ROOT / "__init__.py").read_text(encoding="utf-8")
+            if version != local:
+                escribir_version(version)
+            try:
+                setup = construir(version, not opciones.sin_pruebas)
+            finally:
+                (ROOT / "__init__.py").write_text(respaldo, encoding="utf-8", newline="\n")
+            print(f"\nListo (sin subir): {setup}")
+        return 0
+
+    # Las etiquetas de GitHub primero: sin la de la última versión no se
+    # puede saber qué commits vinieron después.
+    git("fetch", "-q", "origin", "--tags")
+    publicada, fuente = ultima_publicada()
+    archivos, nuevos, commits = cambios_desde(publicada)
+    plan = decidir(publicada, local, archivos, nuevos, commits, forzada, opciones.salto)
+    mensaje = opciones.mensaje or mensaje_automatico(plan, archivos)
+
+    paso("Qué hay que publicar")
+    print(f"  Publicada: {publicada or '—'} ({fuente})  ·  en __init__.py: {local}")
+    print(f"  Cambios:   {len(archivos)} archivo(s), {len(commits)} commit(s) desde entonces")
+    for area in areas(archivos):
+        print(f"             · {area}")
+    print(f"  Decisión:  {plan['motivo']}")
+    if plan["accion"] == "nada":
+        print("\n\033[1;32m✓ Todo está publicado. Nada que hacer.\033[0m")
+        return 0
+    if plan["accion"] == "codigo":
+        print(f"  Commit:    {mensaje}")
+    else:
+        print(f"  Versión:   {publicada or '—'} → \033[1m{plan['version']}\033[0m")
+        print(f"  Commit:    {mensaje}")
+    if opciones.simular:
+        print("\n(simulación: no se ha tocado nada)")
+        return 0
+
+    if plan["accion"] == "codigo":
+        paso("Subiendo el código")
+        if commit(mensaje):
+            print(f"  ✓ commit: {mensaje}")
+        subir_codigo(None)
+        print(f"\n\033[1;32m✓ Código subido (sin versión nueva: sigue la {publicada}).\033[0m")
+        return 0
+
+    version = plan["version"]
+    previas(subir=True)
+    respaldo = (ROOT / "__init__.py").read_text(encoding="utf-8")
+    escribir_version(version)
+    try:
+        setup = construir(version, not opciones.sin_pruebas)
+    except BaseException:
+        (ROOT / "__init__.py").write_text(respaldo, encoding="utf-8", newline="\n")
+        aviso(f"__init__.py vuelve a {local}: no se ha subido nada.")
+        raise
+
     if opciones.notas_archivo:
         notas = Path(opciones.notas_archivo).read_text(encoding="utf-8")
     else:
-        notas = opciones.notas or notas_por_defecto(version, mensaje)
-    commit_y_tag(version, mensaje)
+        notas = notas_automaticas(version, mensaje, archivos, commits)
+    paso("Commit, etiqueta y subida del código")
+    if commit(mensaje):
+        print(f"  ✓ commit: {mensaje}")
+    subir_codigo(version)
+    print(f"  ✓ {RAMA} y v{version} en GitHub")
     release(version, setup, notas, opciones.borrador)
     print(f"\n\033[1;32m✓ Chimera {version} publicada.\033[0m")
+    return 0
 
 
 if __name__ == "__main__":
     if sys.platform == "win32":
         os.system("")  # colores ANSI en la consola clásica
         sys.stdout.reconfigure(encoding="utf-8")
-    main()
+    try:
+        sys.exit(main())
+    except Fallo as error:
+        print(f"\n\033[1;31m✗ {error}\033[0m", flush=True)
+        sys.exit(1)

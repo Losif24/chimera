@@ -199,7 +199,8 @@ def main() -> None:
     for nombre, cfg in SELLOS.items():
         grande = sello(nombre, 1024, detalle=True)
         grande.save(ICON / f"{nombre}.png", optimize=True)
-        tamanos = [256, 128, 64, 48, 32, 24, 16]
+        # 20 y 40: los del menú contextual y la barra con escalado al 125 % y 250 %.
+        tamanos = [256, 128, 64, 48, 40, 32, 24, 20, 16]
         imagenes = [sello(nombre, t, detalle=t >= 256, chico=t <= 64) for t in tamanos]
         imagenes[0].save(ICON / cfg["ico"], sizes=[(t, t) for t in tamanos], append_images=imagenes[1:])
         print("sello", nombre, "→", cfg["ico"])

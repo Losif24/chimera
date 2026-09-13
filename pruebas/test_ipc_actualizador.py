@@ -158,5 +158,60 @@ class Actualizador(unittest.TestCase):
         self.assertEqual(u2.state, "available")
 
 
+class VolverAtras(unittest.TestCase):
+    def setUp(self):
+        self._dir = Path(tempfile.mkdtemp(prefix="rq_hist_"))
+        self._patch = mock.patch.object(updater, "download_dir", lambda: self._dir)
+        self._patch.start()
+
+    def tearDown(self):
+        self._patch.stop()
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def _releases(self):
+        return [_release("v1.0.0", nombre="RayoSetup.exe"),               # sin instalador válido
+                _release("v1.2.0", nombre="ChimeraSetup-1.2.0.exe"),
+                dict(_release("v1.3.0", nombre="ChimeraSetup-1.3.0.exe"), draft=True),
+                _release("v1.1.0", nombre="ChimeraSetup-1.1.0.exe")]
+
+    def test_historial_ordenado_sin_borradores_ni_releases_vacias(self):
+        historia = updater.parse_history(self._releases(), current="1.1.0")
+        self.assertEqual([e["version"] for e in historia], ["1.2.0", "1.1.0"])
+        self.assertTrue(historia[0]["newer"])
+        self.assertTrue(historia[1]["installed"])
+
+    def test_bajar_una_version_ya_descargada_queda_lista(self):
+        datos = b"instalador viejo"
+        (self._dir / "ChimeraSetup-1.1.0.exe").write_bytes(datos)
+        u = updater.Updater()
+        releases = [_release("v1.2.0", nombre="ChimeraSetup-1.2.0.exe"),
+                    _release("v1.1.0", nombre="ChimeraSetup-1.1.0.exe", size=len(datos),
+                             digest="sha256:" + hashlib.sha256(datos).hexdigest())]
+        with mock.patch.object(updater, "__version__", "1.2.0"):
+            u._history = updater.parse_history(releases, current="1.2.0")
+        self.assertTrue(u.downloadVersion("1.1.0"))
+        self.assertEqual((u.state, u.targetVersion), ("ready", "1.1.0"))
+
+    def test_no_se_reinstala_la_misma(self):
+        u = updater.Updater()
+        u._history = updater.parse_history([_release("v1.1.0", nombre="ChimeraSetup-1.1.0.exe")], current="1.1.0")
+        self.assertFalse(u.downloadVersion("1.1.0"))
+
+    def test_la_version_omitida_no_se_ofrece(self):
+        u = updater.Updater()
+        u.setIgnoredVersion("v99.0.0")
+        u.apply_release(_release("v99.0.0", nombre="ChimeraSetup-99.0.0.exe"))
+        self.assertEqual(u.state, "ignored")
+        u.setIgnoredVersion("")
+        self.assertEqual(u.state, "available")
+
+    def test_sin_red_no_busca(self):
+        u = updater.Updater()
+        with mock.patch.dict(os.environ, {"CHIMERA_SIN_RED": "1"}):
+            u.check(True)
+            u.loadHistory()
+        self.assertEqual((u.state, u.historyState), ("idle", "idle"))
+
+
 if __name__ == "__main__":
     unittest.main()

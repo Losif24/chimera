@@ -1,13 +1,15 @@
 @echo off
 setlocal
 cd /d "%~dp0.."
-rem Publica una version: pruebas, los tres .exe, instalador, commit + tag en el
-rem repo privado y release con el instalador en Losif24/chimera-releases (lo
-rem que consulta el launcher para actualizarse).
+rem Publica Chimera sin pensar en versiones: mira que cambio desde la ultima
+rem version publicada, elige la siguiente (o no hace nada, o sube solo el
+rem codigo) y hace pruebas, los tres .exe, instalador, commit + etiqueta y la
+rem release en Losif24/chimera-releases.
 rem
-rem   commands\publicar.bat 3.2.0 -m "Terminal con autocompletado y launcher nuevo"
-rem   commands\publicar.bat -m "Arreglos"          (sube el ultimo numero)
-rem   commands\publicar.bat 3.2.0 -m "..." --notas-archivo notas.md
+rem   commands\publicar.bat                  todo automatico
+rem   commands\publicar.bat --simular        solo ensena lo que haria
+rem   commands\publicar.bat -m "Mensaje"     con tu mensaje de commit
+rem   commands\publicar.bat --menor          fuerza 1.x+1.0 (o --mayor, --parche)
 rem   commands\publicar.bat --help
 python commands\publicar.py %*
 if errorlevel 1 (

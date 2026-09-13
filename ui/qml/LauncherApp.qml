@@ -31,8 +31,7 @@ ApplicationWindow {
     color: "#0A0907"
     title: "Chimera"
 
-    // Romana clásica para la marca y los títulos: va con los grabados.
-    readonly property string display: "Palatino Linotype"
+    readonly property string display: "Bahnschrift"
     property string page: "home"
     property string selectedApp: app.pref("selectedApp") === "analysis" ? "analysis" : "code"
     onSelectedAppChanged: {
@@ -72,6 +71,20 @@ ApplicationWindow {
         win.recentList = app.recentCode();
     }
     onActiveChanged: if (active) refreshLibrary()
+
+    //: El proyecto que se está mirando por dentro (página «project»).
+    property string proyectoSel: ""
+    readonly property var proyectoInfo: {
+        for (var i = 0; i < win.projectList.length; i++)
+            if (win.projectList[i].name === win.proyectoSel) return win.projectList[i];
+        return null;
+    }
+    function abrirProyecto(nombre, carpeta) {
+        win.refreshLibrary();
+        win.proyectoSel = nombre;
+        paginaProyecto.irA(carpeta || "");
+        win.page = "project";
+    }
 
     // ── abrir ───────────────────────────────────────────────────────────────
     //: Qué apps arrancó ESTE launcher y aún no han dicho «lista».
@@ -115,7 +128,14 @@ ApplicationWindow {
         target: ipc
         function onMessageReceived(m) {
             if (m.cmd === "ready") win._onReady(m.role);
-            else if (m.cmd === "focus") win._present();
+            else if (m.cmd === "abrirProyecto") { win.abrirProyecto(m.name); win._present(); }
+            else if (m.cmd === "abrirRuta") {
+                var hallado = app.projectForPath(m.path);
+                if (hallado.name) win.abrirProyecto(hallado.name, hallado.carpeta);
+                else win.notify("Esa carpeta no es de ningún proyecto de la biblioteca: añádelo con «Añadir proyecto…».");
+                win._present();
+            }
+            else if (m.cmd === "focus") { win._present(); if (m.aviso) win.notify(m.aviso); }
             else if (m.cmd === "quit") Qt.quit();
         }
     }
@@ -126,14 +146,31 @@ ApplicationWindow {
 
     // ── actualizaciones ─────────────────────────────────────────────────────
     readonly property bool updateBusy: updater.state === "checking" || updater.state === "downloading"
+    function esAnterior(version) {
+        var a = String(version).split("."), b = String(appVersion).split(".");
+        for (var i = 0; i < 3; i++) {
+            var x = parseInt(a[i] || "0"), y = parseInt(b[i] || "0");
+            if (x !== y) return x < y;
+        }
+        return false;
+    }
     function checkUpdates(userAsked) {
         if (userAsked) win._userAskedUpdate = true;
         updater.check(app.pref("backgroundDownload") === "true");
     }
     property bool _userAskedUpdate: false
+    //: Al elegir una versión del historial: instalar en cuanto esté bajada.
+    property bool _instalarAlBajar: false
     Connections {
         target: updater
         function onChanged() {
+            if (win._instalarAlBajar && updater.state === "ready") {
+                win._instalarAlBajar = false;
+                win.startInstall();
+            } else if (win._instalarAlBajar && updater.state === "error") {
+                win._instalarAlBajar = false;
+                win.notify(updater.error);
+            }
             if (!win._userAskedUpdate) return;
             if (updater.state === "uptodate") { win.notify("Estás al día: Chimera " + appVersion); win._userAskedUpdate = false; }
             else if (updater.state === "error") { win.notify(updater.error); win._userAskedUpdate = false; }
@@ -147,7 +184,37 @@ ApplicationWindow {
         onTriggered: win.checkUpdates(false)
     }
     Component.onCompleted: {
+        updater.setIgnoredVersion(app.pref("ignoredVersion"));
         if (app.pref("autoUpdate") === "true") Qt.callLater(function() { win.checkUpdates(false); });
+    }
+    onPageChanged: if (page === "news") updater.loadHistory()
+
+    // Volver a una versión anterior (o saltar a una concreta). La más nueva
+    // que se deja atrás queda omitida: no se baja ni se ofrece sola.
+    function pedirVersion(version, esNueva) {
+        versionDialog.version = version;
+        versionDialog.esNueva = esNueva;
+        versionDialog.open();
+    }
+    function _instalarVersion(version, esNueva) {
+        var historial = updater.history;
+        if (!esNueva && historial.length > 0 && historial[0].version !== version)
+            win._omitir(historial[0].version);
+        else if (esNueva)
+            win._omitir("");
+        win._instalarAlBajar = true;
+        if (!updater.downloadVersion(version)) {
+            win._instalarAlBajar = false;
+            win.notify("No se pudo preparar Chimera " + version + ".");
+        }
+    }
+    function _omitir(version) {
+        app.setPref("ignoredVersion", version);
+        updater.setIgnoredVersion(version);
+    }
+    function actualizarIgualmente() {
+        win._omitir("");
+        win.checkUpdates(true);
     }
 
     function startInstall() {
@@ -363,7 +430,7 @@ ApplicationWindow {
                 Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 20; color: "#2B251D"; Layout.rightMargin: 8 }
 
                 NavTab { label: "INICIO"; active: win.page === "home"; onClicked: win.page = "home" }
-                NavTab { label: "BIBLIOTECA"; active: win.page === "library"; onClicked: { win.refreshLibrary(); win.page = "library"; } }
+                NavTab { label: "BIBLIOTECA"; active: win.page === "library" || win.page === "project"; onClicked: { win.refreshLibrary(); win.page = "library"; } }
                 NavTab { label: "NOVEDADES"; active: win.page === "news"; onClicked: win.page = "news" }
 
                 Item { Layout.fillWidth: true }
@@ -389,7 +456,8 @@ ApplicationWindow {
                     Text {
                         id: pillText
                         anchors.centerIn: parent
-                        text: updater.state === "ready" ? "ACTUALIZAR A " + updater.latestVersion
+                        text: updater.state === "ready" ? (win.esAnterior(updater.targetVersion) ? "VOLVER A " : "ACTUALIZAR A ")
+                                                            + updater.targetVersion
                             : updater.state === "downloading" ? "DESCARGANDO " + Math.round(updater.progress * 100) + " %"
                             : "NUEVA VERSIÓN " + updater.latestVersion
                         color: updater.state === "ready" ? "#04140B" : "#EDE6D8"
@@ -542,7 +610,8 @@ ApplicationWindow {
                                 text: updater.state === "checking" ? "Buscando actualizaciones…"
                                     : updater.state === "uptodate" ? "Al día"
                                     : updater.state === "available" ? "Versión " + updater.latestVersion + " disponible"
-                                    : updater.state === "downloading" ? "Descargando " + updater.latestVersion + "…"
+                                    : updater.state === "downloading" ? "Descargando " + updater.targetVersion + "…"
+                                    : updater.state === "ignored" ? "Versión " + updater.latestVersion + " omitida"
                                     : updater.state === "ready" ? "Lista para instalar"
                                     : updater.state === "error" ? "Sin conexión con GitHub"
                                     : "Actualizaciones"
@@ -561,7 +630,7 @@ ApplicationWindow {
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: ["home", "library", "news", "settings"].indexOf(win.page)
+                currentIndex: ["home", "library", "news", "settings", "project"].indexOf(win.page)
 
                 // ═══ INICIO ═══════════════════════════════════════════════
                 Flickable {
@@ -934,7 +1003,13 @@ ApplicationWindow {
                                 color: rowMouse.containsMouse ? "#191510" : "#13100D"
                                 border.width: 1
                                 border.color: "#211C16"
-                                MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: true }
+                                MouseArea {
+                                    id: rowMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: win.abrirProyecto(row.modelData.name)
+                                }
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: 18
@@ -1031,8 +1106,9 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         spacing: 4
                                         Text {
-                                            text: updater.state === "ready" ? "Chimera " + updater.latestVersion + " está lista"
-                                                : updater.state === "downloading" ? "Descargando Chimera " + updater.latestVersion
+                                            text: updater.state === "ready" ? "Chimera " + updater.targetVersion + " está lista"
+                                                : updater.state === "downloading" ? "Descargando Chimera " + updater.targetVersion
+                                                : updater.state === "ignored" ? "Omitiste Chimera " + updater.latestVersion
                                                 : updater.state === "available" ? "Chimera " + updater.latestVersion + " disponible"
                                                 : updater.state === "checking" ? "Buscando actualizaciones…"
                                                 : updater.state === "uptodate" ? "Estás al día"
@@ -1046,6 +1122,7 @@ ApplicationWindow {
                                         Text {
                                             Layout.fillWidth: true
                                             text: updater.state === "error" ? updater.error
+                                                : updater.state === "ignored" ? "Volviste a una versión anterior: ésta no se instalará sola. Instalada: " + appVersion
                                                 : "Instalada: " + appVersion + (updater.latestVersion ? "  ·  Última publicada: " + updater.latestVersion + (updater.publishedAt ? " (" + updater.publishedAt + ")" : "") : "")
                                             color: updater.state === "error" ? "#EF9A9A" : "#9A9080"
                                             font.family: theme.ui
@@ -1055,9 +1132,11 @@ ApplicationWindow {
                                     }
                                     ActionButton {
                                         visible: updater.state !== "ready" && updater.state !== "downloading"
-                                        label: updater.state === "available" ? "Descargar" : "Buscar ahora"
+                                        label: updater.state === "available" ? "Descargar"
+                                             : updater.state === "ignored" ? "Actualizar igualmente" : "Buscar ahora"
                                         busy: win.updateBusy
-                                        onClicked: updater.state === "available" ? updater.download() : win.checkUpdates(true)
+                                        onClicked: updater.state === "available" ? updater.download()
+                                                 : updater.state === "ignored" ? win.actualizarIgualmente() : win.checkUpdates(true)
                                     }
                                     ActionButton {
                                         visible: updater.state === "downloading"
@@ -1068,7 +1147,7 @@ ApplicationWindow {
                                         visible: updater.state === "ready"
                                         primary: true
                                         tone: "#2FBF71"
-                                        label: "ACTUALIZAR"
+                                        label: win.esAnterior(updater.targetVersion) ? "VOLVER" : "ACTUALIZAR"
                                         onClicked: win.startInstall()
                                     }
                                 }
@@ -1104,6 +1183,68 @@ ApplicationWindow {
                             font.family: theme.ui
                             font.pixelSize: 13
                             onLinkActivated: function(link) { app.openUrl(link); }
+                        }
+                        SectionTitle { text: "VERSIONES PUBLICADAS"; Layout.topMargin: 8 }
+                        Text {
+                            Layout.fillWidth: true
+                            text: updater.historyState === "loading" ? "Cargando las versiones…"
+                                : updater.historyState === "error" ? "No se pudo leer el historial de GitHub."
+                                : "Si una versión te da problemas, vuelve a una anterior. La más nueva que dejes atrás no se instalará sola hasta que la pidas."
+                            color: updater.historyState === "error" ? "#EF9A9A" : "#9A9080"
+                            wrapMode: Text.WordWrap
+                            font.family: theme.ui
+                            font.pixelSize: 12
+                        }
+                        Repeater {
+                            model: updater.history
+                            delegate: Rectangle {
+                                id: fila
+                                required property var modelData
+                                readonly property bool omitida: modelData.version === updater.ignoredVersion
+                                Layout.fillWidth: true
+                                implicitHeight: 58
+                                radius: 10
+                                color: modelData.installed ? "#1B1712" : "#13100D"
+                                border.width: 1
+                                border.color: modelData.installed ? win.accentColor : "#221E18"
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 16
+                                    anchors.rightMargin: 12
+                                    spacing: 12
+                                    Column {
+                                        spacing: 3
+                                        Text { text: "Chimera " + fila.modelData.version; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                        Text { text: fila.modelData.date + "  ·  " + fila.modelData.sizeMb + " MB"; color: "#7C7264"; font.family: theme.ui; font.pixelSize: 11 }
+                                    }
+                                    Rectangle {
+                                        visible: fila.modelData.installed || fila.modelData.newer || fila.omitida
+                                        implicitWidth: etiqueta.implicitWidth + 16
+                                        implicitHeight: 20
+                                        radius: 10
+                                        color: "transparent"
+                                        border.width: 1
+                                        border.color: fila.modelData.installed ? win.accentColor : fila.omitida ? "#6E6456" : "#2FBF71"
+                                        Text {
+                                            id: etiqueta
+                                            anchors.centerIn: parent
+                                            text: fila.modelData.installed ? "INSTALADA" : fila.omitida ? "OMITIDA" : "MÁS NUEVA"
+                                            color: parent.border.color
+                                            font.family: win.display
+                                            font.pixelSize: 10
+                                            font.weight: Font.Bold
+                                            font.letterSpacing: 1
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    ActionButton {
+                                        visible: !fila.modelData.installed
+                                        enabled: !win.updateBusy
+                                        label: fila.modelData.newer ? "Instalar" : "Volver a esta"
+                                        onClicked: win.pedirVersion(fila.modelData.version, fila.modelData.newer)
+                                    }
+                                }
+                            }
                         }
                         Text {
                             text: "Ver todas las versiones en GitHub  ›"
@@ -1204,6 +1345,421 @@ ApplicationWindow {
                         }
                     }
                 }
+
+                // ═══ PROYECTO (por dentro) ═════════════════════════════════
+                Item {
+                    id: paginaProyecto
+                    readonly property var p: win.proyectoInfo
+                    property string carpeta: ""
+                    property var entradas: []
+                    property string renombrando: ""
+                    property string seleccion: ""
+                    readonly property var visibles: {
+                        var q = filtroArchivos.text.trim().toLowerCase();
+                        return q ? paginaProyecto.entradas.filter(function(e) { return e.name.toLowerCase().indexOf(q) >= 0; })
+                                 : paginaProyecto.entradas;
+                    }
+                    function irA(rel) {
+                        paginaProyecto.carpeta = rel;
+                        paginaProyecto.renombrando = "";
+                        paginaProyecto.seleccion = "";
+                        filtroArchivos.text = "";
+                        paginaProyecto.recargar();
+                    }
+                    function recargar() {
+                        var info = paginaProyecto.p;
+                        paginaProyecto.entradas = info && info.exists ? app.listDir(info.root, paginaProyecto.carpeta) : [];
+                    }
+                    function ruta(rel) { return paginaProyecto.p.root + (rel ? "/" + rel : ""); }
+                    function resultado(r, ok) {
+                        if (!r.ok) win.notify(r.error);
+                        else if (ok) win.notify(ok);
+                        paginaProyecto.recargar();
+                    }
+                    function abrir(e) {
+                        if (e.dir) paginaProyecto.irA(e.rel);
+                        else app.openSingleFile(paginaProyecto.ruta(e.rel));
+                    }
+                    readonly property var migas: {
+                        var partes = paginaProyecto.carpeta ? paginaProyecto.carpeta.split("/") : [];
+                        var salida = [{ nombre: paginaProyecto.p ? paginaProyecto.p.name : "", rel: "" }];
+                        for (var i = 0; i < partes.length; i++)
+                            salida.push({ nombre: partes[i], rel: partes.slice(0, i + 1).join("/") });
+                        return salida;
+                    }
+                    Connections {
+                        target: app
+                        function onCarpetaCambiada(raiz) { if (paginaProyecto.p) paginaProyecto.recargar(); }
+                        function onLibraryChanged() { win.refreshLibrary(); paginaProyecto.recargar(); }
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 28
+                        spacing: 14
+                        visible: paginaProyecto.p !== null
+
+                        Text {
+                            text: "‹  BIBLIOTECA"
+                            color: volverRaton.containsMouse ? "#FFFFFF" : "#9A9080"
+                            font.family: win.display
+                            font.pixelSize: 12
+                            font.weight: Font.Bold
+                            font.letterSpacing: 1.5
+                            MouseArea { id: volverRaton; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: win.page = "library" }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 3
+                                Text {
+                                    text: paginaProyecto.p ? paginaProyecto.p.name : ""
+                                    color: "#FFFFFF"
+                                    font.family: win.display
+                                    font.pixelSize: 28
+                                    font.weight: Font.Bold
+                                    font.letterSpacing: 1
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: paginaProyecto.p ? paginaProyecto.p.root : ""
+                                    color: "#8A806F"
+                                    elide: Text.ElideMiddle
+                                    font.family: theme.ui
+                                    font.pixelSize: 11
+                                }
+                                Text {
+                                    text: paginaProyecto.p ? paginaProyecto.p.files + " archivos · "
+                                          + Number(paginaProyecto.p.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas · indexado "
+                                          + paginaProyecto.p.when : ""
+                                    color: "#7C7264"
+                                    font.family: theme.ui
+                                    font.pixelSize: 11
+                                }
+                            }
+                            ActionButton {
+                                label: "ANÁLISIS"
+                                enabled: paginaProyecto.p !== null && paginaProyecto.p.exists
+                                onClicked: win.openApp("analysis", { cmd: "openProject", name: paginaProyecto.p.name })
+                            }
+                            ActionButton {
+                                label: "CODE"
+                                enabled: paginaProyecto.p !== null && paginaProyecto.p.exists
+                                onClicked: win.openApp("code", { cmd: "openProject", name: paginaProyecto.p.name })
+                            }
+                            ActionButton {
+                                label: "Proyecto  ▾"
+                                onClicked: proyectoMenu.popup()
+                            }
+                        }
+
+                        // La carpeta ya no está donde se indexó.
+                        Rectangle {
+                            visible: paginaProyecto.p !== null && !paginaProyecto.p.exists
+                            Layout.fillWidth: true
+                            implicitHeight: 64
+                            radius: 10
+                            color: "#2A1512"
+                            border.width: 1
+                            border.color: "#5A2A22"
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 12
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "La carpeta de este proyecto ya no está donde se indexó. Si la moviste, dile dónde está ahora."
+                                    color: "#F0C8BE"
+                                    wrapMode: Text.WordWrap
+                                    font.family: theme.ui
+                                    font.pixelSize: 12
+                                }
+                                ActionButton { label: "Reubicar…"; onClicked: reubicarDialog.open() }
+                                ActionButton { label: "Quitar"; onClicked: paginaProyecto.pedirQuitar() }
+                            }
+                        }
+
+                        RowLayout {
+                            visible: paginaProyecto.p !== null && paginaProyecto.p.exists
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Repeater {
+                                    model: paginaProyecto.migas
+                                    delegate: Text {
+                                        required property var modelData
+                                        required property int index
+                                        text: (index > 0 ? "›  " : "") + modelData.nombre
+                                        color: index === paginaProyecto.migas.length - 1 ? "#FFFFFF"
+                                             : (migaRaton.containsMouse ? win.accentColor : "#9A9080")
+                                        font.family: theme.ui
+                                        font.pixelSize: 13
+                                        rightPadding: 4
+                                        MouseArea { id: migaRaton; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: paginaProyecto.irA(modelData.rel) }
+                                    }
+                                }
+                            }
+                            TextField {
+                                id: filtroArchivos
+                                Layout.preferredWidth: 200
+                                placeholderText: "Filtrar…"
+                                color: "#EDE6D8"
+                                placeholderTextColor: "#7C7264"
+                                font.family: theme.ui
+                                font.pixelSize: 12
+                                background: Rectangle { implicitHeight: 34; radius: 5; color: "#14110E"; border.width: 1; border.color: filtroArchivos.activeFocus ? win.accentColor : "#2B251D" }
+                            }
+                            ActionButton { label: "Nuevo archivo"; onClicked: nombreDialog.pedir("Nuevo archivo", "", function(n) { paginaProyecto.resultado(app.createEntry(paginaProyecto.p.root, paginaProyecto.carpeta, n, false), "Creado «" + n + "»."); }) }
+                            ActionButton { label: "Nueva carpeta"; onClicked: nombreDialog.pedir("Nueva carpeta", "", function(n) { paginaProyecto.resultado(app.createEntry(paginaProyecto.p.root, paginaProyecto.carpeta, n, true), "Creada «" + n + "»."); }) }
+                            ActionButton { label: "Pegar"; onClicked: app.pasteInto(paginaProyecto.p.root, paginaProyecto.carpeta) }
+                        }
+
+                        ListView {
+                            id: listaArchivos
+                            visible: paginaProyecto.p !== null && paginaProyecto.p.exists
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            spacing: 2
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: paginaProyecto.visibles
+                            ScrollBar.vertical: ThinScrollBar { visible: size < 1.0 }
+                            delegate: Rectangle {
+                                id: entrada
+                                required property var modelData
+                                readonly property bool editando: paginaProyecto.renombrando === modelData.rel
+                                width: listaArchivos.width - 10
+                                height: 38
+                                radius: 6
+                                color: entrada.editando || paginaProyecto.seleccion === modelData.rel ? "#221C15"
+                                     : entradaRaton.containsMouse ? "#1B1712" : "transparent"
+                                MouseArea {
+                                    id: entradaRaton
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: function(ev) {
+                                        if (paginaProyecto.renombrando !== entrada.modelData.rel) paginaProyecto.renombrando = "";
+                                        paginaProyecto.seleccion = entrada.modelData.rel;
+                                        listaArchivos.forceActiveFocus();
+                                        if (ev.button === Qt.RightButton) { entradaMenu.entrada = entrada.modelData; entradaMenu.popup(); }
+                                    }
+                                    onDoubleClicked: paginaProyecto.abrir(entrada.modelData)
+                                }
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 8
+                                    spacing: 10
+                                    Icon {
+                                        name: entrada.modelData.dir ? "folder" : "file"
+                                        size: 15
+                                        tint: entrada.modelData.dir ? win.accentColor : "#9A9080"
+                                    }
+                                    Text {
+                                        visible: !entrada.editando
+                                        Layout.fillWidth: true
+                                        text: entrada.modelData.name
+                                        color: "#EDE6D8"
+                                        elide: Text.ElideMiddle
+                                        font.family: theme.ui
+                                        font.pixelSize: 13
+                                    }
+                                    TextField {
+                                        id: campoNombre
+                                        visible: entrada.editando
+                                        Layout.fillWidth: true
+                                        text: entrada.modelData.name
+                                        color: "#FFFFFF"
+                                        font.family: theme.ui
+                                        font.pixelSize: 13
+                                        selectByMouse: true
+                                        background: Rectangle { radius: 4; color: "#14110E"; border.width: 1; border.color: win.accentColor }
+                                        // Tras cerrarse el menú, que si no se queda el foco.
+                                        function empezar() {
+                                            text = entrada.modelData.name;
+                                            forceActiveFocus();
+                                            select(0, text.lastIndexOf(".") > 0 && !entrada.modelData.dir ? text.lastIndexOf(".") : text.length);
+                                        }
+                                        onVisibleChanged: if (visible) Qt.callLater(campoNombre.empezar)
+                                        onAccepted: {
+                                            var nuevo = text;
+                                            paginaProyecto.renombrando = "";
+                                            if (nuevo === entrada.modelData.name) return;
+                                            var r = app.renameEntry(paginaProyecto.p.root, entrada.modelData.rel, nuevo);
+                                            if (r.ok) paginaProyecto.seleccion = r.rel;
+                                            paginaProyecto.resultado(r, "Renombrado a «" + nuevo + "».");
+                                        }
+                                        Keys.onEscapePressed: paginaProyecto.renombrando = ""
+                                    }
+                                    Text {
+                                        text: entrada.modelData.sizeText
+                                        color: "#7C7264"
+                                        Layout.preferredWidth: 70
+                                        horizontalAlignment: Text.AlignRight
+                                        font.family: theme.ui
+                                        font.pixelSize: 11
+                                    }
+                                    Text {
+                                        text: entrada.modelData.modified
+                                        color: "#6E6456"
+                                        Layout.preferredWidth: 110
+                                        font.family: theme.ui
+                                        font.pixelSize: 11
+                                    }
+                                    Row {
+                                        spacing: 2
+                                        opacity: entradaRaton.containsMouse ? 1 : 0.0
+                                        Repeater {
+                                            model: [
+                                                { icono: entrada.modelData.dir ? "chevron-right" : "code", tip: entrada.modelData.dir ? "Entrar" : "Abrir sólo este archivo en CODE", accion: "abrir" },
+                                                { icono: "copy", tip: "Copiar (para pegar aquí o en el Explorador)", accion: "copiar" },
+                                                { icono: "trash", tip: "Mandar a la Papelera", accion: "borrar" },
+                                                { icono: "more", tip: "Más", accion: "mas" }
+                                            ]
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                width: 28; height: 26; radius: 5
+                                                color: botonRaton.containsMouse ? "#2B251D" : "transparent"
+                                                Icon { anchors.centerIn: parent; name: modelData.icono; size: 13; tint: botonRaton.containsMouse ? "#FFFFFF" : "#ADA391" }
+                                                MouseArea {
+                                                    id: botonRaton
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    ToolTip.visible: containsMouse
+                                                    ToolTip.text: modelData.tip
+                                                    ToolTip.delay: 500
+                                                    onClicked: {
+                                                        var e = entrada.modelData;
+                                                        if (modelData.accion === "abrir") paginaProyecto.abrir(e);
+                                                        else if (modelData.accion === "copiar") { app.copyPaths([paginaProyecto.ruta(e.rel)]); win.notify("Copiado «" + e.name + "»."); }
+                                                        else if (modelData.accion === "borrar") paginaProyecto.pedirBorrar(e);
+                                                        else { entradaMenu.entrada = e; entradaMenu.popup(); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            visible: paginaProyecto.p !== null && paginaProyecto.p.exists && listaArchivos.count === 0
+                            text: filtroArchivos.text ? "Nada coincide con el filtro." : "Esta carpeta está vacía."
+                            color: "#7C7264"
+                            font.family: theme.ui
+                            font.pixelSize: 12
+                        }
+                        Text {
+                            visible: paginaProyecto.p !== null && paginaProyecto.p.exists && listaArchivos.count > 0
+                            text: "Doble clic abre (un archivo, sólo él en CODE)  ·  clic derecho: más  ·  F2 renombrar  ·  Supr a la Papelera  ·  Ctrl+C / Ctrl+V"
+                            color: "#5E5549"
+                            font.family: theme.ui
+                            font.pixelSize: 11
+                        }
+                    }
+
+                    // Teclado sobre la entrada elegida (un clic la elige).
+                    readonly property var elegida: {
+                        for (var i = 0; i < paginaProyecto.entradas.length; i++)
+                            if (paginaProyecto.entradas[i].rel === paginaProyecto.seleccion) return paginaProyecto.entradas[i];
+                        return null;
+                    }
+                    readonly property bool teclado: win.page === "project" && paginaProyecto.renombrando === ""
+                                                    && !filtroArchivos.activeFocus && !nombreDialog.opened && !confirmarDialog.opened
+                    Shortcut { sequence: "F2"; enabled: paginaProyecto.teclado && paginaProyecto.elegida !== null; onActivated: paginaProyecto.renombrando = paginaProyecto.seleccion }
+                    Shortcut { sequences: [StandardKey.Delete]; enabled: paginaProyecto.teclado && paginaProyecto.elegida !== null; onActivated: paginaProyecto.pedirBorrar(paginaProyecto.elegida) }
+                    Shortcut { sequence: "Return"; enabled: paginaProyecto.teclado && paginaProyecto.elegida !== null; onActivated: paginaProyecto.abrir(paginaProyecto.elegida) }
+                    Shortcut {
+                        sequences: [StandardKey.Copy]
+                        enabled: paginaProyecto.teclado && paginaProyecto.elegida !== null
+                        onActivated: { app.copyPaths([paginaProyecto.ruta(paginaProyecto.seleccion)]); win.notify("Copiado «" + paginaProyecto.elegida.name + "»."); }
+                    }
+                    Shortcut { sequences: [StandardKey.Paste]; enabled: paginaProyecto.teclado && paginaProyecto.p !== null && paginaProyecto.p.exists; onActivated: app.pasteInto(paginaProyecto.p.root, paginaProyecto.carpeta) }
+                    Shortcut { sequence: "Backspace"; enabled: paginaProyecto.teclado && paginaProyecto.carpeta !== ""; onActivated: paginaProyecto.irA(paginaProyecto.carpeta.lastIndexOf("/") > 0 ? paginaProyecto.carpeta.substring(0, paginaProyecto.carpeta.lastIndexOf("/")) : "") }
+
+                    function pedirBorrar(e) {
+                        confirmarDialog.pedir("Mandar a la Papelera", "«" + e.name + "»" + (e.dir ? " y todo lo que contiene" : "")
+                                              + " irá a la Papelera de Windows; desde ahí se puede recuperar.", "A la Papelera",
+                                              function() { paginaProyecto.resultado(app.trashEntry(paginaProyecto.p.root, e.rel), "«" + e.name + "» está en la Papelera."); });
+                    }
+                    function pedirQuitar() {
+                        var nombre = paginaProyecto.p.name;
+                        confirmarDialog.pedir("Quitar «" + nombre + "» de la biblioteca", "Se borra su índice de Chimera; la carpeta y sus archivos no se tocan. "
+                                              + "Puedes volver a añadirlo cuando quieras.", "Quitar",
+                                              function() { app.forgetProject(nombre); win.page = "library"; win.notify("«" + nombre + "» ya no está en la biblioteca."); });
+                    }
+
+                    ThemedMenu {
+                        id: entradaMenu
+                        property var entrada: ({})
+                        menuWidth: 260
+                        itemHeight: 28
+                        ThemedMenuItem {
+                            text: entradaMenu.entrada.dir ? "Entrar" : "Abrir sólo este archivo en CODE"
+                            onTriggered: paginaProyecto.abrir(entradaMenu.entrada)
+                        }
+                        ThemedMenuItem {
+                            visible: !!entradaMenu.entrada.dir
+                            height: visible ? implicitHeight : 0
+                            text: "Abrir la carpeta en CODE"
+                            onTriggered: win.openApp("code", { cmd: "openFolder", folder: paginaProyecto.ruta(entradaMenu.entrada.rel) })
+                        }
+                        ThemedMenuItem { text: "Renombrar"; onTriggered: paginaProyecto.renombrando = entradaMenu.entrada.rel }
+                        ThemedMenuItem { text: "Copiar"; onTriggered: { app.copyPaths([paginaProyecto.ruta(entradaMenu.entrada.rel)]); win.notify("Copiado «" + entradaMenu.entrada.name + "»."); } }
+                        ThemedMenuItem { text: "Copiar la ruta"; onTriggered: { app.copyText(paginaProyecto.ruta(entradaMenu.entrada.rel).replace(/\//g, "\\")); win.notify("Ruta copiada."); } }
+                        ThemedMenuItem { text: "Mostrar en el Explorador"; onTriggered: app.revealInExplorer(paginaProyecto.ruta(entradaMenu.entrada.rel)) }
+                        MenuLine {}
+                        ThemedMenuItem { text: "Mandar a la Papelera"; onTriggered: paginaProyecto.pedirBorrar(entradaMenu.entrada) }
+                    }
+
+                    ThemedMenu {
+                        id: proyectoMenu
+                        menuWidth: 260
+                        itemHeight: 28
+                        ThemedMenuItem {
+                            text: "Renombrar el proyecto…"
+                            onTriggered: nombreDialog.pedir("Renombrar el proyecto", paginaProyecto.p.name, function(n) {
+                                var viejo = paginaProyecto.p.name;
+                                var error = app.renameProject(viejo, n);
+                                if (error) { win.notify(error); return; }
+                                win.refreshLibrary();
+                                win.proyectoSel = n.trim();
+                                paginaProyecto.recargar();
+                                win.notify("«" + viejo + "» ahora se llama «" + n.trim() + "».");
+                            })
+                        }
+                        ThemedMenuItem { text: "Copiar la carpeta entera"; enabled: paginaProyecto.p !== null && paginaProyecto.p.exists; onTriggered: { app.copyPaths([paginaProyecto.p.root]); win.notify("Carpeta copiada: pégala en el Explorador."); } }
+                        ThemedMenuItem { text: "Guardar una copia en…"; enabled: paginaProyecto.p !== null && paginaProyecto.p.exists; onTriggered: copiaDialog.open() }
+                        ThemedMenuItem { text: "Mostrar en el Explorador"; enabled: paginaProyecto.p !== null && paginaProyecto.p.exists; onTriggered: app.revealInExplorer(paginaProyecto.p.root) }
+                        ThemedMenuItem { text: "Reubicar la carpeta…"; onTriggered: reubicarDialog.open() }
+                        MenuLine {}
+                        ThemedMenuItem { text: "Quitar de la biblioteca…"; onTriggered: paginaProyecto.pedirQuitar() }
+                    }
+
+                    FolderDialog {
+                        id: reubicarDialog
+                        title: "¿Dónde está ahora la carpeta del proyecto?"
+                        onAccepted: {
+                            if (app.relocateProject(paginaProyecto.p.name, selectedFolder.toString())) {
+                                win.refreshLibrary();
+                                paginaProyecto.irA("");
+                                win.notify("Proyecto reubicado.");
+                            } else win.notify("Esa carpeta no existe.");
+                        }
+                    }
+                    FolderDialog {
+                        id: copiaDialog
+                        title: "Guardar una copia del proyecto en…"
+                        onAccepted: app.saveProjectCopy(paginaProyecto.p.name, selectedFolder.toString())
+                    }
+                }
             }
         }
     }
@@ -1225,7 +1781,7 @@ ApplicationWindow {
         background: Rectangle { color: "#16130F"; radius: 12; border.width: 1; border.color: "#2F281F" }
         contentItem: ColumnLayout {
             spacing: 14
-            Text { text: "Actualizar a " + updater.latestVersion; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 18; font.weight: Font.DemiBold }
+            Text { text: (win.esAnterior(updater.targetVersion) ? "Volver a " : "Actualizar a ") + updater.targetVersion; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 18; font.weight: Font.DemiBold }
             Text {
                 Layout.fillWidth: true
                 text: "CODE o ANÁLISIS siguen abiertos. Se cerrarán para instalar; si tienes cambios sin guardar, CODE te preguntará antes. Chimera se volverá a abrir al terminar."
@@ -1248,6 +1804,128 @@ ApplicationWindow {
                         installWait.start();
                         win.notify("Esperando a que se cierren CODE y ANÁLISIS…");
                     }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: versionDialog
+        property string version: ""
+        property bool esNueva: false
+        anchors.centerIn: parent
+        width: 480
+        modal: true
+        padding: 24
+        background: Rectangle { color: "#16130F"; radius: 12; border.width: 1; border.color: "#2F281F" }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text {
+                text: (versionDialog.esNueva ? "Instalar Chimera " : "Volver a Chimera ") + versionDialog.version
+                color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 18; font.weight: Font.DemiBold
+            }
+            Text {
+                Layout.fillWidth: true
+                text: versionDialog.esNueva
+                      ? "Se descarga, se comprueba su huella y se instala encima de la " + appVersion + ". Tus proyectos y preferencias no se tocan."
+                      : "Se descarga, se comprueba su huella y se instala encima de la " + appVersion + ". Tus proyectos y preferencias no se tocan, "
+                        + "y la versión más nueva no se volverá a instalar sola hasta que la pidas en NOVEDADES."
+                color: "#C2B8A6"
+                wrapMode: Text.WordWrap
+                font.family: theme.ui
+                font.pixelSize: 13
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                ActionButton { label: "Cancelar"; onClicked: versionDialog.close() }
+                ActionButton {
+                    label: versionDialog.esNueva ? "Instalar" : "Volver a esta versión"
+                    tone: "#2FBF71"
+                    onClicked: {
+                        versionDialog.close();
+                        win._instalarVersion(versionDialog.version, versionDialog.esNueva);
+                    }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: nombreDialog
+        property string titulo: ""
+        property var alAceptar: null
+        function pedir(titulo, inicial, alAceptar) {
+            nombreDialog.titulo = titulo;
+            nombreDialog.alAceptar = alAceptar;
+            campoDialogo.text = inicial;
+            nombreDialog.open();
+            campoDialogo.forceActiveFocus();
+            campoDialogo.selectAll();
+        }
+        function aceptar() {
+            var texto = campoDialogo.text.trim();
+            if (!texto) return;
+            nombreDialog.close();
+            if (nombreDialog.alAceptar) nombreDialog.alAceptar(texto);
+        }
+        anchors.centerIn: parent
+        width: 440
+        modal: true
+        padding: 24
+        background: Rectangle { color: "#16130F"; radius: 12; border.width: 1; border.color: "#2F281F" }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text { text: nombreDialog.titulo; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 18; font.weight: Font.DemiBold }
+            TextField {
+                id: campoDialogo
+                Layout.fillWidth: true
+                color: "#FFFFFF"
+                font.family: theme.ui
+                font.pixelSize: 14
+                selectByMouse: true
+                background: Rectangle { implicitHeight: 36; radius: 6; color: "#0E0C0A"; border.width: 1; border.color: win.accentColor }
+                onAccepted: nombreDialog.aceptar()
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                ActionButton { label: "Cancelar"; onClicked: nombreDialog.close() }
+                ActionButton { label: "Aceptar"; tone: win.accentColor; onClicked: nombreDialog.aceptar() }
+            }
+        }
+    }
+
+    Popup {
+        id: confirmarDialog
+        property string titulo: ""
+        property string texto: ""
+        property string boton: ""
+        property var alAceptar: null
+        function pedir(titulo, texto, boton, alAceptar) {
+            confirmarDialog.titulo = titulo;
+            confirmarDialog.texto = texto;
+            confirmarDialog.boton = boton;
+            confirmarDialog.alAceptar = alAceptar;
+            confirmarDialog.open();
+        }
+        anchors.centerIn: parent
+        width: 460
+        modal: true
+        padding: 24
+        background: Rectangle { color: "#16130F"; radius: 12; border.width: 1; border.color: "#2F281F" }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text { text: confirmarDialog.titulo; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 18; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Text { text: confirmarDialog.texto; color: "#C2B8A6"; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.family: theme.ui; font.pixelSize: 13 }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                ActionButton { label: "Cancelar"; onClicked: confirmarDialog.close() }
+                ActionButton {
+                    label: confirmarDialog.boton
+                    tone: "#C0503C"
+                    onClicked: { confirmarDialog.close(); if (confirmarDialog.alAceptar) confirmarDialog.alAceptar(); }
                 }
             }
         }

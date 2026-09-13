@@ -7,16 +7,19 @@ siguen vivos. Por eso arranca rápido y no compite con ellos por las bases.
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QByteArray, QMimeData, QObject, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication
 
 from .. import __version__
 from ..core.store import registry
+from . import archivos_proyecto as archivos
 from . import ipc, logs
 from .bridge import _load_launcher_prefs, _local_path, _save_launcher_prefs
 
@@ -40,6 +43,8 @@ class LauncherBridge(QObject):
     libraryChanged = Signal()
     #: Algo que contar en la barra: «No se pudo abrir CODE», etc.
     notice = Signal(str)
+    #: Una carpeta de un proyecto cambió por algo que terminó en segundo plano.
+    carpetaCambiada = Signal(str)
 
     def __init__(self, hub: ipc.Hub, parent=None):
         super().__init__(parent)
@@ -147,6 +152,19 @@ class LauncherBridge(QObject):
     def reloadLibrary(self) -> None:
         self.libraryChanged.emit()
 
+    @Slot(str, result="QVariantMap")
+    def projectForPath(self, ruta: str) -> dict:
+        """{name, carpeta}: el proyecto que contiene la ruta y la carpeta (relativa)
+        que hay que enseñar; la del archivo, si es un archivo."""
+        destino = _local_path(ruta) or Path(ruta)
+        hallado = registry.project_for_path(destino)
+        if hallado is None:
+            return {"name": "", "carpeta": ""}
+        proyecto, rel = hallado
+        if rel and not destino.is_dir():
+            rel = rel.rpartition("/")[0]
+        return {"name": proyecto.name, "carpeta": rel}
+
     @Slot(str, result=str)
     def localPath(self, url: str) -> str:
         path = _local_path(url)
@@ -168,6 +186,141 @@ class LauncherBridge(QObject):
         except OSError:
             return
         self.prefsChanged.emit()
+
+    # ── un proyecto por dentro (ver `archivos_proyecto.py`) ─────────────────
+    @Slot(str, str, result="QVariantList")
+    def listDir(self, raiz: str, rel: str) -> list:
+        try:
+            return archivos.listar(raiz, rel)
+        except (OSError, ValueError):
+            return []
+
+    @Slot(str, str, str, result="QVariantMap")
+    def renameEntry(self, raiz: str, rel: str, nuevo: str) -> dict:
+        return self._intentar(lambda: {"rel": archivos.renombrar(raiz, rel, nuevo)})
+
+    @Slot(str, str, str, bool, result="QVariantMap")
+    def createEntry(self, raiz: str, rel_carpeta: str, nombre: str, carpeta: bool) -> dict:
+        return self._intentar(lambda: {"rel": archivos.crear(raiz, rel_carpeta, nombre, carpeta)})
+
+    @Slot(str, str, result="QVariantMap")
+    def trashEntry(self, raiz: str, rel: str) -> dict:
+        return self._intentar(lambda: archivos.a_papelera(raiz, rel) or {})
+
+    @staticmethod
+    def _intentar(accion) -> dict:
+        try:
+            resultado = accion() or {}
+            return {"ok": True, "error": "", **resultado}
+        except (OSError, ValueError) as error:
+            return {"ok": False, "error": str(error)}
+
+    @Slot("QVariantList")
+    def copyPaths(self, rutas: list) -> None:
+        """Al portapapeles como archivos: se pegan en el Explorador tal cual."""
+        datos = QMimeData()
+        datos.setUrls([QUrl.fromLocalFile(str(r)) for r in rutas])
+        datos.setText("\n".join(str(r) for r in rutas))
+        datos.setData("Preferred DropEffect", QByteArray(b"\x01\x00\x00\x00"))
+        QGuiApplication.clipboard().setMimeData(datos)
+
+    @Slot(str)
+    def copyText(self, texto: str) -> None:
+        QGuiApplication.clipboard().setText(texto)
+
+    @Slot(result=bool)
+    def clipboardHasFiles(self) -> bool:
+        datos = QGuiApplication.clipboard().mimeData()
+        return bool(datos and any(u.isLocalFile() for u in datos.urls()))
+
+    @Slot(str, str)
+    def pasteInto(self, raiz: str, rel_carpeta: str) -> None:
+        """Pega lo copiado (desde aquí o desde el Explorador) en segundo plano."""
+        datos = QGuiApplication.clipboard().mimeData()
+        origenes = [Path(u.toLocalFile()) for u in (datos.urls() if datos else []) if u.isLocalFile()]
+        if not origenes:
+            self.notice.emit("No hay archivos copiados para pegar.")
+            return
+        try:
+            destino = archivos.dentro(raiz, rel_carpeta)
+        except ValueError as error:
+            self.notice.emit(str(error))
+            return
+        self._en_segundo_plano(lambda: archivos.copiar_a(origenes, destino),
+                               lambda hechos: f"Pegado: {len(hechos)} elemento(s).", raiz)
+
+    @Slot(str)
+    def openSingleFile(self, ruta: str) -> None:
+        """CODE sólo para este archivo, en una ventana aparte."""
+        if not ipc.launch("code", {"cmd": "soloArchivo", "path": ruta}):
+            self.notice.emit("No se encontró el ejecutable de CODE.")
+
+    @Slot(str)
+    def revealInExplorer(self, ruta: str) -> None:
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(Path(ruta))])
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(ruta).parent)))
+
+    def _en_segundo_plano(self, trabajo, texto_ok, raiz: str) -> None:
+        def correr():
+            try:
+                resultado = trabajo()
+                self.notice.emit(texto_ok(resultado))
+            except (OSError, ValueError, shutil.Error) as error:
+                self.notice.emit(f"No se pudo terminar: {error}")
+            self.carpetaCambiada.emit(raiz)
+        threading.Thread(target=correr, daemon=True).start()
+
+    # ── gestionar proyectos ─────────────────────────────────────────────────
+    @Slot(str, str, result=str)
+    def renameProject(self, viejo: str, nuevo: str) -> str:
+        """`""` si todo fue bien; si no, por qué."""
+        try:
+            if registry.rename(viejo, nuevo) is None:
+                return "Ese proyecto ya no está en la biblioteca."
+        except ValueError as error:
+            return str(error)
+        prefs = _load_launcher_prefs()
+        nuevo = nuevo.strip()
+        for entrada in prefs.get("recentCode", []):
+            if isinstance(entrada, dict) and entrada.get("kind") == "project" and entrada.get("value") == viejo:
+                entrada["value"] = nuevo
+        if prefs.get("lastCodeKind") == "project" and prefs.get("lastCodeValue") == viejo:
+            prefs["lastCodeValue"] = nuevo
+        try:
+            _save_launcher_prefs(prefs)
+        except OSError:
+            pass
+        self.libraryChanged.emit()
+        return ""
+
+    @Slot(str, result=bool)
+    def forgetProject(self, nombre: str) -> bool:
+        """Quita el proyecto de la biblioteca (y su índice). Sus archivos no se tocan."""
+        hecho = registry.forget(nombre)
+        self.libraryChanged.emit()
+        return hecho
+
+    @Slot(str, str, result=bool)
+    def relocateProject(self, nombre: str, carpeta_url: str) -> bool:
+        ruta = _local_path(carpeta_url)
+        hecho = ruta is not None and registry.relocate(nombre, ruta) is not None
+        self.libraryChanged.emit()
+        return hecho
+
+    @Slot(str, str)
+    def saveProjectCopy(self, nombre: str, destino_url: str) -> None:
+        proyecto = registry.get(nombre)
+        destino = _local_path(destino_url)
+        if proyecto is None or destino is None or not destino.is_dir():
+            self.notice.emit("Elige una carpeta de destino que exista.")
+            return
+        raiz = proyecto.root_path
+        self.notice.emit(f"Copiando «{nombre}» a {destino}…")
+        self._en_segundo_plano(lambda: archivos.copiar_a([raiz], destino),
+                               lambda hechos: f"Copia guardada en {hechos[0]}" if hechos else "No había nada que copiar.",
+                               str(raiz))
 
     # ── ventana ─────────────────────────────────────────────────────────────
     @Slot(result="QVariantMap")

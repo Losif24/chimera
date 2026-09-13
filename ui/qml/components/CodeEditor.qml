@@ -389,52 +389,64 @@ ApplicationWindow {
     // entero o dejar la ventana de Análisis tal cual, con su sesión real.
     signal closed()
 
+    // Atajos configurables (Archivo → Preferencias → Atajos de teclado…): los de
+    // fábrica están en `ui/atajos.py`; los cambios, en `atajos.json`.
+    property var _atajos: app.atajos()
+    function atajo(id) { return root._atajos[id] || []; }
+    function textoAtajo(id) {
+        var s = root.atajo(id);
+        if (!s.length) return "";
+        return s[0].replace(/Shift/g, "Mayús").replace(/,\s*/g, " ").replace(/\bUp\b/, "↑").replace(/\bDown\b/, "↓");
+    }
+    Connections {
+        target: app
+        function onAtajosChanged() { root._atajos = app.atajos(); }
+    }
+
     //: Guardar desde CUALQUIER sitio de la ventana.  Lo había, pero dentro
     //: del `Keys.onPressed` del texto: con el foco en el árbol de archivos o
     //: en el buscador —donde está justo después de abrir algo— Ctrl+S no
     //: hacía nada y el archivo se quedaba sin guardar sin decir ni pío.
-    Shortcut { sequences: [StandardKey.Save]; onActivated: root.save() }
-    Shortcut { sequence: "Ctrl+`"; onActivated: root.terminalOpen = !root.terminalOpen }
-    Shortcut { sequence: "Ctrl+Shift+`"; onActivated: root.newTerminal("") }
+    Shortcut { sequences: root.atajo("archivo.guardar"); onActivated: root.save() }
+    Shortcut { sequences: root.atajo("terminal.alternar"); onActivated: root.terminalOpen = !root.terminalOpen }
+    Shortcut { sequences: root.atajo("terminal.nueva"); onActivated: root.newTerminal("") }
     // Dos secuencias para acercar a propósito: "Ctrl++" es lo que se lee,
     // pero el teclado en realidad manda Ctrl+Shift+= en la fila de
     // números —sin las dos, el zoom sólo funciona desde el teclado
     // numérico—.
-    Shortcut { sequence: "Ctrl+="; onActivated: root.zoomIn() }
-    Shortcut { sequence: "Ctrl++"; onActivated: root.zoomIn() }
-    Shortcut { sequence: "Ctrl+-"; onActivated: root.zoomOut() }
-    Shortcut { sequence: "Ctrl+0"; onActivated: root.zoomReset() }
-    Shortcut { sequence: "Ctrl+W"; onActivated: root.closeTab(root.currentIndex) }
+    Shortcut { sequences: root.atajo("vista.acercar"); onActivated: root.zoomIn() }
+    Shortcut { sequences: root.atajo("vista.alejar"); onActivated: root.zoomOut() }
+    Shortcut { sequences: root.atajo("vista.restablecer"); onActivated: root.zoomReset() }
+    Shortcut { sequences: root.atajo("pestana.cerrar"); onActivated: root.closeTab(root.currentIndex) }
     // Los del menú Archivo, con las teclas de VS Code.
-    Shortcut { sequence: "Ctrl+N"; onActivated: root.newUntitled() }
-    Shortcut { sequence: "Ctrl+Alt+N"; onActivated: if (!root._nothingOpen) root._newEntry("file") }
-    Shortcut { sequence: "Ctrl+Shift+N"; onActivated: app.newWindow() }
-    Shortcut { sequence: "Ctrl+Alt+A"; onActivated: root.openInAnalysis() }
-    Shortcut { sequence: "Ctrl+O"; onActivated: root.showOpenFile() }
-    Shortcut { sequence: "Ctrl+K,Ctrl+O"; onActivated: openFolderDialog.open() }
-    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: root.reopenClosedTab() }
-    Shortcut { sequence: "Ctrl+Shift+S"; onActivated: root.saveAs() }
-    Shortcut { sequence: "Ctrl+K,S"; onActivated: root.saveAll() }
-    Shortcut { sequence: "Ctrl+F4"; onActivated: root.closeTab(root.currentIndex) }
-    Shortcut { sequence: "Ctrl+K,F"; onActivated: if (!root._nothingOpen) root.closeFolder() }
+    Shortcut { sequences: root.atajo("archivo.nuevo"); onActivated: root.newUntitled() }
+    Shortcut { sequences: root.atajo("archivo.nuevoEnCarpeta"); onActivated: if (!root._nothingOpen) root._newEntry("file") }
+    Shortcut { sequences: root.atajo("ventana.nueva"); onActivated: app.newWindow() }
+    Shortcut { sequences: root.atajo("analisis.ver"); onActivated: root.openInAnalysis() }
+    Shortcut { sequences: root.atajo("archivo.abrir"); onActivated: root.showOpenFile() }
+    Shortcut { sequences: root.atajo("carpeta.abrir"); onActivated: openFolderDialog.open() }
+    Shortcut { sequences: root.atajo("pestana.reabrir"); onActivated: root.reopenClosedTab() }
+    Shortcut { sequences: root.atajo("archivo.guardarComo"); onActivated: root.saveAs() }
+    Shortcut { sequences: root.atajo("archivo.guardarTodo"); onActivated: root.saveAll() }
+    Shortcut { sequences: root.atajo("carpeta.cerrar"); onActivated: if (!root._nothingOpen) root.closeFolder() }
     // Sin marco del sistema, Alt+F4 no siempre llega como cierre de ventana.
     Shortcut { sequence: "Alt+F4"; onActivated: root.close() }
-    Shortcut { sequence: "Ctrl+Tab"; onActivated: root._cycleTab(1) }
-    Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: root._cycleTab(-1) }
+    Shortcut { sequences: root.atajo("pestana.siguiente"); onActivated: root._cycleTab(1) }
+    Shortcut { sequences: root.atajo("pestana.anterior"); onActivated: root._cycleTab(-1) }
     // Mismas teclas que casi cualquier editor de código: no hay nada que
     // aprender de nuevo aquí a propósito.
-    Shortcut { sequence: "F12"; onActivated: { var p = root._activePane(); if (p) p.goToDefinition(); } }
-    Shortcut { sequence: "Shift+F12"; onActivated: { var p = root._activePane(); if (p) p.findReferences(); } }
-    Shortcut { sequence: "Ctrl+F12"; onActivated: { var p = root._activePane(); if (p) p.possibleUses(); } }
-    Shortcut { sequence: "F2"; onActivated: { var p = root._activePane(); if (p) p.renameSymbol(); } }
-    Shortcut { sequence: "Ctrl+Shift+F"; onActivated: root.openSearch() }
+    Shortcut { sequences: root.atajo("codigo.definicion"); onActivated: { var p = root._activePane(); if (p) p.goToDefinition(); } }
+    Shortcut { sequences: root.atajo("codigo.referencias"); onActivated: { var p = root._activePane(); if (p) p.findReferences(); } }
+    Shortcut { sequences: root.atajo("codigo.usos"); onActivated: { var p = root._activePane(); if (p) p.possibleUses(); } }
+    Shortcut { sequences: root.atajo("codigo.renombrar"); onActivated: { var p = root._activePane(); if (p) p.renameSymbol(); } }
+    Shortcut { sequences: root.atajo("buscar.proyecto"); onActivated: root.openSearch() }
     // Buscar/reemplazar DENTRO del archivo abierto — distinto de
     // Ctrl+Mayús+F, que busca en el proyecto entero y no toca el cursor.
-    Shortcut { sequence: "Ctrl+F"; onActivated: { var p = root._activePane(); if (p) p.openFind(); } }
-    Shortcut { sequence: "Ctrl+/"; onActivated: { var p = root._activePane(); if (p) p.toggleComment(); } }
-    Shortcut { sequence: "Ctrl+D"; onActivated: { var p = root._activePane(); if (p) p.duplicateLine(); } }
-    Shortcut { sequence: "Alt+Up"; onActivated: { var p = root._activePane(); if (p) p.moveLineUp(); } }
-    Shortcut { sequence: "Alt+Down"; onActivated: { var p = root._activePane(); if (p) p.moveLineDown(); } }
+    Shortcut { sequences: root.atajo("buscar.archivo"); onActivated: { var p = root._activePane(); if (p) p.openFind(); } }
+    Shortcut { sequences: root.atajo("linea.comentar"); onActivated: { var p = root._activePane(); if (p) p.toggleComment(); } }
+    Shortcut { sequences: root.atajo("linea.duplicar"); onActivated: { var p = root._activePane(); if (p) p.duplicateLine(); } }
+    Shortcut { sequences: root.atajo("linea.subir"); onActivated: { var p = root._activePane(); if (p) p.moveLineUp(); } }
+    Shortcut { sequences: root.atajo("linea.bajar"); onActivated: { var p = root._activePane(); if (p) p.moveLineDown(); } }
 
     function _cycleTab(direction) {
         if (openTabsModel.count < 2) return;
@@ -1089,10 +1101,10 @@ ApplicationWindow {
                         property int dirtyTabs: 0
                         onAboutToShow: fileMenu.dirtyTabs = root._dirtyCount()
 
-                        MenuAction { text: "Nuevo archivo de texto"; hint: "Ctrl+N"; onTriggered: root.newUntitled() }
+                        MenuAction { text: "Nuevo archivo de texto"; hint: root.textoAtajo("archivo.nuevo"); onTriggered: root.newUntitled() }
                         MenuAction {
                             text: "Nuevo archivo…"
-                            hint: "Ctrl+Alt+N"
+                            hint: root.textoAtajo("archivo.nuevoEnCarpeta")
                             enabled: !root._nothingOpen
                             onTriggered: root._newEntry("file")
                         }
@@ -1101,10 +1113,10 @@ ApplicationWindow {
                             enabled: !root._nothingOpen
                             onTriggered: root._newEntry("folder")
                         }
-                        MenuAction { text: "Nueva ventana"; hint: "Ctrl+Mayús+N"; onTriggered: app.newWindow() }
+                        MenuAction { text: "Nueva ventana"; hint: root.textoAtajo("ventana.nueva"); onTriggered: app.newWindow() }
                         MenuLine {}
-                        MenuAction { text: "Abrir archivo…"; hint: "Ctrl+O"; onTriggered: root.showOpenFile() }
-                        MenuAction { text: "Abrir carpeta…"; hint: "Ctrl+K Ctrl+O"; onTriggered: openFolderDialog.open() }
+                        MenuAction { text: "Abrir archivo…"; hint: root.textoAtajo("archivo.abrir"); onTriggered: root.showOpenFile() }
+                        MenuAction { text: "Abrir carpeta…"; hint: root.textoAtajo("carpeta.abrir"); onTriggered: openFolderDialog.open() }
                         ThemedMenu {
                             id: recentMenu
                             title: "Abrir reciente"
@@ -1115,7 +1127,7 @@ ApplicationWindow {
 
                             MenuAction {
                                 text: "Reabrir editor cerrado"
-                                hint: "Ctrl+Mayús+T"
+                                hint: root.textoAtajo("pestana.reabrir")
                                 enabled: root._closedTabs.length > 0
                                 onTriggered: root.reopenClosedTab()
                             }
@@ -1164,9 +1176,9 @@ ApplicationWindow {
                             }
                         }
                         MenuLine {}
-                        MenuAction { text: "Guardar"; hint: "Ctrl+S"; enabled: openTabsModel.count > 0; onTriggered: root.save() }
-                        MenuAction { text: "Guardar como…"; hint: "Ctrl+Mayús+S"; enabled: openTabsModel.count > 0; onTriggered: root.saveAs() }
-                        MenuAction { text: "Guardar todo"; hint: "Ctrl+K S"; enabled: fileMenu.dirtyTabs > 0; onTriggered: root.saveAll() }
+                        MenuAction { text: "Guardar"; hint: root.textoAtajo("archivo.guardar"); enabled: openTabsModel.count > 0; onTriggered: root.save() }
+                        MenuAction { text: "Guardar como…"; hint: root.textoAtajo("archivo.guardarComo"); enabled: openTabsModel.count > 0; onTriggered: root.saveAs() }
+                        MenuAction { text: "Guardar todo"; hint: root.textoAtajo("archivo.guardarTodo"); enabled: fileMenu.dirtyTabs > 0; onTriggered: root.saveAll() }
                         MenuLine {}
                         MenuAction {
                             text: "Autoguardado"
@@ -1180,6 +1192,7 @@ ApplicationWindow {
                             itemHeight: 26
                             checkColumn: true
                             MenuAction { text: "Apariencia del editor…"; onTriggered: colorsDialog.open() }
+                            MenuAction { text: "Atajos de teclado…"; onTriggered: atajosDialog.abrir() }
                             MenuAction {
                                 text: "Comandos rápidos de la terminal…"
                                 onTriggered: { manageCommandsDialog.reload(); manageCommandsDialog.open(); }
@@ -1195,14 +1208,14 @@ ApplicationWindow {
                         }
                         MenuAction {
                             text: "Cerrar editor"
-                            hint: "Ctrl+F4"
+                            hint: root.textoAtajo("pestana.cerrar")
                             enabled: openTabsModel.count > 0
                             onTriggered: root.closeTab(root.currentIndex)
                         }
-                        MenuAction { text: "Cerrar carpeta"; hint: "Ctrl+K F"; enabled: !root._nothingOpen; onTriggered: root.closeFolder() }
+                        MenuAction { text: "Cerrar carpeta"; hint: root.textoAtajo("carpeta.cerrar"); enabled: !root._nothingOpen; onTriggered: root.closeFolder() }
                         MenuAction { text: "Cerrar ventana"; hint: "Alt+F4"; onTriggered: root.close() }
                         MenuLine {}
-                        MenuAction { text: "Ver en ANÁLISIS"; hint: "Ctrl+Alt+A"; onTriggered: root.openInAnalysis() }
+                        MenuAction { text: "Ver en ANÁLISIS"; hint: root.textoAtajo("analisis.ver"); onTriggered: root.openInAnalysis() }
                         MenuAction { text: "Ir al launcher"; onTriggered: root.returnToLauncher() }
                         MenuAction { text: "Salir"; onTriggered: root.exitApp() }
                     }
@@ -1227,40 +1240,40 @@ ApplicationWindow {
                         MenuLine {}
                         MenuAction {
                             text: "Buscar en el archivo"
-                            hint: "Ctrl+F"
+                            hint: root.textoAtajo("buscar.archivo")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.openFind(); }
                         }
-                        MenuAction { text: "Buscar en el proyecto"; hint: "Ctrl+Mayús+F"; onTriggered: root.openSearch() }
+                        MenuAction { text: "Buscar en el proyecto"; hint: root.textoAtajo("buscar.proyecto"); onTriggered: root.openSearch() }
                         MenuLine {}
                         MenuAction {
                             text: "Comentar línea"
-                            hint: "Ctrl+/"
+                            hint: root.textoAtajo("linea.comentar")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.toggleComment(); }
                         }
                         MenuAction {
                             text: "Duplicar línea"
-                            hint: "Ctrl+D"
+                            hint: root.textoAtajo("linea.duplicar")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.duplicateLine(); }
                         }
                         MenuAction {
                             text: "Subir línea"
-                            hint: "Alt+↑"
+                            hint: root.textoAtajo("linea.subir")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.moveLineUp(); }
                         }
                         MenuAction {
                             text: "Bajar línea"
-                            hint: "Alt+↓"
+                            hint: root.textoAtajo("linea.bajar")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.moveLineDown(); }
                         }
                         MenuLine {}
                         MenuAction {
                             text: "Renombrar símbolo…"
-                            hint: "F2"
+                            hint: root.textoAtajo("codigo.renombrar")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.renameSymbol(); }
                         }
@@ -1291,7 +1304,7 @@ ApplicationWindow {
                         }
                         MenuAction {
                             text: "Terminal"
-                            hint: "Ctrl+`"
+                            hint: root.textoAtajo("terminal.alternar")
                             checkable: true
                             checked: root.terminalOpen
                             onTriggered: root.terminalOpen = !root.terminalOpen
@@ -1303,9 +1316,9 @@ ApplicationWindow {
                             onTriggered: root.toggleProblems()
                         }
                         MenuLine {}
-                        MenuAction { text: "Acercar"; hint: "Ctrl++"; onTriggered: root.zoomIn() }
-                        MenuAction { text: "Alejar"; hint: "Ctrl+-"; onTriggered: root.zoomOut() }
-                        MenuAction { text: "Restablecer el zoom"; hint: "Ctrl+0"; onTriggered: root.zoomReset() }
+                        MenuAction { text: "Acercar"; hint: root.textoAtajo("vista.acercar"); onTriggered: root.zoomIn() }
+                        MenuAction { text: "Alejar"; hint: root.textoAtajo("vista.alejar"); onTriggered: root.zoomOut() }
+                        MenuAction { text: "Restablecer el zoom"; hint: root.textoAtajo("vista.restablecer"); onTriggered: root.zoomReset() }
                         MenuLine {}
                         MenuAction { text: "Apariencia del editor…"; onTriggered: colorsDialog.open() }
                     }
@@ -1317,32 +1330,32 @@ ApplicationWindow {
                         checkColumn: true
                         MenuAction {
                             text: "Ir a la definición"
-                            hint: "F12"
+                            hint: root.textoAtajo("codigo.definicion")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.goToDefinition(); }
                         }
                         MenuAction {
                             text: "Buscar referencias"
-                            hint: "Mayús+F12"
+                            hint: root.textoAtajo("codigo.referencias")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.findReferences(); }
                         }
                         MenuAction {
                             text: "Posibles usos"
-                            hint: "Ctrl+F12"
+                            hint: root.textoAtajo("codigo.usos")
                             enabled: root.path !== ""
                             onTriggered: { var p = root._activePane(); if (p) p.possibleUses(); }
                         }
                         MenuLine {}
                         MenuAction {
                             text: "Pestaña siguiente"
-                            hint: "Ctrl+Tab"
+                            hint: root.textoAtajo("pestana.siguiente")
                             enabled: openTabsModel.count > 1
                             onTriggered: root._cycleTab(1)
                         }
                         MenuAction {
                             text: "Pestaña anterior"
-                            hint: "Ctrl+Mayús+Tab"
+                            hint: root.textoAtajo("pestana.anterior")
                             enabled: openTabsModel.count > 1
                             onTriggered: root._cycleTab(-1)
                         }
@@ -1353,7 +1366,7 @@ ApplicationWindow {
                         menuWidth: 300
                         itemHeight: 26
                         checkColumn: true
-                        MenuAction { text: "Nueva terminal"; hint: "Ctrl+Mayús+`"; onTriggered: root.newTerminal("") }
+                        MenuAction { text: "Nueva terminal"; hint: root.textoAtajo("terminal.nueva"); onTriggered: root.newTerminal("") }
                         MenuAction {
                             text: "Dividir: todas a la vista"
                             checkable: true
@@ -3513,6 +3526,8 @@ ApplicationWindow {
             }
         }
     }
+
+    AtajosDialog { id: atajosDialog }
 
     // ── comandos rápidos del usuario ─────────────────────────────────────────
     Dialog {

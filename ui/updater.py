@@ -1,13 +1,17 @@
 """
-updater.py — buscar, bajar e instalar versiones nuevas desde GitHub.
+updater.py — buscar, bajar e instalar versiones desde GitHub, también las anteriores.
 
 Las versiones viven en un repositorio público aparte (`RELEASES_REPO`), que
 sólo guarda los instaladores: el código sigue privado. Cada release lleva un
 `ChimeraSetup-X.Y.Z.exe`; si GitHub publica su huella (`digest`), la descarga
 se comprueba contra ella antes de ejecutar nada.
 
+Si una actualización sale mal se puede volver a una versión anterior
+(`downloadVersion`). La que se deja atrás queda «omitida» (`ignoredVersion`):
+se sigue viendo, pero no se descarga ni se ofrece sola hasta que se pida.
+
 Todo va por `QNetworkAccessManager`, sin hilos: la ventana no se congela y las
-señales llegan ya al hilo de QML.
+señales llegan ya al hilo de QML. Con `CHIMERA_SIN_RED` no sale a la red (pruebas).
 """
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ from .. import __version__
 
 RELEASES_REPO = "Losif24/chimera-releases"
 API_LATEST = f"https://api.github.com/repos/{RELEASES_REPO}/releases/latest"
+API_RELEASES = f"https://api.github.com/repos/{RELEASES_REPO}/releases?per_page=20"
 RELEASES_PAGE = f"https://github.com/{RELEASES_REPO}/releases"
 ASSET_RE = re.compile(r"^ChimeraSetup-(\d+(?:\.\d+)*)\.exe$", re.IGNORECASE)
 
@@ -39,10 +44,15 @@ def parse_version(text: str) -> tuple[int, ...]:
     return tuple(int(n) for n in numbers[:4]) or (0,)
 
 
+def compare(a: str, b: str) -> int:
+    x, y = parse_version(a), parse_version(b)
+    width = max(len(x), len(y))
+    x, y = x + (0,) * (width - len(x)), y + (0,) * (width - len(y))
+    return (x > y) - (x < y)
+
+
 def is_newer(remote: str, local: str = __version__) -> bool:
-    a, b = parse_version(remote), parse_version(local)
-    width = max(len(a), len(b))
-    return a + (0,) * (width - len(a)) > b + (0,) * (width - len(b))
+    return compare(remote, local) > 0
 
 
 def pick_asset(release: dict) -> dict | None:
@@ -58,6 +68,30 @@ def pick_asset(release: dict) -> dict | None:
                 "sha256": digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else "",
             }
     return None
+
+
+def parse_history(releases: list, current: str = __version__) -> list[dict]:
+    """Las versiones instalables, la más nueva primero: sin borradores ni
+    releases que no traigan instalador."""
+    out = []
+    for release in releases or []:
+        if release.get("draft"):
+            continue
+        asset = pick_asset(release)
+        version = str(release.get("tag_name", "")).lstrip("vV")
+        if asset is None or not version:
+            continue
+        out.append({
+            "version": version,
+            "date": (release.get("published_at") or "")[:10],
+            "notes": release.get("body") or "",
+            "sizeMb": round(asset["size"] / 1_048_576, 1),
+            "installed": compare(version, current) == 0,
+            "newer": compare(version, current) > 0,
+            "asset": asset,
+        })
+    out.sort(key=lambda e: parse_version(e["version"]), reverse=True)
+    return out
 
 
 def download_dir() -> Path:
@@ -76,16 +110,22 @@ def file_matches(path: Path, size: int, sha256: str) -> bool:
     return digest.hexdigest() == sha256
 
 
+def _sin_red() -> bool:
+    return bool(os.environ.get("CHIMERA_SIN_RED"))
+
+
 class Updater(QObject):
-    """Estados: idle · checking · uptodate · available · downloading · ready · error."""
+    """Estados: idle · checking · uptodate · available · ignored · downloading · ready · error."""
 
     changed = Signal()
+    historyChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._net = QNetworkAccessManager(self)
         self._state = "idle"
         self._latest = ""
+        self._target = ""
         self._notes = ""
         self._published = ""
         self._error = ""
@@ -95,16 +135,26 @@ class Updater(QObject):
         self._reply: QNetworkReply | None = None
         self._file = None
         self._auto_download = False
+        self._ignored = ""
+        self._history: list[dict] = []
+        self._history_state = "idle"
 
     # ── propiedades ─────────────────────────────────────────────────────────
     state = Property(str, lambda self: self._state, notify=changed)
     currentVersion = Property(str, lambda self: __version__, constant=True)
     latestVersion = Property(str, lambda self: self._latest, notify=changed)
+    #: La que se va a instalar: la última, o una anterior al volver atrás.
+    targetVersion = Property(str, lambda self: self._target, notify=changed)
+    ignoredVersion = Property(str, lambda self: self._ignored, notify=changed)
     notes = Property(str, lambda self: self._notes, notify=changed)
     publishedAt = Property(str, lambda self: self._published, notify=changed)
     error = Property(str, lambda self: self._error, notify=changed)
     progress = Property(float, lambda self: self._progress, notify=changed)
     releasesPage = Property(str, lambda self: RELEASES_PAGE, constant=True)
+    history = Property("QVariantList",
+                       lambda self: [{k: v for k, v in e.items() if k != "asset"} for e in self._history],
+                       notify=historyChanged)
+    historyState = Property(str, lambda self: self._history_state, notify=historyChanged)
 
     def _set(self, state: str, error: str = "") -> None:
         self._state, self._error = state, error
@@ -118,10 +168,22 @@ class Updater(QObject):
                              QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
         return request
 
+    # ── omitir una versión ──────────────────────────────────────────────────
+    @Slot(str)
+    def setIgnoredVersion(self, version: str) -> None:
+        """La versión que no se ofrece sola (la que se dejó al volver atrás)."""
+        self._ignored = (version or "").lstrip("vV")
+        if self._state == "ignored" and self._latest != self._ignored:
+            self._set("available")
+        elif self._state == "available" and self._latest and self._latest == self._ignored:
+            self._set("ignored")
+        else:
+            self.changed.emit()
+
     # ── buscar ──────────────────────────────────────────────────────────────
     @Slot(bool)
     def check(self, auto_download: bool = False) -> None:
-        if self._state in ("checking", "downloading"):
+        if self._state in ("checking", "downloading") or _sin_red():
             return
         self._auto_download = auto_download
         self._set("checking")
@@ -149,22 +211,81 @@ class Updater(QObject):
         self._latest = str(release.get("tag_name", "")).lstrip("vV")
         self._notes = release.get("body") or ""
         self._published = (release.get("published_at") or "")[:10]
-        self._asset = pick_asset(release)
+        asset = pick_asset(release)
         if not self._latest or not is_newer(self._latest):
             self._set("uptodate")
             return
-        if self._asset is None:
+        if asset is None:
             self._set("error", f"La versión {self._latest} no trae instalador.")
             return
-        cached = download_dir() / self._asset["name"]
-        if file_matches(cached, self._asset["size"], self._asset["sha256"]):
-            self._installer = str(cached)
-            self._progress = 1.0
-            self._set("ready")
+        if self._latest == self._ignored:
+            # Omitida: queda apuntada, pero ni se prepara ni se ofrece.
+            self._target, self._asset = self._latest, asset
+            self._set("ignored")
+            return
+        self._prepare(self._latest, asset)
+        if self._state == "ready":
             return
         self._set("available")
         if self._auto_download:
             self.download()
+
+    def _prepare(self, version: str, asset: dict) -> None:
+        """Deja apuntada la versión a instalar; si ya está bajada y su huella
+        cuadra, queda lista sin volver a descargar."""
+        self._target, self._asset = version, asset
+        cached = download_dir() / asset["name"]
+        if file_matches(cached, asset["size"], asset["sha256"]):
+            self._installer = str(cached)
+            self._progress = 1.0
+            self._set("ready")
+
+    # ── historial y volver atrás ────────────────────────────────────────────
+    @Slot()
+    def loadHistory(self) -> None:
+        if self._history_state == "loading" or _sin_red():
+            return
+        self._history_state = "loading"
+        self.historyChanged.emit()
+        request = self._request(API_RELEASES)
+        request.setTransferTimeout(15000)
+        reply = self._net.get(request)
+        reply.finished.connect(lambda: self._on_history(reply))
+
+    def _on_history(self, reply: QNetworkReply) -> None:
+        reply.deleteLater()
+        if reply.error() != QNetworkReply.NetworkError.NoError:
+            self._history_state = "error"
+            self.historyChanged.emit()
+            return
+        try:
+            releases = json.loads(bytes(reply.readAll()).decode("utf-8"))
+        except ValueError:
+            releases = None
+        self.apply_history(releases if isinstance(releases, list) else [])
+
+    def apply_history(self, releases: list) -> None:
+        """Separado de la red, como `apply_release`."""
+        self._history = parse_history(releases)
+        self._history_state = "ready"
+        self.historyChanged.emit()
+
+    @Slot(str, result=bool)
+    def downloadVersion(self, version: str) -> bool:
+        """Baja (o deja lista) una versión concreta del historial, más nueva o
+        más vieja que la instalada. Después, `install()` como siempre."""
+        if self._state == "downloading":
+            return False
+        entry = next((e for e in self._history if e["version"] == version.lstrip("vV")), None)
+        if entry is None or entry["installed"]:
+            return False
+        self._progress = 0.0
+        self._installer = ""
+        self._state = "available"
+        self._prepare(entry["version"], entry["asset"])
+        if self._state != "ready":
+            self.download()
+        return True
 
     # ── bajar ───────────────────────────────────────────────────────────────
     @Slot()

@@ -1,0 +1,65 @@
+"""
+test_ventanas.py — las tres ventanas cargadas y funcionando de verdad.
+
+El resto de las pruebas no carga QML: una errata en un .qml o un enlace roto
+entre el launcher, CODE y ANÁLISIS pasaba todas y sólo se veía al abrir el
+programa. Cada escenario vive en `_ventanas.py` y corre en su propio proceso,
+con datos en una carpeta temporal.
+
+`CHIMERA_PRUEBAS_RAPIDAS=1` salta los dos lentos (procesos reales y GPU).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PAQUETE = Path(__file__).resolve().parents[1]
+RAPIDAS = bool(os.environ.get("CHIMERA_PRUEBAS_RAPIDAS"))
+
+
+def escenario(nombre: str, plataforma: str | None = "offscreen", timeout: int = 240) -> dict:
+    home = Path(tempfile.mkdtemp(prefix=f"chimera_{nombre}_"))
+    salida = home / "resultado.json"
+    env = {**os.environ, "CHIMERA_HOME": str(home), "CHIMERA_SIN_RED": "1", "PYTHONIOENCODING": "utf-8"}
+    env.pop("QT_QPA_PLATFORM", None)
+    if plataforma:
+        env["QT_QPA_PLATFORM"] = plataforma
+    try:
+        r = subprocess.run([sys.executable, "-m", f"{PAQUETE.name}.pruebas._ventanas", nombre, str(salida)],
+                           cwd=PAQUETE.parent, env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+        if not salida.exists():
+            raise AssertionError(f"El escenario «{nombre}» no dejó resultado:\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
+        return json.loads(salida.read_text(encoding="utf-8"))
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+class Ventanas(unittest.TestCase):
+    def _revisar(self, resultado: dict) -> None:
+        fallidos = [f"{nombre}  ({detalle})" if detalle else nombre
+                    for nombre, ok, detalle in resultado["checks"] if not ok]
+        self.assertTrue(resultado["checks"], "el escenario no comprobó nada")
+        self.assertEqual(fallidos, [], "\n".join(fallidos))
+        self.assertEqual(resultado["avisos"], [], "\n".join(resultado["avisos"][:10]))
+
+    def test_las_tres_ventanas_cargan_sin_avisos(self):
+        self._revisar(escenario("carga"))
+
+    @unittest.skipIf(RAPIDAS, "CHIMERA_PRUEBAS_RAPIDAS")
+    def test_launcher_abre_code_y_analisis_y_se_hablan(self):
+        self._revisar(escenario("ipc"))
+
+    @unittest.skipIf(RAPIDAS or sys.platform != "win32", "necesita Windows con GPU")
+    def test_portada_con_alfa_renderizada_por_gpu(self):
+        self._revisar(escenario("gpu", plataforma=None))
+
+
+if __name__ == "__main__":
+    unittest.main()

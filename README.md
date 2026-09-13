@@ -70,6 +70,39 @@ contrario, y cada uno arranca al otro si no está abierto. Hay una sola copia
 por programa; abrir otra le pasa el encargo a la que ya corre. Los errores de
 cada uno quedan en `%APPDATA%\Chimera\logs`.
 
+### Desde Win+R, la terminal y el Explorador
+
+El instalador deja tres comandos (en Win+R y, en una terminal nueva, en
+cualquier carpeta):
+
+| Comando | Qué abre |
+|---|---|
+| `ch` | el launcher |
+| `ch TradingTuff` · `ch C:\ruta` | la página de ese proyecto en la BIBLIOTECA |
+| `ch-code` · `ch-code .` · `ch-code C:\carpeta` | CODE, con esa carpeta |
+| `ch-code TradingTuff` | CODE con ese proyecto |
+| `ch-code archivo.py` | una ventana de CODE sólo para ese archivo |
+| `ch-an` · `ch-an .` · `ch-an TradingTuff` | ANÁLISIS con ese proyecto; una carpeta sin indexar se indexa |
+
+Son copias de los tres `.exe` con otro nombre (el nombre decide la ventana,
+ver `chimera.py`), registradas en *App Paths* y con la carpeta en el `PATH`
+del usuario. Y en el clic derecho del Explorador: «Abrir con Chimera CODE»
+(carpetas, fondo de carpeta y archivos) y «Analizar con Chimera» (carpetas),
+con sus iconos. En Windows 11 salen dentro de «Mostrar más opciones».
+
+### La biblioteca por dentro
+
+Un clic en un proyecto de la BIBLIOTECA abre su página: los archivos con
+migas de pan y filtro; doble clic entra en una carpeta o abre el archivo
+**solo** en su propia ventana de CODE. Clic derecho (o los botones al pasar):
+abrir, renombrar (F2), copiar (Ctrl+C, se pega también en el Explorador),
+copiar la ruta, mostrar en el Explorador y mandar a la Papelera (Supr). Nuevo
+archivo, nueva carpeta y Pegar (Ctrl+V, también lo copiado en el Explorador).
+El menú «Proyecto» renombra el proyecto, copia la carpeta entera, guarda una
+copia en otra carpeta, la reubica si se movió y lo quita de la biblioteca
+(sólo el índice: los archivos no se tocan). Nada sale de la carpeta del
+proyecto (`ui/archivos_proyecto.py`).
+
 ### Publicar una versión
 
 Las versiones se reparten como instalador en
@@ -79,10 +112,21 @@ instalador en segundo plano, comprueba su huella SHA-256 y lo instala en
 silencio cuando se le pide.
 
 ```bat
-commands\publicar.bat 3.2.0 -m "Lo que trae esta versión"   :: todo: pruebas, .exe, instalador, commit, tag y release
-commands\build_installer.bat                                 :: sólo construir y probar, sin subir nada
-commands\subir.bat "Mensaje del commit"                      :: sólo el código, sin sacar versión
+commands\publicar.bat                    :: todo automático: detecta cambios, elige versión y publica
+commands\publicar.bat --simular          :: sólo enseña qué haría
+commands\publicar.bat -m "Mensaje"       :: con tu mensaje de commit (si no, se escribe solo)
+commands\build_installer.bat             :: sólo construir y probar, sin subir nada
+commands\subir.bat "Mensaje del commit"  :: sólo el código, sin sacar versión
 ```
+
+`publicar` compara con la última versión publicada: sin cambios no hace nada;
+si sólo cambió lo que no va en el instalador (README, pruebas, guiones) sube el
+código sin versión nueva; si cambió el programa saca un parche (1.0.1), o una
+menor (1.1.0) si hay archivos .py/.qml nuevos o un commit que empieza por
+«Añade»/«Nuevo». `--mayor`, `--menor`, `--parche` o una versión concreta lo fuerzan.
+Antes de empezar comprueba Inno Setup, la rama, la sesión de `gh`, que no haya
+commits en GitHub sin bajar y que ningún `.exe` de `dist` esté abierto; si algo
+falla antes del commit, la versión de `__init__.py` vuelve a la de antes.
 
 Hace falta Inno Setup 6 y `gh` con sesión iniciada (`gh auth login`).
 
@@ -242,9 +286,15 @@ el mismo menú—, guardados entre sesiones.
 | `Inicio` | al primer carácter no en blanco; otra vez, a la columna 0 |
 | `Ctrl+W` | cerrar pestaña |
 | `Ctrl+Tab` / `Ctrl+Mayús+Tab` | siguiente / anterior pestaña |
-| ``Ctrl+` `` | mostrar/ocultar la terminal |
+| `Ctrl+Mayús+Ñ` | mostrar/ocultar la terminal |
+| ``Ctrl+Mayús+` `` | nueva terminal |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | zoom del editor |
 | `Ctrl+Z` / `Ctrl+Y` | deshacer / rehacer |
+
+Todos se cambian en *Preferencias → Atajos de teclado…*: «Cambiar» y se pulsa
+la combinación. Se guardan en `%APPDATA%\Chimera\atajos.json` (sólo lo que
+difiere de fábrica, en `ui/atajos.py`); si la combinación ya era de otra
+acción, se le quita a esa y se avisa.
 
 ---
 
@@ -324,6 +374,15 @@ prueba escribe un proyecto de mentira en una carpeta temporal y lo indexa de
 verdad, porque lo que se rompe casi nunca es una función: es el acuerdo entre
 dos — el escáner guardaba `.model` y el que resolvía buscaba `model.py`, y cada
 uno por separado hacía exactamente lo que decía su documentación.
+
+`test_ventanas.py` abre las ventanas de verdad, cada escenario en su propio
+proceso y con datos temporales: las tres cargan sin avisos de QML; el launcher
+arranca CODE y ANÁLISIS como procesos reales y se pasan encargos; y la portada
+se renderiza con la GPU (ventana oculta) para comprobar que la lámina se ve.
+También recorre la página de un proyecto (crear, renombrar, F2, `ch <ruta>`),
+`ch-code archivo` y Ctrl+Mayús+Ñ en CODE; `test_biblioteca.py` y
+`test_atajos.py` prueban lo de debajo sin ventanas.
+`CHIMERA_PRUEBAS_RAPIDAS=1` salta los dos lentos.
 
 ### Decisiones que no hay que deshacer
 

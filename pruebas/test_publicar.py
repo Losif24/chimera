@@ -1,0 +1,83 @@
+"""
+test_publicar.py — la decisión de `commands/publicar.py`: qué versión toca.
+
+Sólo la parte pura (sin git, red ni PyInstaller): es la que decide si se
+publica, si se sube código sin versión o si no se hace nada.
+"""
+from __future__ import annotations
+
+import importlib.util
+import unittest
+from pathlib import Path
+
+_RUTA = Path(__file__).resolve().parents[1] / "commands" / "publicar.py"
+_spec = importlib.util.spec_from_file_location("publicar", _RUTA)
+publicar = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(publicar)
+
+
+class Decision(unittest.TestCase):
+    def test_sin_cambios_no_hace_nada(self):
+        plan = publicar.decidir("1.0.0", "1.0.0", set(), set(), [])
+        self.assertEqual(plan["accion"], "nada")
+
+    def test_solo_documentacion_sube_codigo_sin_version(self):
+        plan = publicar.decidir("1.0.0", "1.0.0", {"README.md", "pruebas/test_x.py"}, set(), ["Mejora el README"])
+        self.assertEqual(plan["accion"], "codigo")
+
+    def test_cambio_en_el_programa_es_parche(self):
+        plan = publicar.decidir("1.0.0", "1.0.0", {"ui/qml/LauncherApp.qml"}, set(), ["Vuelve la fuente"])
+        self.assertEqual((plan["accion"], plan["version"]), ("publicar", "1.0.1"))
+
+    def test_archivo_nuevo_del_programa_es_menor(self):
+        plan = publicar.decidir("1.0.3", "1.0.3", {"ui/nuevo.py", "ui/app.py"}, {"ui/nuevo.py"}, [])
+        self.assertEqual(plan["version"], "1.1.0")
+
+    def test_icono_nuevo_no_cuenta_como_funcion(self):
+        plan = publicar.decidir("1.0.3", "1.0.3", {"icon/otro.png"}, {"icon/otro.png"}, [])
+        self.assertEqual(plan["version"], "1.0.4")
+
+    def test_commit_de_funcion_nueva_es_menor(self):
+        plan = publicar.decidir("1.2.0", "1.2.0", {"core/build.py"}, set(), ["Añade exportar a PDF"])
+        self.assertEqual(plan["version"], "1.3.0")
+
+    def test_version_ya_subida_a_mano_se_respeta(self):
+        plan = publicar.decidir("1.0.0", "2.0.0", {"ui/app.py"}, set(), [])
+        self.assertEqual(plan["version"], "2.0.0")
+
+    def test_salto_y_version_forzados(self):
+        self.assertEqual(publicar.decidir("1.4.2", "1.4.2", {"ui/app.py"}, set(), [], salto="mayor")["version"],
+                         "2.0.0")
+        self.assertEqual(publicar.decidir("1.4.2", "1.4.2", set(), set(), [], forzada="9.9.9")["version"], "9.9.9")
+
+    def test_primera_publicacion(self):
+        plan = publicar.decidir(None, "1.0.0", {"ui/app.py"}, set(), [])
+        self.assertEqual((plan["accion"], plan["version"]), ("publicar", "1.0.0"))
+
+
+class Textos(unittest.TestCase):
+    def test_areas_de_lo_concreto_a_lo_general(self):
+        self.assertEqual(publicar.area_de("ui/qml/LauncherApp.qml"), "el launcher")
+        self.assertEqual(publicar.area_de("ui/qml/components/TerminalDock.qml"), "CODE")
+        self.assertEqual(publicar.area_de("ui/qml/components/GraphCanvas.qml"), "ANÁLISIS")
+        self.assertEqual(publicar.area_de("core/analysis/graph.py"), "ANÁLISIS")
+        self.assertEqual(publicar.area_de("core/scan/walker.py"), "el indexado de proyectos")
+        self.assertEqual(publicar.area_de("README.md"), "la documentación")
+
+    def test_mensaje_se_lee_como_una_frase(self):
+        plan = {"accion": "publicar", "version": "1.0.1"}
+        self.assertEqual(publicar.mensaje_automatico(plan, {"ui/qml/LauncherApp.qml"}),
+                         "Chimera 1.0.1: cambios en el launcher")
+        self.assertEqual(publicar.mensaje_automatico(plan, {"ui/updater.py", "ui/terminal.py", "cli/main.py"}),
+                         "Chimera 1.0.1: cambios en el launcher, CODE y la línea de órdenes")
+
+    def test_notas_sin_areas_internas(self):
+        notas = publicar.notas_automaticas("1.0.1", "Chimera 1.0.1: cambios en el launcher",
+                                           {"ui/qml/LauncherApp.qml", "pruebas/test_x.py"}, ["Vuelve la fuente"])
+        self.assertIn("- El launcher", notas)
+        self.assertNotIn("pruebas", notas)
+        self.assertIn("- Vuelve la fuente", notas)
+
+
+if __name__ == "__main__":
+    unittest.main()

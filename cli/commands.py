@@ -353,31 +353,64 @@ class Branch(Command):
 @command
 class Gui(Command):
     name = "gui"
-    usage = "gui"
-    summary = "abre el launcher (Chimera.exe)"
+    usage = "gui [carpeta | archivo | proyecto]"
+    summary = "abre el launcher (Chimera.exe, o «ch» en Win+R)"
     needs_project = False
     role = "launcher"
 
     def run(self, ctx: Context) -> int:
         from ..ui import ipc, run
         args, message = ipc.split_message(list(ctx.args))
-        project = args[0] if args else (ctx.project.name if ctx.project else None)
+        project = ctx.project.name if ctx.project else None
+        if message is None and args:
+            message, nombrado = encargo_para(self.role, " ".join(args), Path.cwd())
+            project = nombrado or project
         return run(project, role=self.role, message=message)
+
+
+def encargo_para(rol: str, texto: str, cwd: Path) -> tuple[dict, str | None]:
+    """Lo que se le pide a la ventana con lo escrito detrás de `ch`, `ch-code`
+    o `ch-an`: una carpeta o archivo (relativos a donde se lanzó, así vale
+    `ch-code .`) o el nombre de un proyecto registrado. Devuelve el mensaje y,
+    si es un proyecto, su nombre para abrirlo al arrancar."""
+    texto = texto.strip().strip('"')
+    # El Explorador en la raíz de una unidad manda `"C:\"`, y la barra se come
+    # la comilla: llega `C:`, que a secas sería «la carpeta actual de C:».
+    if len(texto) == 2 and texto[1] == ":" and texto[0].isalpha():
+        texto += "\\"
+    ruta = Path(texto).expanduser()
+    if not ruta.is_absolute():
+        ruta = cwd / ruta
+    if texto and ruta.exists():
+        ruta = ruta.resolve()
+        if rol == "code":
+            if ruta.is_file():
+                return {"cmd": "soloArchivo", "path": str(ruta)}, None
+            return {"cmd": "openFolder", "folder": str(ruta)}, None
+        if rol == "analysis":
+            return {"cmd": "openPath", "path": str(ruta)}, None
+        return {"cmd": "abrirRuta", "path": str(ruta)}, None
+    proyecto = registry.find(texto) if texto else None
+    if proyecto is not None:
+        if rol == "launcher":
+            return {"cmd": "abrirProyecto", "name": proyecto.name}, None
+        return {"cmd": "openProject", "name": proyecto.name}, proyecto.name
+    return {"cmd": "focus", "aviso": f"No encuentro «{texto}»: no es una carpeta, un archivo ni un proyecto."}, None
 
 
 @command
 class Code(Gui):
     name = "code"
-    usage = "code [nombre]"
-    summary = "abre CODE, el editor (ChimeraCode.exe)"
+    usage = "code [carpeta | archivo | proyecto]"
+    summary = "abre CODE, el editor (ChimeraCode.exe, o «ch-code»)"
     role = "code"
 
 
 @command
 class Analisis(Gui):
     name = "analisis"
-    usage = "analisis [nombre]"
-    summary = "abre ANÁLISIS, el grafo (ChimeraAnalisis.exe)"
+    usage = "analisis [carpeta | proyecto]"
+    summary = "abre ANÁLISIS, el grafo (ChimeraAnalisis.exe, o «ch-an»)"
     role = "analysis"
 
 

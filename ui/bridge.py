@@ -345,6 +345,17 @@ class ProjectsBridge(QObject):
         self.opened.emit(name)
         return True
 
+    @Slot(str, result="QVariantMap")
+    def projectForPath(self, path: str) -> dict:
+        """{name, rel} del proyecto que contiene la ruta; si ninguno, {folder}
+        con la carpeta a indexar (la del archivo, si es un archivo)."""
+        ruta = _local_path(path) or Path(path)
+        hallado = registry.project_for_path(ruta)
+        if hallado is not None:
+            return {"name": hallado[0].name, "rel": hallado[1], "folder": hallado[0].root}
+        carpeta = ruta if ruta.is_dir() else ruta.parent
+        return {"name": "", "rel": "", "folder": str(carpeta)}
+
     @Slot(str)
     def add(self, folder: str) -> None:
         path = _local_path(folder)
@@ -1526,6 +1537,39 @@ class Bridge(QObject):
         fábrica (`git status`...) los trae `CodeEditor.qml` ya escritos,
         universales; éstos son sólo los suyos."""
         return _load_terminal_commands()
+
+    # ── atajos de teclado (ver `atajos.py`) ───────────────────────────────────
+    atajosChanged = Signal()
+
+    @Slot(result="QVariantMap")
+    def atajos(self) -> dict:
+        from . import atajos
+        return atajos.vigentes()
+
+    @Slot(result="QVariantList")
+    def listaAtajos(self) -> list:
+        from . import atajos
+        return atajos.lista()
+
+    @Slot(str, str, result=str)
+    def cambiarAtajo(self, accion: str, secuencia: str) -> str:
+        """Devuelve la acción que se quedó sin esa combinación, si alguna."""
+        from . import atajos
+        quitada = atajos.cambiar(accion, secuencia)
+        self.atajosChanged.emit()
+        return quitada
+
+    @Slot(str)
+    def restablecerAtajo(self, accion: str) -> None:
+        """Una acción a su atajo de fábrica; con `""`, todas."""
+        from . import atajos
+        atajos.restablecer(accion or None)
+        self.atajosChanged.emit()
+
+    @Slot(int, int, result=str)
+    def textoTecla(self, tecla: int, modificadores: int) -> str:
+        from . import atajos
+        return atajos.texto_tecla(tecla, modificadores)
 
     # ── terminal: sugerencias, shells, fuente, portapapeles ─────────────────
     @Slot(str, str, result="QVariantList")

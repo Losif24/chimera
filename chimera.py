@@ -75,19 +75,30 @@ if getattr(sys, "frozen", False):
     # Tres .exe con el mismo contenido: el nombre decide qué ventana abre.
     # CODE y ANÁLISIS abren la suya aun lanzados desde una terminal; el
     # launcher, desde una terminal y sin argumentos, sigue dando la ayuda.
-    _ROL = {"chimeracode": "code", "chimeraanalisis": "analisis"}.get(
-        Path(sys.executable).stem.lower())
+    # `ch`, `ch-code` y `ch-an` (Win+R y terminal) son copias con otro nombre.
+    _NOMBRE = Path(sys.executable).stem.lower()
+    _ROL = {"chimeracode": "code", "ch-code": "code",
+            "chimeraanalisis": "analisis", "ch-an": "analisis"}.get(_NOMBRE)
+    if _NOMBRE == "ch" and len(sys.argv) <= 1:
+        sys.argv.append("gui")
+    # CODE y ANÁLISIS son sólo ventanas: todo lo que llegue es para ellas
+    # (`ch-code .`, «Abrir con Chimera CODE», `--mensaje` del launcher).
     _ARGS = sys.argv[1:]
-    if _ARGS and _ARGS[0].startswith("--mensaje"):
-        sys.argv.insert(1, _ROL or "gui")
-    elif _ROL and (not _ARGS or _ARGS[0] == "gui"):
-        sys.argv[1:] = [_ROL] + _ARGS[1:]
+    if _ROL:
+        sys.argv[1:] = [_ROL] + (_ARGS[1:] if _ARGS and _ARGS[0] == "gui" else _ARGS)
+    elif _ARGS and _ARGS[0].startswith("--mensaje"):
+        sys.argv.insert(1, "gui")
 
     # Empaquetado con PyInstaller: el archivo ya no vive dentro de una
     # carpeta llamada «chimera», sino en el directorio temporal de
     # extracción del propio empaquetador, así que preguntarle al sistema
     # de archivos el nombre de la carpeta ya no sirve — hay que fijarlo.
     _cli = importlib.import_module("chimera.cli")
+    # El launcher con algo que no es un comando (`ch TradingTuff`, `ch C:\\ruta`):
+    # es para la ventana, no para la línea de órdenes.
+    if not _ROL and len(sys.argv) > 1 and not sys.argv[1].startswith("-") \
+            and importlib.import_module("chimera.cli.command").REGISTRY.get(sys.argv[1]) is None:
+        sys.argv.insert(1, "gui")
 else:
     # Con `pythonw` (así se abren CODE y ANÁLISIS desde el launcher en
     # desarrollo) no hay salida estándar: un print() reventaría.

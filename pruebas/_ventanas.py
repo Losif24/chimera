@@ -1,0 +1,306 @@
+"""
+_ventanas.py — las ventanas de verdad, para `test_ventanas.py`.
+
+Cada escenario corre en su propio proceso (Qt sólo admite una aplicación y
+una plataforma por proceso) con `CHIMERA_HOME` en una carpeta temporal, y deja
+el resultado en un JSON:
+
+    python -m chimera.pruebas._ventanas carga  resultado.json   ventanas sin pantalla
+    python -m chimera.pruebas._ventanas ipc    resultado.json   launcher + CODE + ANÁLISIS reales
+    python -m chimera.pruebas._ventanas gpu    resultado.json   portada renderizada con la GPU
+
+No usa la red: `test_ventanas.py` pone `CHIMERA_SIN_RED`, y el actualizador no sale.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QtMsgType, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlExpression
+from PySide6.QtTest import QTest
+
+from ..cli.main import main as cli
+from ..core.store import registry
+from ..ui import app as uiapp
+from ..ui import ipc
+from ..ui.updater import Updater
+
+#: Ruido de Qt que no es un fallo del programa.
+INOFENSIVOS = ("QFontDatabase", "Note that Qt no longer ships fonts", "does not support raise()",
+               "propagateSizeHints", "font families specified are invalid", "Using Qt multimedia with FFmpeg")
+
+avisos: list[str] = []
+checks: list[tuple[str, bool, str]] = []
+
+
+def _escuchar(modo, _contexto, mensaje):
+    if modo in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg) \
+            and not any(r in mensaje for r in INOFENSIVOS):
+        avisos.append(mensaje)
+
+
+def check(nombre: str, ok, detalle="") -> None:
+    checks.append((nombre, bool(ok), str(detalle)))
+
+
+def esperar(ms: int, hasta=None) -> bool:
+    """Deja correr el bucle de eventos `ms` (o hasta que `hasta()` sea cierto)."""
+    limite = time.monotonic() + ms / 1000
+    while time.monotonic() < limite:
+        QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+        if hasta is not None and hasta():
+            return True
+        time.sleep(0.01)
+    return hasta() if hasta is not None else True
+
+
+def js(ventana, expresion):
+    e = QQmlExpression(ventana.engine.contextForObject(ventana.root), ventana.root, expresion)
+    valor, _ = e.evaluate()
+    if e.hasError():
+        avisos.append(f"JS ({expresion[:60]}): {e.error().toString()}")
+    return valor
+
+
+def proyecto_demo() -> Path:
+    raiz = registry.HOME / "demo"
+    (raiz / "paquete").mkdir(parents=True, exist_ok=True)
+    (raiz / "main.py").write_text("from paquete.util import doble\nprint(doble(2))\n", encoding="utf-8")
+    (raiz / "paquete" / "__init__.py").write_text("", encoding="utf-8")
+    (raiz / "paquete" / "util.py").write_text("def doble(x):\n    return 2 * x\n", encoding="utf-8")
+    (raiz / "notas.md").write_text("# Notas\n", encoding="utf-8")
+    # Sin buscar versiones al abrir el launcher.
+    registry.HOME.mkdir(parents=True, exist_ok=True)
+    (registry.HOME / "launcher_prefs.json").write_text('{"launcher.autoUpdate": "false"}', encoding="utf-8")
+    cli(["index", str(raiz), "demo"])
+    return raiz
+
+
+def historial_falso(instalada: str) -> list[dict]:
+    def release(tag):
+        return {"tag_name": tag, "published_at": "2026-09-13T10:00:00Z", "body": "- notas",
+                "assets": [{"name": f"ChimeraSetup-{tag[1:]}.exe", "size": 60_000_000,
+                            "browser_download_url": "https://example.invalid/x"}]}
+    return [release("v99.0.0"), release(f"v{instalada}"), release("v0.0.1")]
+
+
+# ── escenarios ──────────────────────────────────────────────────────────────
+def carga() -> None:
+    demo = proyecto_demo().as_posix()
+
+    v = uiapp.montar("launcher", ipc.Hub("launcher"), Updater())
+    check("el launcher carga", v is not None)
+    esperar(800)
+    for pagina in ("library", "news", "settings", "home"):
+        js(v, f"win.page = '{pagina}'")
+        esperar(250)
+        check(f"launcher: página {pagina}", js(v, "win.page") == pagina)
+    js(v, "win.selectedApp = 'analysis'")
+    esperar(250)
+    check("launcher: biblioteca con el proyecto", js(v, "win.projectList.length") == 1)
+    # NOVEDADES con un historial de mentira: instalada, más nueva y anterior.
+    instalada = js(v, "appVersion")
+    v.updater.apply_history(historial_falso(instalada))
+    v.updater.setIgnoredVersion("99.0.0")
+    v.updater.apply_release(historial_falso(instalada)[0])
+    js(v, "win.page = 'news'")
+    esperar(400)
+    check("NOVEDADES: tres versiones en el historial", js(v, "updater.history.length") == 3)
+    check("NOVEDADES: la más nueva omitida no se ofrece", js(v, "updater.state") == "ignored", js(v, "updater.state"))
+    check("NOVEDADES: una anterior se reconoce", js(v, "win.esAnterior('0.0.1')") is True)
+    js(v, "win.page = 'home'")
+    esperar(200)
+    check("launcher: centrado en su área", js(v, "win.x >= win._area.x && win.y >= win._area.y"))
+
+    # Un proyecto por dentro. Nada va a la Papelera: sería la del usuario.
+    nombres = "paginaProyecto.entradas.map(function(e) { return e.name; }).join(',')"
+    js(v, "win.abrirProyecto('demo')")
+    esperar(300)
+    check("proyecto: se abre su página", js(v, "win.page") == "project")
+    check("proyecto: lista la raíz, carpetas primero", js(v, nombres) == "paquete,main.py,notas.md", js(v, nombres))
+    js(v, "paginaProyecto.irA('paquete')")
+    check("proyecto: entra en una carpeta", js(v, "paginaProyecto.migas.length") == 2)
+    js(v, "paginaProyecto.resultado(app.createEntry(paginaProyecto.p.root, 'paquete', 'nuevo.py', false), '')")
+    check("proyecto: crea un archivo", "nuevo.py" in str(js(v, nombres)), js(v, nombres))
+    js(v, "paginaProyecto.resultado(app.renameEntry(paginaProyecto.p.root, 'paquete/nuevo.py', 'otro.py'), '')")
+    check("proyecto: renombra un archivo", Path(demo, "paquete", "otro.py").exists())
+    js(v, "paginaProyecto.seleccion = 'paquete/util.py'")
+    v.root.requestActivate()
+    esperar(200)
+    QTest.keyClick(v.root, Qt.Key.Key_F2)
+    esperar(200)
+    check("proyecto: F2 renombra lo elegido", js(v, "paginaProyecto.renombrando") == "paquete/util.py")
+    js(v, "paginaProyecto.renombrando = ''")
+    check("proyecto: no se sale de la raíz", js(v, "app.renameEntry(paginaProyecto.p.root, '../main.py', 'x.py').ok") is False)
+    js(v, "win.page = 'home'")
+    v.hub.messageReceived.emit({"cmd": "abrirRuta", "path": f"{demo}/paquete/util.py"})
+    esperar(300)
+    check("ch <ruta>: abre el proyecto en la carpeta del archivo",
+          js(v, "win.page + ':' + paginaProyecto.carpeta") == "project:paquete", js(v, "win.page + ':' + paginaProyecto.carpeta"))
+    check("proyecto: se renombra", js(v, "app.renameProject('demo', 'demo-2')") == ""
+          and registry.get("demo-2") is not None)
+    js(v, "win.refreshLibrary(); win.proyectoSel = 'demo-2'; paginaProyecto.recargar()")
+    check("proyecto: la página sigue tras renombrar", js(v, "paginaProyecto.entradas.length") == 3)
+    app_renombra = js(v, "app.renameProject('demo-2', 'demo')")
+    check("proyecto: vuelve a su nombre", app_renombra == "" and registry.get("demo") is not None, app_renombra)
+    v.cerrar()
+    esperar(200)
+
+    v = uiapp.montar("code", ipc.Hub("code"), Updater(), "demo")
+    check("CODE carga", v is not None)
+    esperar(800)
+    js(v, f"codeEditor.openStandalone('{demo}')")
+    esperar(300)
+    js(v, f"codeEditor.openFile('{demo}/main.py', 2)")
+    esperar(500)
+    check("CODE: abre la carpeta", js(v, "codeEditor.standaloneRoot").replace("\\", "/") == demo)
+    check("CODE: abre el archivo", str(js(v, "codeEditor.path")).endswith("main.py"))
+    js(v, f"codeEditor.openFile('{demo}/notas.md')")
+    esperar(400)
+    check("CODE: abre Markdown en otra pestaña", js(v, "codeEditor.currentIndex") == 1)
+    check("CODE: la terminal con Ctrl+Mayús+Ñ", "Ctrl+Shift+Ñ" in str(js(v, "codeEditor.atajo('terminal.alternar').join(',')")))
+    v.root.requestActivate()
+    esperar(300)
+    abierta = js(v, "codeEditor.terminalOpen")
+    QTest.keyClick(v.root, Qt.Key.Key_Ntilde, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    esperar(300)
+    check("CODE: Ctrl+Mayús+Ñ abre y cierra la terminal", js(v, "codeEditor.terminalOpen") is (not abierta))
+    QTest.keyClick(v.root, Qt.Key.Key_Ntilde, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    esperar(300)
+    js(v, "app.cambiarAtajo('terminal.alternar', 'Ctrl+Alt+T')")
+    esperar(100)
+    check("CODE: un atajo cambiado se aplica al momento", js(v, "codeEditor.atajo('terminal.alternar').join(',')") == "Ctrl+Alt+T")
+    js(v, "app.restablecerAtajo('')")
+    v.cerrar()
+    esperar(200)
+
+    v = uiapp.montar("code", ipc.Hub("code"), Updater())
+    esperar(600)
+    v.hub.messageReceived.emit({"cmd": "soloArchivo", "path": f"{demo}/paquete/util.py"})
+    esperar(500)
+    check("ch-code <archivo>: sólo ese archivo", js(v, "codeEditor.standalone") is True
+          and str(js(v, "codeEditor.path")).endswith("util.py") and js(v, "codeEditor.sidebarOpen") is False)
+    v.cerrar()
+    esperar(200)
+
+    v = uiapp.montar("analysis", ipc.Hub("analysis"), Updater(), "demo")
+    check("ANÁLISIS carga", v is not None)
+    esperar(1000)
+    check("ANÁLISIS: proyecto abierto", js(v, "app.projects.current") == "demo")
+    js(v, "window.handleMessage({cmd: 'selectFile', project: 'demo', path: 'main.py'})")
+    esperar(500)
+    check("ANÁLISIS: selecciona el archivo pedido", js(v, "window.selected") == "main.py", js(v, "window.selected"))
+    v.cerrar()
+    esperar(200)
+
+
+def extremo_a_extremo() -> None:
+    demo = proyecto_demo()
+    carpeta = registry.HOME / "suelta"
+    carpeta.mkdir(exist_ok=True)
+    (carpeta / "leeme.md").write_text("# hola\n", encoding="utf-8")
+    listos: list[str] = []
+    hub = ipc.Hub("launcher")
+    check("el launcher toma su candado", hub.listen())
+    hub.messageReceived.connect(lambda m: listos.append(m.get("role")) if m.get("cmd") == "ready" else None)
+    v = uiapp.montar("launcher", hub, Updater())
+    esperar(600)
+    bridge = v.bridge
+
+    def prefs():
+        archivo = registry.HOME / "launcher_prefs.json"
+        return json.loads(archivo.read_text(encoding="utf-8")) if archivo.exists() else {}
+
+    try:
+        js(v, f"win.openApp('code', {{ cmd: 'openFolder', folder: '{carpeta.as_posix()}' }})")
+        check("CODE queda «abriendo»", js(v, "app.launching.code") is True)
+        check("CODE avisa de que está listo", esperar(60000, lambda: "code" in listos))
+        esperar(300)
+        check("el launcher lo da por abierto", js(v, "app.launching.code") is False and js(v, "app.running.code") is True)
+        check("CODE abrió la carpeta pedida", esperar(5000, lambda: prefs().get("lastCodeValue", "").replace("\\", "/")
+                                                     == carpeta.as_posix()), prefs().get("lastCodeValue"))
+        js(v, "win.openApp('analysis', { cmd: 'openProject', name: 'demo' })")
+        check("ANÁLISIS avisa de que está listo", esperar(60000, lambda: "analysis" in listos))
+        check("openFile de ANÁLISIS a CODE", ipc.deliver("code", {"cmd": "openFile", "project": "demo",
+                                                                  "path": "main.py", "line": 1}))
+        check("CODE pasa al proyecto del archivo", esperar(5000, lambda: prefs().get("lastCodeValue") == "demo"),
+              prefs().get("lastCodeValue"))
+        check("selectFile a ANÁLISIS", ipc.deliver("analysis", {"cmd": "selectFile", "project": "demo",
+                                                                "path": "paquete/util.py"}))
+        check("los recientes llegan al launcher", esperar(3000, lambda: len(bridge.recentCode()) >= 2),
+              [r["title"] for r in bridge.recentCode()])
+        check("cerrar apps avisa a las dos", sorted(bridge.closeApps()) == ["analysis", "code"])
+        check("las dos se cierran", esperar(20000, lambda: not bridge.anyAppRunning()))
+    finally:
+        for rol in ("code", "analysis"):
+            ipc.deliver(rol, {"cmd": "quit"})
+        v.cerrar()
+    for rol in ("code", "analysis"):
+        registro = registry.HOME / "logs" / f"{rol}.log"
+        lineas = registro.read_text(encoding="utf-8", errors="replace").splitlines() if registro.exists() else []
+        malas = [l for l in lineas if (" aviso " in l or " error " in l or "excepción" in l)
+                 and not any(r in l for r in INOFENSIVOS)]
+        check(f"registro de {rol} limpio", registro.exists() and not malas, "; ".join(malas[:3]))
+
+
+def gpu() -> None:
+    v = uiapp.montar("launcher", ipc.Hub("launcher"), Updater(), oculta=True)
+    check("el launcher se monta oculto", v is not None)
+    js(v, "portada.play()")
+    check("la portada empieza a reproducirse", esperar(8000, lambda: js(v, "portada.shown") is True),
+          js(v, "portada.errorString"))
+    esperar(700)
+    imagen = v.root.grabWindow()
+    if imagen.isNull():
+        checks.append(("omitida: sin render por GPU en esta máquina", True, ""))
+        v.cerrar()
+        return
+    imagen.save(str(registry.HOME / "portada.png"))
+    rect = js(v, "(function(){ var p = portada.mapToItem(null, 0, 0); "
+                 "return [p.x, p.y, portada.width, portada.height].join(','); })()")
+    x, y, w, h = (float(n) for n in str(rect).split(","))
+    escala = imagen.width() / max(1.0, float(js(v, "win.width")))
+
+    def brillo(x0, y0, x1, y1):
+        total, n = 0.0, 0
+        for i in range(12):
+            for j in range(12):
+                px = int((x0 + (x1 - x0) * (i + 0.5) / 12) * escala)
+                py = int((y0 + (y1 - y0) * (j + 0.5) / 12) * escala)
+                c = imagen.pixelColor(min(px, imagen.width() - 1), min(py, imagen.height() - 1))
+                total += (c.red() + c.green() + c.blue()) / 3
+                n += 1
+        return total / n
+
+    centro = brillo(x + w * 0.3, y + h * 0.3, x + w * 0.7, y + h * 0.7)
+    fondo = brillo(x - w * 0.9, y + h * 0.1, x - w * 0.6, y + h * 0.3)
+    check("la lámina se ve (pergamino claro sobre el fondo oscuro)", centro > fondo + 40,
+          f"centro {centro:.0f}, fondo {fondo:.0f}")
+    v.cerrar()
+
+
+ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu}
+
+
+def principal() -> int:
+    nombre, salida = sys.argv[1], Path(sys.argv[2])
+    qInstallMessageHandler(_escuchar)
+    app = QGuiApplication(sys.argv[:1])
+    try:
+        ESCENARIOS[nombre]()
+    except Exception as error:                     # noqa: BLE001
+        import traceback
+        check("sin excepciones", False, "".join(traceback.format_exception(error))[-1500:])
+    salida.write_text(json.dumps({"checks": checks, "avisos": avisos}, ensure_ascii=False, indent=1),
+                      encoding="utf-8")
+    del app
+    return 0
+
+
+if __name__ == "__main__":
+    os._exit(principal())

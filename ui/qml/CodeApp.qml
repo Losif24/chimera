@@ -25,6 +25,15 @@ CodeEditor {
         switch (m.cmd) {
         case "focus":
             codeEditor._present();
+            if (m.aviso) codeEditor.flash(m.aviso);
+            break;
+        case "soloArchivo":
+            // `ch-code archivo` o «Abrir con Chimera CODE» sobre un archivo:
+            // una ventana sólo para él, sin carpeta ni árbol.
+            codeEditor.standalone = true;
+            codeEditor.standaloneRoot = "";
+            codeEditor.sidebarOpen = false;
+            codeEditor.openFile(m.path, m.line || 0);
             break;
         case "openFile":
             // Un archivo del grafo es relativo a SU proyecto: primero ése.

@@ -1,0 +1,128 @@
+"""
+atajos.py — los atajos de teclado de CODE, con los del usuario encima.
+
+Los de fábrica viven aquí, uno por acción; lo que el usuario cambie se guarda
+aparte en `atajos.json` (sólo las diferencias) y se suma encima. Así una versión
+nueva puede añadir atajos sin pisar los que alguien ya se ha puesto.
+"""
+from __future__ import annotations
+
+import json
+import os
+
+from PySide6.QtGui import QKeySequence
+
+from ..core.store import registry
+
+#: id → (grupo, etiqueta, secuencias de fábrica)
+FABRICA: dict[str, tuple[str, str, list[str]]] = {
+    "terminal.alternar": ("Terminal", "Abrir / ocultar la terminal", ["Ctrl+Shift+Ñ"]),
+    "terminal.nueva": ("Terminal", "Nueva terminal", ["Ctrl+Shift+`"]),
+    "archivo.nuevo": ("Archivo", "Nuevo archivo de texto", ["Ctrl+N"]),
+    "archivo.nuevoEnCarpeta": ("Archivo", "Nuevo archivo en la carpeta", ["Ctrl+Alt+N"]),
+    "archivo.abrir": ("Archivo", "Abrir archivo…", ["Ctrl+O"]),
+    "carpeta.abrir": ("Archivo", "Abrir carpeta…", ["Ctrl+K, Ctrl+O"]),
+    "carpeta.cerrar": ("Archivo", "Cerrar carpeta", ["Ctrl+K, F"]),
+    "archivo.guardar": ("Archivo", "Guardar", ["Ctrl+S"]),
+    "archivo.guardarComo": ("Archivo", "Guardar como…", ["Ctrl+Shift+S"]),
+    "archivo.guardarTodo": ("Archivo", "Guardar todo", ["Ctrl+K, S"]),
+    "ventana.nueva": ("Archivo", "Nueva ventana", ["Ctrl+Shift+N"]),
+    "pestana.cerrar": ("Pestañas", "Cerrar pestaña", ["Ctrl+W", "Ctrl+F4"]),
+    "pestana.reabrir": ("Pestañas", "Reabrir pestaña cerrada", ["Ctrl+Shift+T"]),
+    "pestana.siguiente": ("Pestañas", "Pestaña siguiente", ["Ctrl+Tab"]),
+    "pestana.anterior": ("Pestañas", "Pestaña anterior", ["Ctrl+Shift+Tab"]),
+    "buscar.archivo": ("Buscar", "Buscar en el archivo", ["Ctrl+F"]),
+    "buscar.proyecto": ("Buscar", "Buscar en el proyecto", ["Ctrl+Shift+F"]),
+    "codigo.definicion": ("Código", "Ir a la definición", ["F12"]),
+    "codigo.referencias": ("Código", "Buscar referencias", ["Shift+F12"]),
+    "codigo.usos": ("Código", "Posibles usos", ["Ctrl+F12"]),
+    "codigo.renombrar": ("Código", "Renombrar símbolo", ["F2"]),
+    "linea.comentar": ("Código", "Comentar / descomentar", ["Ctrl+/"]),
+    "linea.duplicar": ("Código", "Duplicar línea", ["Ctrl+D"]),
+    "linea.subir": ("Código", "Subir línea", ["Alt+Up"]),
+    "linea.bajar": ("Código", "Bajar línea", ["Alt+Down"]),
+    "vista.acercar": ("Vista", "Acercar", ["Ctrl+=", "Ctrl++"]),
+    "vista.alejar": ("Vista", "Alejar", ["Ctrl+-"]),
+    "vista.restablecer": ("Vista", "Restablecer el zoom", ["Ctrl+0"]),
+    "analisis.ver": ("Vista", "Ver en ANÁLISIS", ["Ctrl+Alt+A"]),
+}
+
+
+def archivo():
+    return registry.HOME / "atajos.json"
+
+
+def normalizar(secuencia: str) -> str:
+    """El texto canónico de Qt («ctrl+shift+ñ» → «Ctrl+Shift+Ñ»)."""
+    texto = QKeySequence(secuencia.strip()).toString(QKeySequence.SequenceFormat.PortableText)
+    return texto or secuencia.strip()
+
+
+def _cargar_propios() -> dict[str, list[str]]:
+    try:
+        datos = json.loads(archivo().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(datos, dict):
+        return {}
+    return {k: [str(s) for s in v] for k, v in datos.items() if k in FABRICA and isinstance(v, list)}
+
+
+def _guardar_propios(propios: dict[str, list[str]]) -> None:
+    ruta = archivo()
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    temporal = ruta.with_suffix(".json.tmp")
+    temporal.write_text(json.dumps(propios, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporal, ruta)
+
+
+def vigentes() -> dict[str, list[str]]:
+    propios = _cargar_propios()
+    return {k: propios.get(k, fabrica) for k, (_g, _e, fabrica) in FABRICA.items()}
+
+
+def lista() -> list[dict]:
+    """Para la ventana de atajos: todo, con lo propio marcado."""
+    propios = _cargar_propios()
+    return [{"id": k, "grupo": g, "etiqueta": e, "secuencias": propios.get(k, fabrica),
+             "fabrica": fabrica, "cambiado": k in propios}
+            for k, (g, e, fabrica) in FABRICA.items()]
+
+
+def cambiar(accion: str, secuencia: str) -> str:
+    """Pone `secuencia` a `accion` (y se la quita a quien la tuviera).
+    Devuelve la etiqueta de la acción que la perdió, o `""`."""
+    if accion not in FABRICA:
+        raise KeyError(accion)
+    nueva = normalizar(secuencia)
+    actuales = vigentes()
+    propios = _cargar_propios()
+    quitada = ""
+    for otra, secuencias in actuales.items():
+        if otra != accion and nueva in secuencias:
+            propios[otra] = [s for s in secuencias if s != nueva]
+            quitada = FABRICA[otra][1]
+    propios[accion] = [nueva] if nueva else []
+    _guardar_propios(_limpios(propios))
+    return quitada
+
+
+def restablecer(accion: str | None = None) -> None:
+    if accion is None:
+        _guardar_propios({})
+        return
+    propios = _cargar_propios()
+    propios.pop(accion, None)
+    _guardar_propios(propios)
+
+
+def _limpios(propios: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Fuera las entradas que ya coinciden con las de fábrica."""
+    return {k: v for k, v in propios.items() if v != FABRICA[k][2]}
+
+
+def texto_tecla(tecla: int, modificadores: int) -> str:
+    """Una pulsación (Qt.Key + modificadores) como texto de secuencia."""
+    from PySide6.QtCore import QKeyCombination, Qt
+    combinacion = QKeyCombination(Qt.KeyboardModifier(modificadores), Qt.Key(tecla))
+    return QKeySequence(combinacion).toString(QKeySequence.SequenceFormat.PortableText)
