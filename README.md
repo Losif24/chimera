@@ -1,0 +1,432 @@
+# Chimera
+
+El mapa que un proyecto se dibuja a sí mismo.
+
+Le señalas una carpeta y lee el código: qué hay dentro, qué hace cada archivo,
+quién depende de quién y qué rituales se ha puesto el proyecto sin escribirlos
+en ningún sitio. Funciona sobre **cualquier proyecto** —C/C++, Python, C#,
+JavaScript/TypeScript, Java/Kotlin, Go, Rust, Swift, Dart, PHP, Ruby— y guarda
+un índice por proyecto: se cambia entre ellos con un desplegable.
+
+Sin dependencias externas salvo **PySide6**, y ésa sólo para la ventana y para
+exportar imágenes: todo lo de texto funciona en un Python pelado.
+
+Trae además un editor de código de verdad —pestañas, terminal, ir a
+definición, buscar referencias, renombrado seguro— que usa ese mismo índice
+para navegar y para avisar en el margen si lo que acabas de escribir rompe
+la arquitectura. Ver [El editor](#el-editor).
+
+---
+
+## Qué contesta
+
+| Pregunta | Comando |
+|---|---|
+| ¿Qué es este proyecto y por dónde se empieza a leer? | `resumen` |
+| ¿Qué hace este archivo y quién tira de él? | `ver <archivo>` |
+| ¿Qué hay dentro y para qué sirve cada cosa? | `dentro <archivo>` |
+| Si toco esto, ¿qué se rompe? | `impacto <archivo>` |
+| ¿Se respeta la arquitectura? | `capas` |
+| ¿Hay archivos enredados entre sí? | `ciclos` |
+| ¿Cómo llega A a depender de B? | `camino <a> <b>` |
+| Si añado un archivo, ¿con qué lo conecto? | `crear <capa> <.ext>` |
+| Si borro esto, ¿dónde tengo que tocar? | `borrar <archivo>` |
+| ¿Me lo enseñas todo de golpe? | `gui` |
+
+Nada de lo que dice se lo inventa. Lo que hace cada archivo es su propio primer
+comentario; el papel que juega sale de pruebas dentro del código; las recetas de
+«cómo añadir» salen de lo que ya hacen sus iguales. Cuando algo es una conjetura
+lo dice, y lo que sale vacío se queda vacío — porque un archivo sin descripción
+es información: dice dónde falta documentación.
+
+---
+
+## Empezar
+
+```bash
+python chimera.py index C:/ruta/al/proyecto     # una vez por proyecto
+python chimera.py gui                           # el launcher
+python chimera.py code                          # CODE, el editor
+python chimera.py analisis                      # ANÁLISIS, el grafo
+python chimera.py readme                        # escribe MAPA.md dentro del proyecto
+```
+
+O arrastra la carpeta sobre `commands/indexar.bat` y abre `commands/chimera.bat`.
+
+### Tres programas
+
+Instalado, Chimera son tres `.exe` sobre la misma carpeta
+(`%LOCALAPPDATA%\Programs\Chimera`):
+
+| Programa | Qué es |
+|---|---|
+| `Chimera.exe` | El launcher: las apps, la biblioteca de proyectos, novedades y ajustes. Busca actualizaciones solo. |
+| `ChimeraCode.exe` | CODE: el editor con terminal. |
+| `ChimeraAnalisis.exe` | ANÁLISIS: el grafo y los informes. |
+
+Se hablan por una tubería con nombre (`ui/ipc.py`): el doble clic en un
+archivo del grafo lo abre en CODE, «Ver en ANÁLISIS» (Ctrl+Alt+A) hace lo
+contrario, y cada uno arranca al otro si no está abierto. Hay una sola copia
+por programa; abrir otra le pasa el encargo a la que ya corre. Los errores de
+cada uno quedan en `%APPDATA%\Chimera\logs`.
+
+### Publicar una versión
+
+Las versiones se reparten como instalador en
+[Losif24/chimera-releases](https://github.com/Losif24/chimera-releases)
+(público; el código sigue privado). El launcher consulta esa página, baja el
+instalador en segundo plano, comprueba su huella SHA-256 y lo instala en
+silencio cuando se le pide.
+
+```bat
+commands\publicar.bat 3.2.0 -m "Lo que trae esta versión"   :: todo: pruebas, .exe, instalador, commit, tag y release
+commands\build_installer.bat                                 :: sólo construir y probar, sin subir nada
+commands\subir.bat "Mensaje del commit"                      :: sólo el código, sin sacar versión
+```
+
+Hace falta Inno Setup 6 y `gh` con sesión iniciada (`gh auth login`).
+
+### Identidad y arte
+
+Chimera toma su nombre y su imagen del mito de Belerofonte y la Quimera. Todo
+el arte sale de grabados de **dominio público**, en `packaging/identidad/`:
+
+| Obra | Dónde se usa | Licencia |
+|---|---|---|
+| *Belerofonte mata a la Quimera*, Theodoor van Thulden según Peter Paul Rubens (Pompa Introitus Ferdinandi, 1639-1641), Rijksmuseum RP-P-OB-70.279 | La portada animada del launcher | CC0 |
+| *Belerofonte en Pegaso mata a la Quimera*, grabado en madera (1878), Wikimedia Commons | Los sellos e iconos (Chimera, CODE, ANÁLISIS) | Dominio público |
+
+`python packaging/identidad/emblemas.py` rehace los sellos y los `.ico`;
+`python packaging/identidad/portada.py` rehace el bucle de la portada.
+
+Cualquier comando acepta `-p <proyecto>` para trabajar sobre otro sin cambiar el
+activo. Los nombres de comando se pueden abreviar (`estruc` vale por
+`estructura`) y los archivos se buscan por un trozo del nombre: `chartwidget`
+basta, no hace falta la ruta entera.
+
+---
+
+## La ventana
+
+Tres columnas: la lista a la izquierda, el grafo en medio, el texto a la
+derecha. **Todo lo de la derecha se copia con un botón** — un informe que sólo
+existe como píxeles acaba reescrito a mano, y ahí es donde se cuelan los errores.
+
+Cuatro vistas del grafo, y ninguna es «todo a la vez»:
+
+- **Rama completa** — el proyecto entero como un mapa: el arranque en el
+  centro, una carpeta por bloque alrededor y sus archivos dentro. Lo que se
+  queda en la propia carpeta apenas se ve; lo que cruza a otra sale encendido
+  y curvando hacia el centro. Pasa el ratón por encima de un archivo y se
+  encienden sólo sus conexiones: azul lo que necesita, verde quien lo necesita.
+- **Capas** — una columna por carpeta, ordenadas de cimiento a cúspide. Lo rojo
+  son las dependencias que van contra la arquitectura, y es lo único que hay que
+  mirar aquí.
+- **Vecindario** — un archivo en el centro, lo que se rompe si lo tocas a la
+  izquierda y lo que necesita para funcionar a la derecha, en columnas por
+  distancia. Es la vista del «¿qué toco si cambio esto?».
+- **Mapa de peso** — dónde está el volumen del proyecto, en bloques anidados.
+  Contesta «¿por dónde se me ha ido esto de las manos?» sin abrir un archivo.
+
+Y tres gráficas, que contestan lo que las tablas de los informes contestan en
+números: se dibujan con las mismas piezas y se copian y exportan igual.
+
+- **Mapa de calor** — cada archivo es un punto: cuánto cambia contra cuánto
+  mide. Arriba a la derecha están los grandes que además se tocan seguido, que
+  es donde se rompen las cosas. Azul, los que están en un grupo enredado;
+  ámbar, los que tienen una dependencia contra las capas. Sin historial de git
+  el eje horizontal pasa a medir de cuánta gente depende cada archivo, y lo
+  dice en el propio eje.
+- **Reparto** — en qué se ha gastado el proyecto, por zona y por papel, con la
+  proporción dibujada en vez de escrita.
+- **Tamaños** — cuántos archivos hay de cada tamaño y de qué zona son. La
+  última columna son los que ya no se leen de una vez (más de 1500 líneas):
+  enseña si son la excepción o el final de una cuesta.
+
+### Atajos
+
+| | |
+|---|---|
+| `/` o `Ctrl+F` | buscar archivo |
+| `1` … `7` | cambiar de vista |
+| `F` | encajar el grafo en la ventana |
+| `+` `-` | acercar y alejar |
+| `Esc` | deseleccionar |
+| `Alt+←` `Alt+→` | atrás y adelante en el historial |
+| `Ctrl+P` | fijar las conexiones del archivo elegido |
+| `Ctrl+C` | copiar el informe |
+| `Ctrl+Shift+C` | copiar el grafo como imagen |
+| `Ctrl+Shift+F` | copiar la cadena de dependencias |
+| `Ctrl+S` | guardar el grafo como PNG |
+| `Ctrl+R` | reindexar |
+
+---
+
+## El editor
+
+CODE abre el proyecto que estás mirando en ANÁLISIS —para tocar algo que
+acabas de entender, botón CODE de la barra— o cualquier carpeta suelta, sin
+pasar por ningún proyecto. Pestañas, breadcrumbs, minimapa de verdad,
+resaltado por lenguaje, autocompletado local (palabras, símbolos del
+proyecto, palabras clave, estructuras — sin IA, a propósito) y una terminal
+de verdad, todo en una ventana propia.
+
+**Navegación con el mismo índice que ya usa el resto del programa** — nunca
+adivina por texto suelto:
+
+- **Ir a definición** (`F12`) — salta al símbolo, cruzando de archivo si
+  hace falta. Si el nombre es ambiguo —dos clases sin relación con un
+  método igual—, enseña las dos candidatas y deja elegir en vez de saltar a
+  la primera.
+- **Buscar referencias** (`Mayús+F12`) — cada mención real, línea a línea,
+  dentro del mismo conjunto de archivos que ya considera seguro `donde`.
+- **Posibles usos de un método** (`Ctrl+F12`) — una heurística declarada
+  como tal, más allá de lo que la búsqueda segura se atreve a cruzar de
+  archivo. Nunca alimenta un renombrado.
+- **Renombrar símbolo** (`F2`) — vista previa completa antes de escribir
+  nada; se niega si el nombre es ambiguo y no se pidió desde una definición
+  concreta, o si algún archivo afectado tiene cambios sin guardar.
+
+**El margen del editor avisa solo**: un triángulo si una línea rompe el
+orden de capas, un rombo si es parte de un ciclo —con el porqué en la
+burbuja, sin abrir Capas/Ciclos aparte—, y una franja de git a la izquierda
+con qué líneas cambiaron desde el último commit.
+
+**Búsqueda y problemas de todo el proyecto**: `Ctrl+Mayús+F` busca texto de
+verdad dentro de los archivos, no sólo en sus rutas; el icono de aviso
+enseña cada violación de capas y cada ciclo del proyecto entero, no sólo
+del archivo abierto.
+
+**El árbol de archivos gestiona de verdad**: crear archivo o carpeta (clic
+derecho sobre una carpeta, o los botones junto al buscador para la raíz),
+mover un archivo a otra capa —reescribe con confianza los imports relativos
+que puede, y lista el resto para revisar a mano en vez de adivinar—, abrir
+otra carpeta o cambiar de proyecto sin volver a ANÁLISIS.
+
+**Autoguardado** opcional (icono de la barra): guarda 1,2 s después de
+dejar de teclear, la pestaña que sea aunque hayas cambiado a otra mientras
+esperaba.
+
+**Escribir código, más cómodo**: Intro mantiene la sangría de la línea de
+arriba y la aumenta sola tras abrir un bloque (`{`, `(`, `[`, o `:` en
+Python); `(`, `[`, `{`, `"`, `'` y `` ` `` se cierran solos —con selección
+activa, la envuelven en vez de sustituirla—, y Retroceso borra el par
+entero si está vacío. Tab indenta el bloque seleccionado entero, no sólo
+donde está el cursor; Mayús+Tab lo desindenta. Ctrl+/ comenta o descomenta
+la línea o el bloque, con el símbolo que le toca a cada lenguaje. Ctrl+F
+busca (y opcionalmente reemplaza) dentro del archivo abierto, distinto del
+buscador de todo el proyecto.
+
+**La terminal integrada** abre PowerShell por defecto —completa rutas,
+parámetros y cmdlets de verdad, no como `cmd.exe`—, con `cd` directo a
+cualquier archivo o carpeta del árbol («Abrir terminal aquí» en el menú del
+botón derecho) y comandos rápidos de un clic: los de fábrica (`git status`,
+`git diff`, `git log`) más los que tú te añadas —«Gestionar comandos…», en
+el mismo menú—, guardados entre sesiones.
+
+### Atajos del editor
+
+| | |
+|---|---|
+| `Ctrl+S` | guardar |
+| `F12` | ir a definición |
+| `Mayús+F12` | buscar referencias |
+| `Ctrl+F12` | posibles usos de un método |
+| `F2` | renombrar símbolo |
+| `Ctrl+F` | buscar/reemplazar en el archivo |
+| `Ctrl+Mayús+F` | buscar texto en el proyecto |
+| `Ctrl+/` | comentar/descomentar línea o bloque |
+| `Ctrl+D` | duplicar línea |
+| `Alt+↑` / `Alt+↓` | mover línea arriba/abajo |
+| `Tab` / `Mayús+Tab` | indentar/desindentar (bloque, si hay selección) |
+| `Inicio` | al primer carácter no en blanco; otra vez, a la columna 0 |
+| `Ctrl+W` | cerrar pestaña |
+| `Ctrl+Tab` / `Ctrl+Mayús+Tab` | siguiente / anterior pestaña |
+| ``Ctrl+` `` | mostrar/ocultar la terminal |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | zoom del editor |
+| `Ctrl+Z` / `Ctrl+Y` | deshacer / rehacer |
+
+---
+
+## Todos los comandos
+
+```
+index  <ruta> [nombre]     lee un proyecto entero y lo registra
+proyectos                  los que ya conoce
+olvidar <nombre>           quita un proyecto del registro
+
+resumen                    qué es este proyecto y por dónde se empieza
+ver     <archivo>          ficha: qué define, de quién depende y quién de él
+dentro  <archivo>          qué hay dentro y para qué sirve cada cosa
+impacto <archivo>          qué se entera si lo tocas, por anillos
+flujo   <archivo>          la cadena de dependencias, aguas arriba y abajo
+estructura [carpeta]       el árbol: carpeta, archivo y qué hay dentro
+donde   <Simbolo>          dónde se define un nombre y quién lo usa
+buscar  <texto>            los archivos cuya ruta contiene ese texto
+
+capas                      el orden de las capas, los ciclos y las violaciones
+ciclos                     grupos de archivos enredados entre sí
+camino  <origen> <destino> cómo llega un archivo a depender de otro
+conv                       las convenciones que el proyecto se ha puesto solo
+
+crear   <capa> <.ext> [qobject]   con qué hay que conectar un archivo nuevo
+borrar  <archivo>                 dónde hay que tocar para quitarlo, en orden
+
+pruebas [nombre]           comprueba el programa entero, sin abrir la ventana
+
+readme  [destino.md]       el mapa completo del proyecto en Markdown
+rama    [salida.png] [--vista rama|capas|peso]
+                           todo el proyecto en una imagen, sin abrir la ventana
+gui     [nombre]           abre la ventana
+```
+
+---
+
+## Cómo está montado
+
+```
+chimera.py          la puerta; sólo despacha
+chimera/
+  core/              leer el código, indexarlo y analizarlo.  SIN Qt.
+    model.py           el vocabulario: datos puros, sin comportamiento
+    langs/             una ficha por lenguaje; añadir uno es añadir una fila
+    scan/              leer un archivo y quedarse con los hechos
+    store/             guardar el índice (SQLite) y volver a preguntárselo
+                       y no volver a leer lo que no ha cambiado
+    analysis/          grafo, capas, convenciones, jerarquía, medidas,
+                       referencias/renombrado, diagnósticos y mover archivos
+    resolve.py         a qué archivo apunta un import, en cualquier lenguaje
+    build.py           el único sitio donde se ve el proyecto entero
+  report/            un informe se construye UNA vez; texto y Markdown lo leen
+  render/            colores, colocación y dibujo
+  ui/                la ventana, en Qt Quick — más el editor de código, la
+                     terminal y el resaltado de sintaxis
+  cli/               la línea de órdenes
+pruebas/             comprobarlo todo sin abrir una ventana
+```
+
+La regla que sostiene el reparto: **`core`, `report` y las tres cuartas partes
+de `render` no importan Qt**. Se puede indexar un proyecto, analizarlo, sacar
+cualquier informe y calcular dónde cae cada nodo del grafo sin abrir una
+ventana — que es lo que permite comprobarlo con una aserción en lugar de con una
+captura de pantalla.
+
+### Cómo se comprueba
+
+```bash
+python chimera.py pruebas          # todo
+python chimera.py pruebas resolve  # sólo un archivo de pruebas
+```
+
+Sin nada instalado: `unittest` viene con Python, y una herramienta que presume
+de no necesitar dependencias no puede necesitar una para comprobarse.  Cada
+prueba escribe un proyecto de mentira en una carpeta temporal y lo indexa de
+verdad, porque lo que se rompe casi nunca es una función: es el acuerdo entre
+dos — el escáner guardaba `.model` y el que resolvía buscaba `model.py`, y cada
+uno por separado hacía exactamente lo que decía su documentación.
+
+### Decisiones que no hay que deshacer
+
+- **En C++ una definición no se distingue de una llamada por la sangría.** Un
+  proyecto que mete todo dentro de `namespace x {` escribe `void Clase::metodo()`
+  con la misma sangría que `std::sort(...)`. Lo que las separa es lo que viene
+  detrás: la definición lleva cuerpo, la llamada acaba en `;`. Y la lista de
+  argumentos no cruza saltos de línea, o una llamada multilínea con lambda dentro
+  alcanza la `{` de la lambda y se cuela.
+- **En Python la sangría SÍ es la estructura.** Se lee para colgar cada método de
+  su clase; sin eso `__init__` sale como una función suelta del módulo.
+- **Una caché que no se puede invalidar no se pone.**  El indexado reutiliza
+  los hechos de los archivos que no han cambiado, y eso es correcto exactamente
+  mientras «cómo se leen los archivos» siga siendo lo mismo.  Por eso la huella
+  del escáner se guarda con el índice y se comprueba al abrirlo: una caché que
+  se queda vieja no hace el programa lento, lo hace mentiroso.
+- **El vecindario va en columnas y no en anillos.**  Un radio fijo por salto
+  reparte los vecinos por una circunferencia, y una circunferencia de 270 px de
+  radio tiene 1 700 de perímetro: con tarjetas de 172 px, veinte vecinos ya se
+  montan unos sobre otros.  En un proyecto real eran 116 vecinos y 587 parejas
+  de tarjetas encimadas.  En columnas no se solapan nunca, porque cada tarjeta
+  se coloca a partir de las que ya están puestas y no de un ángulo.
+- **Un import trae el nombre del MÓDULO, no el del archivo.**  Sólo C y C++
+  escriben `#include "UI/Theme.hpp"`; los demás escriben `from .model import
+  Edge`, `use crate::model` o `import './utils'`.  Casar eso contra `model.py`
+  no es comparar el final de una ruta: hay que pasar los puntos y los `::` a
+  barras, contar lo relativo desde quien importa y saber que una carpeta
+  importada es su `__init__.py`.  Mientras eso no estuvo, un proyecto Python
+  entero salía indexado con CERO dependencias internas — capas al 100 % de
+  salud, ningún ciclo, ningún impacto. Un mapa en blanco no se distingue de un
+  mapa perfecto si nadie comprueba la diferencia, y por eso ahora hay pruebas.
+- **Con una sola palabra en común no se resuelve nada.**  `import numpy.testing`
+  no puede acabar apuntando al `testing.py` de casa por compartir la última
+  palabra: para casar una ruta de varias partes hay que acertar al menos dos.
+  Resolver de más no es ser generoso, es inventar dependencias — y una
+  dependencia inventada es peor que una perdida, porque la perdida se nota al
+  usar el mapa y la inventada se cree.
+- **Las menciones por nombre son cosa de los archivos de registro.**  Un
+  `.vcxproj` que escribe `chartwidget.cpp` acopla de verdad.  Aplicar lo mismo
+  al código convierte cualquier variable que se llame como un archivo en una
+  flecha: un `self.commands` apuntando a `commands.py`.  Eran trescientas
+  dependencias inventadas en un proyecto de cincuenta archivos.
+- **Comentarios y cadenas se blanquean, no se borran.** El texto limpio y el
+  original quedan siendo el mismo mapa, así que se busca la definición en uno y
+  se lee el comentario que tiene encima en el otro.
+- **Un nombre que definen dos archivos no sirve de pista.** `Overview`, `Index` o
+  `Layers` existen tres veces en un proyecto mediano sin ninguna relación entre
+  ellos; atribuirlos al primero inventa dependencias y luego ciclos.
+- **Las capas se ordenan por proporción, no por número de flechas.** Contando en
+  bruto, una capa de dos archivos siempre parece la más básica, y el arranque del
+  programa acaba en el suelo de la pila con todo lo que hace contado como
+  violación.
+- **Ir a definición y buscar referencias no cruzan de archivo para un método
+  si eso significa adivinar.** La arista `EdgeKind.SYMBOL` sólo existe para
+  nombres con un único dueño en todo el proyecto; para un método —`Clase.
+  metodo`— cruzar de archivo exigiría saber de qué tipo es cada
+  `objeto.metodo()`, y este programa no tiene inferencia de tipos, a
+  propósito. «Posibles usos» (`Ctrl+F12`) SÍ cruza, con una pista textual en
+  vez de una prueba del grafo, y por eso nunca alimenta un renombrado: una
+  conjetura declarada no es lo mismo que un hecho verificado.
+- **Mover un archivo a otra capa sólo reescribe los imports que puede
+  reescribir con confianza matemática** —relativos, con puntos o con
+  barras—; los absolutos, los `use`/`crate::` con raíz con nombre, las
+  menciones por nombre en un `.vcxproj` se dejan listados para revisar a
+  mano. Adivinar mal aquí no produce un informe equivocado: produce código
+  que deja de compilar.
+
+---
+
+## Rendimiento
+
+Medido sobre un proyecto C++ de 248 archivos y 128 000 líneas:
+
+| | al principio | primera versión | ahora |
+|---|---:|---:|---:|
+| indexar de cero | 20,1 s | 3,3 s | **3,4 s** |
+| **volver a indexar** | 20,1 s | 3,3 s | **0,3 s** |
+| recorrer el árbol | 1,00 s | 0,01 s | **0,01 s** |
+| leer y analizar | 25,5 s | 3,1 s | **0,07 s** (sin cambios) |
+| volver a un proyecto ya abierto | — | 60 ms | **0,8 ms** |
+
+De dónde sale lo primero: quitar comentarios y cadenas con una expresión
+compilada en vez de un bucle carácter a carácter; partir el archivo en líneas
+una vez en lugar de una vez por símbolo; ejecutar cada regla de clasificación
+sólo cuando la palabra que necesita está en el archivo; podar las carpetas de
+dependencias en la puerta en vez de listarlas y descartarlas; y repartir la
+lectura entre núcleos cuando hay archivos suficientes para que compense.
+
+De dónde sale lo segundo, que es lo que se nota de verdad: **no se vuelve a leer
+lo que no ha cambiado**. Entre dos indexados seguidos —tocar dos archivos y
+pulsar `Ctrl+R`— lo que ha cambiado son dos archivos, y volver a analizar los
+otros doscientos cuarenta y seis era pagar tres segundos por dos. Los hechos de
+cada archivo se guardan junto a su fecha y su tamaño; el que coincida en las dos
+cosas no se abre siquiera.
+
+La caché se tira entera y sola en cuanto cambia el escáner: se guarda la huella
+de los archivos que deciden cómo se lee el código, y si no coincide no se
+reutiliza nada. Sin eso, tocar una expresión regular dejaría el proyecto
+indexado con los veredictos viejos y sin nada en la pantalla que lo delate — el
+peor fallo posible en una herramienta cuyo trabajo es decir la verdad sobre un
+proyecto. La caché ocupa un 15 % más de índice y ahorra el 95 % del tiempo.
+
+Y preguntarle al índice ya construido es instantáneo: el resumen completo de un
+proyecto de 248 archivos se calcula en 70 ms. La ventana además deja abiertos
+los tres últimos proyectos con todo lo que llevaran calculado, así que volver a
+uno del desplegable no cuesta nada.

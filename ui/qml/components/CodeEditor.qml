@@ -1,0 +1,3723 @@
+// CodeEditor.qml — el IDE de Chimera.
+//
+// Ventana propia, no una tarjeta flotando encima de la principal: por eso
+// llega minimizar/maximizar/redimensionar gratis, de la barra del propio
+// sistema operativo, sin escribir un solo botón para ello.  `ApplicationWindow`
+// y no `Window` a secas porque el diálogo de «hay cambios sin guardar» es un
+// `Dialog`, y un `Dialog` necesita el `Overlay` que sólo trae `ApplicationWindow`
+// —con `Window` a secas se dibuja sin fondo oscurecido y sin bloquear el resto.
+//
+// Varios archivos a la vez, en pestañas —cada una con su propio `EditorPane`
+// (ver ese archivo): su propio documento, su propio deshacer, su propio
+// scroll—.  Cambiar de pestaña no relee nada ni pierde nada: el `EditorPane`
+// de la pestaña anterior se queda vivo y oculto, no se destruye.
+//
+// Tres columnas, igual que la ventana principal: árbol de archivos del
+// proyecto a la izquierda, el texto en medio, el esquema de la pestaña
+// ACTIVA a la derecha. Las dos de los lados se ocultan con un botón —a veces
+// se quiere el proyecto entero a mano, a veces sólo el archivo, sin nada
+// alrededor que distraiga.
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import chimera 1.0
+
+ApplicationWindow {
+    id: root
+
+    // Ventana independiente, no «propiedad» de la de Análisis (donde está
+    // declarada). Siendo transitoria, Windows la escondía al minimizar la
+    // principal al elegir CODE y quedaban dos ventanas a medias.
+    transientParent: null
+    // Sin la barra de título del sistema: la propia (`titleBar`) junta en
+    // una sola fila de 30 px lo que antes eran dos —título de Windows y
+    // botones—. Maximizada respeta la barra de tareas (comprobado, Qt 6.10).
+    flags: Qt.Window | Qt.FramelessWindowHint
+
+    // ── maximizar a mano ─────────────────────────────────────────────────────
+    // El maximizado nativo sobre una ventana sin marco falla en Qt 6.10
+    // (probado aparte): queda 24 px desplazada, pisando la barra de tareas, y
+    // restaurar no vuelve a ningún tamaño. Aquí «maximizar» es ocupar el área
+    // útil de la pantalla y «restaurar», volver a la geometría guardada.
+    property bool _maximized: false
+    property rect _normalGeometry: Qt.rect(0, 0, 0, 0)
+    //: También cuenta el maximizado nativo, el que hace Windows al acoplar.
+    readonly property bool _isMaximized: root._maximized || root.visibility === Window.Maximized
+
+    function _maximize() {
+        if (!root._maximized && root.visible)
+            root._normalGeometry = Qt.rect(root.x, root.y, root.width, root.height);
+        var area = app.screenWorkArea(root.x + root.width / 2, root.y + root.height / 2);
+        root._maximized = true;
+        root.x = area.x;
+        root.y = area.y;
+        root.width = area.width;
+        root.height = area.height;
+    }
+
+    function _restore() {
+        if (root.visibility === Window.Maximized) { root.showNormal(); return; }
+        root._maximized = false;
+        var area = app.screenWorkArea(root.x + root.width / 2, root.y + root.height / 2);
+        var g = root._normalGeometry;
+        // Sin tamaño guardado —nació maximizada— o uno que no cabe: 80 %, centrada.
+        if (g.width < root.minimumWidth || g.width > area.width || g.height > area.height) {
+            var w = Math.round(area.width * 0.8), h = Math.round(area.height * 0.8);
+            g = Qt.rect(area.x + Math.round((area.width - w) / 2),
+                        area.y + Math.round((area.height - h) / 2), w, h);
+        }
+        root.x = g.x;
+        root.y = g.y;
+        root.width = g.width;
+        root.height = g.height;
+    }
+
+    function _toggleMaximized() {
+        if (root._isMaximized) root._restore();
+        else root._maximize();
+    }
+
+    // Arrastrar la barra con la ventana maximizada la restaura bajo el cursor
+    // —el mismo punto relativo de la barra—, como hace Windows.
+    function _restoreForDrag(pointerX) {
+        var ratio = pointerX / Math.max(1, root.width);
+        var globalX = root.x + pointerX;
+        root._restore();
+        root.x = Math.round(globalX - root.width * ratio);
+        root.y = app.screenWorkArea(globalX, root.y + 1).y;
+    }
+
+    // Mostrar la ventana: maximizada la primera vez (y si estaba oculta);
+    // si ya está a la vista, se respeta el tamaño que le haya dado el usuario.
+    function _present() {
+        if (!root.visible) {
+            root._maximize();
+            root.show();
+        } else if (root.visibility === Window.Minimized) {
+            root.showNormal();
+        }
+        root.raise();
+        root.requestActivate();
+    }
+
+    // ── qué archivos hay abiertos y cuál se ve ─────────────────────────────
+    // `ListModel`, no un array de JS a secas: cerrar la pestaña 2 de 5 tiene
+    // que destruir SÓLO el `EditorPane` de esa pestaña y dejar los otros
+    // cuatro con su documento y su deshacer intactos. Un array de JS
+    // reasignado entero no distingue eso de los cinco `Repeater` volviendo a
+    // nacer desde cero —cada uno perdería su deshacer al primer cierre de
+    // una pestaña que no fuera la última—; `ListModel.remove()` sí.
+    // Al volver a esta ventana —de otro editor, de la consola, de donde
+    // sea— es cuando tiene sentido preguntar si el archivo que se está
+    // mirando sigue siendo el que hay en disco: es justo el rato en el que
+    // ha podido cambiar sin que nadie lo viera.  El otro momento —volver a
+    // una pestaña— lo mira el propio panel (`EditorPane.onIsActiveChanged`).
+    onActiveChanged: {
+        if (!root.active) return;
+        var pane = root._activePane();
+        if (pane) pane.checkDisk();
+    }
+
+    ListModel { id: openTabsModel }
+    property int currentIndex: -1
+
+    readonly property var _activeTabData: (root.currentIndex >= 0 && root.currentIndex < openTabsModel.count)
+        ? openTabsModel.get(root.currentIndex) : null
+    readonly property string path: root._activeTabData ? root._activeTabData.path : ""
+    //: Los saltos de línea del archivo que se ve — para el pie, y para que
+    //: guardar los devuelva tal y como estaban.
+    readonly property string newline:
+        root._activeTabData ? (root._activeTabData.newline || "LF") : "LF"
+    readonly property string language: root._activeTabData ? root._activeTabData.language : ""
+    readonly property bool dirty: root._activeTabData ? root._activeTabData.dirty : false
+    //: Relativa a la carpeta abierta en modo CODE: la ruta absoluta entera no
+    //: cabía, y `revealFolder` espera rutas del árbol, que son relativas.
+    readonly property var _breadcrumbParts: {
+        if (!root.path) return [];
+        var p = root.path;
+        if (root.standalone && root.standaloneRoot) {
+            var base = root.standaloneRoot.replace(/\\/g, "/").replace(/\/+$/, "") + "/";
+            if (p.indexOf(base) === 0) p = p.slice(base.length);
+        }
+        return p.split("/");
+    }
+    //: El alto de la banda de arriba: pestañas, cabecera del árbol y del
+    //: esquema miden lo mismo y se leen como una sola franja.
+    readonly property int _barHeight: 26
+    readonly property int _titleHeight: 30
+    readonly property string _windowCaption: {
+        var folder = root.standalone
+            ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+            : app.projects.current;
+        var parts = folder ? [folder, "Chimera"] : ["Chimera"];
+        if (root.path) parts.push(root.path.split("/").pop() + (root.dirty ? "  ●" : ""));
+        return parts.join("  —  ");
+    }
+
+    // Dos pestañas con el mismo nombre (dos `__init__.py`): cada una enseña
+    // su carpeta al lado, como VS Code.
+    function _tabHint(index) {
+        if (index < 0 || index >= openTabsModel.count) return "";
+        var parts = openTabsModel.get(index).path.split("/");
+        var name = parts[parts.length - 1];
+        for (var i = 0; i < openTabsModel.count; i++) {
+            if (i !== index && openTabsModel.get(i).path.split("/").pop() === name)
+                return parts.length > 1 ? parts[parts.length - 2] : "";
+        }
+        return "";
+    }
+
+    //: Los botones de las bandas de arriba: un punto más pequeños que los
+    //: de un diálogo, para que quepan en 36 px con aire.
+    component BarButton: IconButton {
+        width: 24
+        height: 24
+        iconSize: 13
+        leftPadding: 6
+        rightPadding: 6
+        quiet: true
+    }
+
+    //: Entrada de los menús de la barra de título; `hint` es el atajo que se
+    //: escribe a la derecha (ver `ThemedMenu`).
+    component MenuAction: Action {
+        property string hint: ""
+    }
+
+    //: Minimizar, maximizar y cerrar, al tamaño de los de Windows.
+    component WindowButton: Rectangle {
+        id: winButton
+        property string iconName: ""
+        property bool closeButton: false
+        property string tip: ""
+        signal clicked()
+        width: 46
+        height: root._titleHeight
+        color: winMouse.containsMouse
+               ? (winButton.closeButton ? theme.danger : theme.raised) : "transparent"
+        Behavior on color { ColorAnimation { duration: theme.fast } }
+        Icon {
+            anchors.centerIn: parent
+            name: winButton.iconName
+            size: 16
+            tint: winMouse.containsMouse ? theme.ink : theme.ink_dim
+        }
+        MouseArea {
+            id: winMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: winButton.clicked()
+        }
+        ToolTip.visible: winMouse.containsMouse && winButton.tip !== ""
+        ToolTip.delay: 700
+        ToolTip.text: winButton.tip
+    }
+
+    //: Sin marco del sistema tampoco hay bordes con los que redimensionar.
+    component ResizeEdge: MouseArea {
+        property int edges: 0
+        onPressed: root.startSystemResize(edges)
+    }
+
+    property bool sidebarOpen: true
+    property bool outlineOpen: true
+    property bool terminalOpen: false
+    property bool minimapOpen: true
+    // El panel de abajo para «ir a definición» (cuando hay más de una) y
+    // «buscar referencias»: una fila más del mismo `SplitView` vertical de
+    // la terminal, independiente de ella —se puede tener las dos abiertas
+    // a la vez, cada una con su alto—.
+    property bool referencesOpen: false
+    property string referencesTitle: ""
+    //: [{path, line, text, isDefinition}] o [{path, line, text, badge, badgeColor}]
+    property var referencesData: []
+    property bool referencesSearchable: false
+    property string referencesFooter: ""
+    //: "" · "problems" · "search" — qué hay puesto ahora mismo, para saber
+    //: qué refrescar cuando termina un reindexado en segundo plano.
+    property string referencesMode: ""
+
+    // Punto único por el que pasa TODO lo que enseña el panel de abajo —
+    // referencias, definiciones, problemas, búsqueda—: sin esto, cada
+    // camino tenía que acordarse a mano de resetear `referencesSearchable`
+    // y `referencesMode`, y quedarse en modo búsqueda después de pedir
+    // «buscar referencias» era fácil de dejar pasar.
+    function showResults(title, results, opts) {
+        opts = opts || {};
+        root.referencesTitle = title;
+        root.referencesData = results;
+        root.referencesSearchable = !!opts.searchable;
+        root.referencesFooter = opts.footer || "";
+        root.referencesMode = opts.mode || "";
+        root.referencesOpen = true;
+    }
+
+    function openSearch() {
+        root.showResults("", [], {searchable: true, mode: "search"});
+        Qt.callLater(function() { referencesPanel.focusSearch(); });
+    }
+
+    function runSearch(query) {
+        var result = app.searchText(query, referencesPanel.caseSensitive);
+        root.referencesData = result.hits;
+        if (query.trim().length < 2) {
+            root.referencesTitle = "";
+            root.referencesFooter = "";
+        } else if (result.total === 0) {
+            root.referencesTitle = "";
+            root.referencesFooter = "Sin resultados para «" + query + "».";
+        } else {
+            root.referencesTitle = result.total + " resultado"
+                + (result.total === 1 ? "" : "s") + " de «" + query + "»";
+            root.referencesFooter = result.total > result.hits.length
+                ? "Mostrando los primeros " + result.hits.length + "." : "";
+        }
+    }
+
+    function refreshProblems() {
+        var items = app.projectDiagnostics().map(function(d) {
+            var cycle = d.kinds.indexOf("ciclo") >= 0;
+            return { path: d.path, line: d.line, text: d.message,
+                     badge: cycle ? "◆" : "▲",
+                     badgeColor: cycle ? theme.info : theme.warning };
+        });
+        root.showResults(items.length + " problema" + (items.length === 1 ? "" : "s")
+                         + " en el proyecto", items, {mode: "problems"});
+    }
+
+    function toggleProblems() {
+        if (root.referencesOpen && root.referencesMode === "problems") {
+            root.referencesOpen = false;
+        } else {
+            root.refreshProblems();
+        }
+    }
+
+    Connections {
+        target: app.projects
+        function onSilentlyReindexed() {
+            if (root.referencesOpen && root.referencesMode === "problems") root.refreshProblems();
+        }
+    }
+    // Modo CODE: el editor abierto sobre una carpeta cualquiera, sin pasar
+    // por ningún proyecto de Chimera. `standaloneRoot` es esa carpeta —de
+    // ahí sale el árbol lateral (Bridge.browseFolder) y el directorio de
+    // arranque de la terminal, en vez de Bridge.projectFiles() y la raíz
+    // del proyecto actual—.
+    property bool standalone: false
+    property string standaloneRoot: ""
+    // Qué hacer si se confirma «descartar cambios»: cerrar una pestaña
+    // concreta, o cerrar la ventana entera con varias pestañas sucias.
+    property var _pendingAction: null
+
+    // Los cinco colores del resaltado, leídos una vez de lo que ya haya
+    // guardado el usuario —o de fábrica, la primera vez—, y compartidos por
+    // TODAS las pestañas: la personalización es del editor, no de un
+    // archivo suelto.
+    property var _savedColors: app.editorPrefs()
+    property string conditionalColor: _savedColors.conditional
+    property string keywordColorValue: _savedColors.keyword
+    property string commentColorValue: _savedColors.comment
+    property string stringColorValue: _savedColors.string
+    property string numberColorValue: _savedColors.number
+    property string functionColorValue: _savedColors.function
+    property string decoratorColorValue: _savedColors.decorator
+    property string fontFamily: _savedColors.fontFamily || "Cascadia Mono"
+    property real fontScale: parseFloat(_savedColors.fontScale) || 1.0
+
+    readonly property int editorFontPx: Math.round(theme.body * root.fontScale)
+    readonly property real _minFontScale: 0.6
+    readonly property real _maxFontScale: 3.0
+
+    function zoomIn() { root.fontScale = Math.min(root._maxFontScale, Math.round((root.fontScale + 0.1) * 100) / 100); root._saveColors(); }
+    function zoomOut() { root.fontScale = Math.max(root._minFontScale, Math.round((root.fontScale - 0.1) * 100) / 100); root._saveColors(); }
+    function zoomReset() { root.fontScale = 1.0; root._saveColors(); }
+
+    function _saveColors() {
+        app.setEditorPrefs({
+            conditional: root.conditionalColor,
+            keyword: root.keywordColorValue,
+            comment: root.commentColorValue,
+            string: root.stringColorValue,
+            number: root.numberColorValue,
+            function: root.functionColorValue,
+            decorator: root.decoratorColorValue,
+            fontFamily: root.fontFamily,
+            fontScale: root.fontScale,
+            // Cadena "true"/"false" a propósito, no el booleano de JS: en
+            // Python `str(True)` da "True" con mayúscula, y `autosaveEnabled`
+            // lo compara contra "true" en minúscula al releerlo.
+            autosave: root.autosaveEnabled ? "true" : "false",
+            terminalProfile: root.terminalProfile ? "true" : "false",
+        });
+    }
+
+    title: (root.path ? root.path.split("/").pop() : "Editor")
+           + (root.dirty ? " ●" : "") + "  —  Chimera"
+    width: 1240
+    height: 820
+    minimumWidth: 760
+    minimumHeight: 460
+    color: theme.background
+
+    signal flash(string message)
+    // El aviso también aquí: la ventana de Análisis, que es quien lo pintaba,
+    // está oculta en modo CODE y «Guardado» no lo veía nadie.
+    property string _toastText: ""
+    property bool _toastShown: false
+    onFlash: function(message) {
+        root._toastText = message;
+        root._toastShown = true;
+        toastTimer.restart();
+    }
+    Timer {
+        id: toastTimer
+        interval: 2600
+        onTriggered: root._toastShown = false
+    }
+    // Volver a la pestaña ANÁLISIS/CODE del arranque —pedido tal cual:
+    // poder ir a ANÁLISIS «porque sí» sin cerrar el programa—. Quien
+    // decide qué hacer con esto es `Main.qml`, que es quien tiene la
+    // ventana de Análisis Y el `Launcher`; aquí sólo se avisa.
+    signal returnToLauncher()
+    // Se cierra DE VERDAD —ni «volver al selector» (eso es `hide()`, no
+    // dispara `onClosing`) ni el rebote de `Descartar cambios` contra sí
+    // mismo—. Si se llegó aquí directo desde el selector, sin pasar nunca
+    // por Análisis, cerrar esto es cerrar lo único que había abierto de
+    // verdad: `Main.qml` decide con esto si le toca salir del programa
+    // entero o dejar la ventana de Análisis tal cual, con su sesión real.
+    signal closed()
+
+    //: Guardar desde CUALQUIER sitio de la ventana.  Lo había, pero dentro
+    //: del `Keys.onPressed` del texto: con el foco en el árbol de archivos o
+    //: en el buscador —donde está justo después de abrir algo— Ctrl+S no
+    //: hacía nada y el archivo se quedaba sin guardar sin decir ni pío.
+    Shortcut { sequences: [StandardKey.Save]; onActivated: root.save() }
+    Shortcut { sequence: "Ctrl+`"; onActivated: root.terminalOpen = !root.terminalOpen }
+    Shortcut { sequence: "Ctrl+Shift+`"; onActivated: root.newTerminal("") }
+    // Dos secuencias para acercar a propósito: "Ctrl++" es lo que se lee,
+    // pero el teclado en realidad manda Ctrl+Shift+= en la fila de
+    // números —sin las dos, el zoom sólo funciona desde el teclado
+    // numérico—.
+    Shortcut { sequence: "Ctrl+="; onActivated: root.zoomIn() }
+    Shortcut { sequence: "Ctrl++"; onActivated: root.zoomIn() }
+    Shortcut { sequence: "Ctrl+-"; onActivated: root.zoomOut() }
+    Shortcut { sequence: "Ctrl+0"; onActivated: root.zoomReset() }
+    Shortcut { sequence: "Ctrl+W"; onActivated: root.closeTab(root.currentIndex) }
+    // Los del menú Archivo, con las teclas de VS Code.
+    Shortcut { sequence: "Ctrl+N"; onActivated: root.newUntitled() }
+    Shortcut { sequence: "Ctrl+Alt+N"; onActivated: if (!root._nothingOpen) root._newEntry("file") }
+    Shortcut { sequence: "Ctrl+Shift+N"; onActivated: app.newWindow() }
+    Shortcut { sequence: "Ctrl+Alt+A"; onActivated: root.openInAnalysis() }
+    Shortcut { sequence: "Ctrl+O"; onActivated: root.showOpenFile() }
+    Shortcut { sequence: "Ctrl+K,Ctrl+O"; onActivated: openFolderDialog.open() }
+    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: root.reopenClosedTab() }
+    Shortcut { sequence: "Ctrl+Shift+S"; onActivated: root.saveAs() }
+    Shortcut { sequence: "Ctrl+K,S"; onActivated: root.saveAll() }
+    Shortcut { sequence: "Ctrl+F4"; onActivated: root.closeTab(root.currentIndex) }
+    Shortcut { sequence: "Ctrl+K,F"; onActivated: if (!root._nothingOpen) root.closeFolder() }
+    // Sin marco del sistema, Alt+F4 no siempre llega como cierre de ventana.
+    Shortcut { sequence: "Alt+F4"; onActivated: root.close() }
+    Shortcut { sequence: "Ctrl+Tab"; onActivated: root._cycleTab(1) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: root._cycleTab(-1) }
+    // Mismas teclas que casi cualquier editor de código: no hay nada que
+    // aprender de nuevo aquí a propósito.
+    Shortcut { sequence: "F12"; onActivated: { var p = root._activePane(); if (p) p.goToDefinition(); } }
+    Shortcut { sequence: "Shift+F12"; onActivated: { var p = root._activePane(); if (p) p.findReferences(); } }
+    Shortcut { sequence: "Ctrl+F12"; onActivated: { var p = root._activePane(); if (p) p.possibleUses(); } }
+    Shortcut { sequence: "F2"; onActivated: { var p = root._activePane(); if (p) p.renameSymbol(); } }
+    Shortcut { sequence: "Ctrl+Shift+F"; onActivated: root.openSearch() }
+    // Buscar/reemplazar DENTRO del archivo abierto — distinto de
+    // Ctrl+Mayús+F, que busca en el proyecto entero y no toca el cursor.
+    Shortcut { sequence: "Ctrl+F"; onActivated: { var p = root._activePane(); if (p) p.openFind(); } }
+    Shortcut { sequence: "Ctrl+/"; onActivated: { var p = root._activePane(); if (p) p.toggleComment(); } }
+    Shortcut { sequence: "Ctrl+D"; onActivated: { var p = root._activePane(); if (p) p.duplicateLine(); } }
+    Shortcut { sequence: "Alt+Up"; onActivated: { var p = root._activePane(); if (p) p.moveLineUp(); } }
+    Shortcut { sequence: "Alt+Down"; onActivated: { var p = root._activePane(); if (p) p.moveLineDown(); } }
+
+    function _cycleTab(direction) {
+        if (openTabsModel.count < 2) return;
+        var n = openTabsModel.count;
+        root.currentIndex = ((root.currentIndex + direction) % n + n) % n;
+    }
+
+    // El `EditorPane` de la pestaña que se ve ahora mismo. `Repeater.itemAt`
+    // y no un array propio: el `Repeater` ya sabe qué instancia corresponde
+    // a cada fila del `ListModel`, aunque se hayan cerrado pestañas por en
+    // medio.
+    function _activePane() { return editorRepeater.itemAt(root.currentIndex); }
+
+    // ── abrir, cerrar, guardar ───────────────────────────────────────────
+    // El botón CODE de la barra de arriba: el editor sobre una carpeta
+    // cualquiera, sin proyecto de por medio. Sólo cambia qué carpeta enseña
+    // el árbol lateral —las pestañas que ya hubiera abiertas se quedan tal
+    // cual, no hay motivo para cerrarlas de golpe—.
+    function openStandalone(folderUrl) {
+        root.standalone = true;
+        // Ruta normal desde ya, no la URL cruda: browseFolder() la acepta
+        // tal cual, pero la terminal la usa directo como directorio de
+        // arranque, y ahí una `file:///` no vale.
+        root.standaloneRoot = app.localPath(folderUrl);
+        root._rememberSession();
+        sidebar.reload();
+        root._present();
+    }
+
+    // Con qué se está en CODE —proyecto registrado o carpeta suelta—, para
+    // volver a entrar ahí la próxima vez (`openLastSession`). Se llama al
+    // abrir carpeta, al abrir proyecto y al abrir un archivo desde Análisis.
+    function _rememberSession() {
+        if (root.standalone && root.standaloneRoot)
+            app.setLastCodeSession("folder", root.standaloneRoot);
+        else if (!root.standalone && app.projects.current)
+            app.setLastCodeSession("project", app.projects.current);
+    }
+
+    //: Nada abierto: ni carpeta ni proyecto. El centro lo dice y ofrece abrir.
+    readonly property bool _nothingOpen: root.standalone ? root.standaloneRoot === ""
+                                                         : app.projects.current === ""
+
+    // Lo que elige «CODE» en el arranque: la sesión de la última vez, sin
+    // preguntar nada. Si ya no existe (proyecto olvidado, carpeta borrada),
+    // el proyecto activo; si tampoco hay, el editor vacío con «Abrir carpeta…».
+    function openLastSession() {
+        var last = app.lastCodeSession();
+        if (last.kind === "project" && app.projects.names.indexOf(last.value) >= 0
+                && (app.projects.current === last.value || app.projects.open(last.value))) {
+            root.openCurrentProject();
+            return;
+        }
+        if (last.kind === "folder" && app.folderExists(last.value)) {
+            root.standalone = true;
+            root.standaloneRoot = last.value;
+            sidebar.reload();
+            root._present();
+            return;
+        }
+        root.openCurrentProject();
+    }
+
+    // El botón CODE de ANÁLISIS, cuando YA hay un proyecto abierto: abre
+    // ESE proyecto directamente —para tocar algo que se acaba de mirar en
+    // el grafo—, no una carpeta cualquiera. `standalone` se queda en
+    // `false` a propósito: así el árbol usa `Bridge.projectFiles()` (el
+    // índice de verdad, con papel y color por archivo) en vez de
+    // `Bridge.browseFolder()` (un recorrido en crudo), y el resto de CODE
+    // —ir a definición, referencias, diagnósticos— funciona igual que
+    // abriendo un archivo con doble clic desde el grafo.
+    function openCurrentProject() {
+        root.standalone = false;
+        root._rememberSession();
+        sidebar.reload();
+        root._present();
+    }
+
+    // Cambiar a otro proyecto YA registrado, sin volver a ANÁLISIS —el
+    // menú «Cambiar de proyecto» de la barra—. `app.projects.open()` es el
+    // mismo puente que usa el desplegable de ANÁLISIS: cambia la sesión
+    // entera, así que ANÁLISIS también pasa a ver este proyecto si se
+    // vuelve ahí —una sola noción de «proyecto activo» en todo el
+    // programa, no dos que se puedan desalinear—.
+    function openProject(name) {
+        // `projects.open()` da `false` si ya es el activo: elegirlo desde CODE
+        // (estando en una carpeta suelta) no hacía nada.
+        if (app.projects.current !== name && !app.projects.open(name)) {
+            root.flash("No se ha podido abrir «" + name + "»");
+            return;
+        }
+        root.openCurrentProject();
+    }
+
+    property bool autosaveEnabled: root._savedColors.autosave === "true"
+    function toggleAutosave() {
+        root.autosaveEnabled = !root.autosaveEnabled;
+        root._saveColors();
+    }
+
+    // Perfil de PowerShell (oh-my-posh, Terminal-Icons…) en las terminales
+    // nuevas. Encendido de fábrica: sólo se apaga si se guardó "false".
+    property bool terminalProfile: root._savedColors.terminalProfile !== "false"
+    function toggleTerminalProfile() {
+        root.terminalProfile = !root.terminalProfile;
+        root._saveColors();
+    }
+
+    // El árbol siempre da rutas de CARPETA relativas a su propia raíz —
+    // incluso en modo standalone, donde los ARCHIVOS sí llegan absolutos
+    // (ver `Bridge.browseFolder`, que pone `path` absoluto pero `folder`
+    // relativo)—: para crear algo DENTRO de una carpeta del árbol hay que
+    // completarla contra la raíz que toque antes de pedírselo al bridge.
+    function _targetFolder(treeFolderPath) {
+        if (!treeFolderPath) return root.standalone ? root.standaloneRoot : "";
+        return root.standalone ? root.standaloneRoot + "/" + treeFolderPath : treeFolderPath;
+    }
+
+    // La ruta absoluta de una carpeta del árbol, para mandarla a la
+    // terminal —a diferencia de `_targetFolder()`, que a propósito deja
+    // las de modo proyecto SIN completar porque el bridge de crear
+    // archivo/carpeta ya sabe resolverlas contra la raíz del proyecto por
+    // su cuenta; una shell de verdad no—.
+    function _absoluteFolder(treeFolderPath) {
+        var base = root.standalone ? root.standaloneRoot : root._projectRoot();
+        return treeFolderPath ? base + "/" + treeFolderPath : base;
+    }
+
+    // Una terminal más, en el panel de abajo —abriéndolo si estaba plegado—.
+    // Se añade ANTES de abrir el panel: al abrirse, el panel crea una por su
+    // cuenta si no hay ninguna, y saldrían dos.
+    function newTerminal(folder) {
+        terminalDock.newTerminal(folder);
+        root.terminalOpen = true;
+    }
+
+    // "Abrir terminal aquí", del árbol: una terminal NUEVA que arranca en esa
+    // carpeta —para un archivo, la que lo contiene—, sin tocar lo que corre
+    // en las que ya había. Ruta ABSOLUTA siempre.
+    function openTerminalAt(treePath, isFolder) {
+        var absoluteFolder;
+        if (root.standalone && !isFolder) {
+            // En standalone los ARCHIVOS del árbol ya llegan con ruta
+            // absoluta (`Bridge.browseFolder`) — a diferencia de las
+            // carpetas, que son relativas incluso en este modo.
+            var parts = treePath.split("/");
+            parts.pop();
+            absoluteFolder = parts.join("/");
+        } else {
+            var folderPath = isFolder ? treePath : treePath.split("/").slice(0, -1).join("/");
+            absoluteFolder = root._absoluteFolder(folderPath);
+        }
+        root.newTerminal(absoluteFolder);
+    }
+
+    // Comandos de un clic para lo que se repite todos los días —"más
+    // funciones, escalable", pedido tal cual—. A propósito sólo de
+    // sólo-lectura y universales (`git`, nada de `chimera.py`): CODE
+    // puede tener abierto CUALQUIER proyecto, no sólo este, así que nada
+    // de aquí puede asumir de qué carpeta se trata. Añadir uno nuevo es
+    // añadir una fila a esta lista, nada más.
+    readonly property var _quickCommands: [
+        { label: "git status", command: "git status" },
+        { label: "git diff", command: "git diff" },
+        { label: "git log  (últimos 10)", command: "git log --oneline -10" },
+    ]
+
+    // En la terminal activa: con varias abiertas, la que se tocó la última.
+    function runQuickCommand(command) {
+        root.terminalOpen = true;
+        terminalDock.runCommand(command);
+    }
+
+    // La misma ruta relativa en dos proyectos (dos `README.md`) son dos
+    // archivos: cuenta también la raíz con la que se abrió cada pestaña.
+    function _tabIndexFor(filePath) {
+        var fileRoot = root._currentFileRoot();
+        for (var i = 0; i < openTabsModel.count; i++) {
+            var tab = openTabsModel.get(i);
+            if (tab.path === filePath && (tab.fileRoot || "") === fileRoot) return i;
+        }
+        return -1;
+    }
+
+    function _currentFileRoot() { return root.standalone ? "" : root._projectRoot(); }
+
+    // Tras un renombrado que tocó `filePath`: si hay una pestaña abierta
+    // con ese archivo, releerla del disco — si no, se quedaría enseñando
+    // el nombre viejo hasta que alguien la cerrara y volviera a abrirla,
+    // como si el renombrado no hubiera pasado por ahí. `renameDialog` ya
+    // se negó a renombrar si esa pestaña tenía cambios sin guardar, así
+    // que aquí siempre está limpia: no hay nada que perder al releerla.
+    function _reloadIfOpen(filePath) {
+        var idx = root._tabIndexFor(filePath);
+        if (idx < 0) return;
+        var pane = editorRepeater.itemAt(idx);
+        if (pane) pane.reload();
+    }
+
+    // Abrir un archivo YA NO puede perder trabajo de otro: cada uno vive en
+    // su propia pestaña. Si ya está abierto, sólo se cambia a ella —ni se
+    // relee ni se pierde el sitio por donde se iba—.
+    //
+    // `line`, opcional: para «ir a definición»/«buscar referencias» sobre un
+    // archivo que aún no estaba abierto —si ya lo estaba, `_tabIndexFor` lo
+    // encuentra igual y el salto de línea llega abajo lo mismo—.
+    function openFile(filePath, line) {
+        var existing = root._tabIndexFor(filePath);
+        if (existing >= 0) {
+            root.currentIndex = existing;
+        } else {
+            // Un .md no está en el índice: su lenguaje sale de la extensión.
+            var lang = root.standalone ? app.languageForPath(filePath)
+                                       : (app.fileInfo(filePath).lang || app.languageForPath(filePath));
+            openTabsModel.append({path: filePath, fileRoot: root._currentFileRoot(),
+                                  untitled: false, language: lang, dirty: false,
+                                  newline: "LF"});
+            root.currentIndex = openTabsModel.count - 1;
+        }
+        root._rememberSession();
+        // El árbol lateral es una foto propia (ver `Bridge.projectFiles`) que
+        // nadie más refresca por su cuenta: sin esto, abrir el editor por
+        // primera vez —desde la ventana principal, sin pasar antes por el
+        // botón CODE— lo dejaba vacío para siempre.
+        sidebar.reload();
+        // Maximizada de fábrica, pedido tal cual: `_present()` le da el tamaño
+        // ANTES de mostrarla, sin parpadeo del tamaño pequeño de por medio.
+        root._present();
+        // Un paso más tarde: el `EditorPane` de una pestaña recién creada
+        // no existe todavía en este mismo instante —el `Repeater` lo crea
+        // al final del ciclo actual—, así que pedirle el foco —o saltar de
+        // línea— ahora mismo no encontraría a nadie.
+        Qt.callLater(function() {
+            var pane = root._activePane();
+            if (!pane) return;
+            pane.focusEditor();
+            if (line) pane.jumpTo(line);
+        });
+    }
+
+    function closeTab(index) {
+        if (index < 0 || index >= openTabsModel.count) return;
+        if (openTabsModel.get(index).dirty) {
+            root._pendingAction = {type: "tab", index: index};
+            confirmDialog.open();
+            return;
+        }
+        root._doCloseTab(index);
+    }
+
+    function _doCloseTab(index) {
+        var wasCurrent = index === root.currentIndex;
+        var closing = openTabsModel.get(index);
+        if (!closing.untitled) {
+            // Lista NUEVA y no `push` sobre la misma: reasignar el mismo
+            // array no avisa a QML y «Reabrir editor cerrado» seguía apagado.
+            root._closedTabs = root._closedTabs.concat([{path: closing.path,
+                                                          fileRoot: closing.fileRoot || ""}]).slice(-20);
+        }
+        openTabsModel.remove(index);
+        if (openTabsModel.count === 0) { root.currentIndex = -1; return; }
+        if (index < root.currentIndex) {
+            root.currentIndex -= 1;
+        } else if (root.currentIndex >= openTabsModel.count) {
+            root.currentIndex = openTabsModel.count - 1;
+        }
+        // si `wasCurrent` y no era la última, `currentIndex` no se toca:
+        // la fila que ocupó el hueco es la que hay que ver ahora, y ya es
+        // ese mismo número.
+        if (wasCurrent) Qt.callLater(function() {
+            var pane = root._activePane();
+            if (pane) pane.focusEditor();
+        });
+    }
+
+    // Cerrar la ventana con pestañas sucias pregunta una vez por todas, no
+    // una por pestaña: alguien con cinco archivos tocados no quiere
+    // confirmar cinco veces seguidas para salir.
+    function _dirtyCount() {
+        var n = 0;
+        for (var i = 0; i < openTabsModel.count; i++) if (openTabsModel.get(i).dirty) n++;
+        return n;
+    }
+
+    // ── Archivo ──────────────────────────────────────────────────────────────
+    property int _untitledCounter: 0
+    //: [{path, fileRoot}] de las pestañas cerradas, para «Reabrir editor cerrado».
+    property var _closedTabs: []
+    property var _recents: []
+    //: «Salir»: cerrar esta ventana y, si se cierra de verdad, el programa.
+    property bool _quitAfterClose: false
+
+    function newUntitled() {
+        root._untitledCounter += 1;
+        openTabsModel.append({path: "Sin título-" + root._untitledCounter, fileRoot: "",
+                              untitled: true, language: "", dirty: false, newline: "LF"});
+        root.currentIndex = openTabsModel.count - 1;
+        root._present();
+        Qt.callLater(function() { var p = root._activePane(); if (p) p.focusEditor(); });
+    }
+
+    function _newEntry(mode) {
+        newEntryDialog.mode = mode;
+        newEntryDialog.parentFolder = root._targetFolder("");
+        newEntryDialog.open();
+    }
+
+    function _openFolderPath() {
+        var base = root.standalone ? root.standaloneRoot : root._projectRoot();
+        return base.replace(/\\/g, "/").replace(/\/+$/, "");
+    }
+
+    // Dentro del proyecto abierto, ruta relativa: así el archivo va con su
+    // índice (esquema, ir a definición). Fuera, absoluta.
+    function _pathForTab(absolutePath) {
+        var abs = absolutePath.replace(/\\/g, "/");
+        if (!root.standalone) {
+            var base = root._openFolderPath();
+            if (base && abs.toLowerCase().indexOf(base.toLowerCase() + "/") === 0)
+                return abs.slice(base.length + 1);
+        }
+        return abs;
+    }
+
+    function showOpenFile() {
+        var folder = root._openFolderPath();
+        if (folder) openFileDialog.currentFolder = "file:///" + folder;
+        openFileDialog.open();
+    }
+
+    function openRecent(entry) {
+        if (entry.kind === "project") root.openProject(entry.value);
+        else root.openStandalone(entry.value);
+    }
+
+    function save() {
+        var pane = root._activePane();
+        if (pane && pane.untitled) { root.saveAs(); return; }
+        root._saveActive();
+    }
+
+    function saveAs(index) {
+        if (index === undefined) index = root.currentIndex;
+        var pane = editorRepeater.itemAt(index);
+        if (!pane) return;
+        var folder = pane.untitled ? root._openFolderPath()
+            : pane.diskPath.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
+        var name = pane.untitled ? pane.path + ".txt" : pane.path.split("/").pop();
+        saveAsDialog.tabIndex = index;
+        if (folder) saveAsDialog.currentFolder = "file:///" + folder;
+        saveAsDialog.selectedFile = "file:///" + (folder ? folder + "/" : "") + name;
+        saveAsDialog.open();
+    }
+
+    function _saveAsTo(index, absolutePath) {
+        var pane = editorRepeater.itemAt(index);
+        if (!pane || !absolutePath) return;
+        var result = app.writeFile(absolutePath, pane.text, pane.newline);
+        if (!result.ok) { errorNote.text = "No se ha podido guardar: " + result.error; return; }
+        var shown = root._pathForTab(absolutePath);
+        openTabsModel.setProperty(index, "path", shown);
+        openTabsModel.setProperty(index, "fileRoot", root._currentFileRoot());
+        openTabsModel.setProperty(index, "untitled", false);
+        openTabsModel.setProperty(index, "language", app.languageForPath(shown));
+        pane.dirty = false;
+        pane.diskStamp = result.stamp || "";
+        pane.diskConflict = false;
+        root._rememberSession();
+        sidebar.reload();
+        root.flash("Guardado como " + shown.split("/").pop());
+    }
+
+    // Las sin título se quedan: cada una necesita su ruta (Guardar como).
+    function saveAll() {
+        var saved = 0, pending = 0;
+        for (var i = 0; i < openTabsModel.count; i++) {
+            var pane = editorRepeater.itemAt(i);
+            if (!pane || !pane.dirty) continue;
+            if (pane.untitled) { pending++; continue; }
+            var result = app.writeFile(pane.diskPath, pane.text, pane.newline);
+            if (!result.ok) {
+                errorNote.text = "No se ha podido guardar " + pane.path + ": " + result.error;
+                continue;
+            }
+            pane.dirty = false;
+            pane.diskStamp = result.stamp || "";
+            pane.diskConflict = false;
+            pane.refreshDiagnostics();
+            saved++;
+        }
+        root.flash(saved + (saved === 1 ? " archivo guardado" : " archivos guardados")
+                   + (pending ? "  ·  " + pending + " sin título sin guardar" : ""));
+    }
+
+    function revertFile() {
+        var pane = root._activePane();
+        if (!pane || pane.untitled) return;
+        pane.reload();
+        root.flash("Revertido a lo que hay en disco");
+    }
+
+    function reopenClosedTab() {
+        if (root._closedTabs.length === 0) return;
+        var tab = root._closedTabs[root._closedTabs.length - 1];
+        root._closedTabs = root._closedTabs.slice(0, -1);
+        var sameRoot = (tab.fileRoot || "") === root._currentFileRoot()
+                       || /^([A-Za-z]:[\\/]|[\\/])/.test(tab.path);
+        root.openFile(sameRoot ? tab.path : tab.fileRoot + "/" + tab.path);
+    }
+
+    function closeFolder() {
+        if (root._dirtyCount() > 0) {
+            root._pendingAction = {type: "closeFolder"};
+            confirmDialog.open();
+            return;
+        }
+        root._doCloseFolder();
+    }
+
+    function _doCloseFolder() {
+        while (openTabsModel.count > 0) root._doCloseTab(openTabsModel.count - 1);
+        root.standalone = true;
+        root.standaloneRoot = "";
+        app.setLastCodeSession("", "");
+        sidebar.reload();
+    }
+
+    // «Ver en ANÁLISIS»: el archivo actual en el grafo de su proyecto (la
+    // otra app, por `ipc`); en una carpeta suelta sólo la trae al frente.
+    function openInAnalysis() {
+        var tab = root.currentIndex >= 0 && root.currentIndex < openTabsModel.count
+                  ? openTabsModel.get(root.currentIndex) : null;
+        if (root.standalone || !app.projects.current) {
+            ipc.send("analysis", { cmd: "focus" });
+            return;
+        }
+        var message = { cmd: "selectFile", project: app.projects.current, path: "" };
+        if (tab && !tab.untitled && (tab.fileRoot || "") === root._projectRoot()) message.path = tab.path;
+        ipc.send("analysis", message);
+    }
+
+    function exitApp() {
+        root._quitAfterClose = true;
+        root.close();
+    }
+
+    function requestClose() {
+        if (root._dirtyCount() > 0) {
+            root._pendingAction = {type: "window"};
+            confirmDialog.open();
+            return;
+        }
+        root.close();
+    }
+
+    function _saveActive() {
+        var pane = root._activePane();
+        if (!pane) return;
+        var result = app.writeFile(pane.diskPath, pane.text, pane.newline);
+        if (result.ok) {
+            pane.dirty = false;
+            // La huella de lo que acaba de quedar en disco: sin esto, el
+            // propio guardado se vería a la vuelta como «alguien tocó el
+            // archivo por fuera».
+            pane.diskStamp = result.stamp || "";
+            pane.diskConflict = false;
+            pane.refreshDiagnostics();
+            root.flash("Guardado");
+        } else {
+            errorNote.text = "No se ha podido guardar: " + result.error;
+        }
+    }
+
+    function openColorsDialog() { colorsDialog.open(); }
+
+    function jumpTo(line) {
+        var pane = root._activePane();
+        if (pane) pane.jumpTo(line);
+    }
+
+    onClosing: function(closeEvent) {
+        if (root._dirtyCount() > 0) {
+            closeEvent.accepted = false;
+            root._pendingAction = {type: "window"};
+            confirmDialog.open();
+            return;
+        }
+        // `close()` sólo OCULTA esta ventana —es un `Item` fijo de
+        // Main.qml, no algo creado con `Qt.createComponent`— así que
+        // `Component.onDestruction` no llega a dispararse hasta que se
+        // cierra el programa entero. La consola es un proceso de verdad
+        // aparte: si no se avisa aquí mismo, al cerrar el editor se queda
+        // una `cmd.exe` huérfana corriendo de fondo indefinidamente.
+        terminalDock.closeAll();
+        // Y se cierra el panel con ella: si se queda «abierto» de nombre
+        // con el proceso ya muerto, la próxima vez que se abra el editor
+        // se ve una terminal muerta en vez de volver a arrancar sola.
+        root.terminalOpen = false;
+        root.closed();
+        if (root._quitAfterClose) Qt.quit();
+    }
+
+    function _projectRoot() {
+        var name = app.projects.current;
+        var list = app.projects.details;
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].name === name) return list[i].root;
+        }
+        return "";
+    }
+
+    // Cerrar un panel de `SplitView` no es asignar su ancho una vez: sólo
+    // `preferredWidth` no mueve nada pasado el primer layout —el mismo
+    // motivo que ya llevó a la ventana principal a este mismo truco con su
+    // panel de archivos—. Lo que de verdad lo mueve es forzar mínimo Y
+    // máximo al MISMO valor exacto (sin margen que negociar), y sólo
+    // DESPUÉS, un instante más tarde, soltar el máximo para que se pueda
+    // volver a arrastrar con libertad si se reabre.  Sin `Component.
+    // onCompleted`: en una ventana que arranca oculta —ésta— disparaba
+    // antes de que el `SplitView` de dentro existiera de verdad, y la
+    // ventana entera dejaba de aparecer, sin un solo error por consola.
+    function _syncPanelWidths() {
+        var sw = root.sidebarOpen ? 230 : 0;
+        sidebar.SplitView.minimumWidth = sw;
+        sidebar.SplitView.maximumWidth = sw;
+        var ow = root.outlineOpen ? 220 : 0;
+        outlineCol.SplitView.minimumWidth = ow;
+        outlineCol.SplitView.maximumWidth = ow;
+        var th = root.terminalOpen ? 260 : 0;
+        terminalDock.SplitView.minimumHeight = th;
+        terminalDock.SplitView.maximumHeight = th;
+        if (root.terminalOpen) terminalDock.ensureOne();
+        var rh = root.referencesOpen ? 220 : 0;
+        referencesPanel.SplitView.minimumHeight = rh;
+        referencesPanel.SplitView.maximumHeight = rh;
+        panelBoundsTimer.restart();
+    }
+    onSidebarOpenChanged: _syncPanelWidths()
+    onOutlineOpenChanged: _syncPanelWidths()
+    onTerminalOpenChanged: {
+        _syncPanelWidths();
+        if (root.terminalOpen) terminalDock.focusInput();
+    }
+    onReferencesOpenChanged: _syncPanelWidths()
+
+    Timer {
+        id: panelBoundsTimer
+        interval: 30
+        onTriggered: {
+            sidebar.SplitView.minimumWidth = root.sidebarOpen ? 170 : 0;
+            sidebar.SplitView.maximumWidth = root.sidebarOpen ? 100000 : 0;
+            outlineCol.SplitView.minimumWidth = root.outlineOpen ? 170 : 0;
+            outlineCol.SplitView.maximumWidth = root.outlineOpen ? 100000 : 0;
+            terminalDock.SplitView.minimumHeight = root.terminalOpen ? 150 : 0;
+            terminalDock.SplitView.maximumHeight = root.terminalOpen ? 100000 : 0;
+            referencesPanel.SplitView.minimumHeight = root.referencesOpen ? 120 : 0;
+            referencesPanel.SplitView.maximumHeight = root.referencesOpen ? 100000 : 0;
+        }
+    }
+
+    // `theme.accent` es el string plano que llega de Python ("#E8B339"), no
+    // un `color` de QML: leer `theme.accent.r` a pelo da `undefined` y el
+    // resaltado sale negro sobre negro, invisible sobre este fondo. Una
+    // propiedad declarada `color` fuerza la conversión de verdad al
+    // asignarla; de ahí en adelante `.r/.g/.b` son números reales.
+    property color accentColor: theme.accent
+
+    //: Cuántos avisos tiene el archivo abierto.  Sale de la pestaña activa,
+    //: que ya los pide al índice para pintarlos en su margen.
+    readonly property int _fileProblems: {
+        var pane = root._activePane();
+        return pane && pane.diagnostics ? pane.diagnostics.length : 0;
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // ── la barra de título: la de Windows y la cabecera, en una ──────────
+        Rectangle {
+            id: titleBar
+            Layout.fillWidth: true
+            Layout.preferredHeight: root._titleHeight
+            color: theme.background
+
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+
+            // Arrastrar mueve la ventana (con el acople a los bordes de
+            // Windows); doble clic maximiza o restaura.
+            DragHandler {
+                target: null
+                onActiveChanged: {
+                    if (!active) return;
+                    if (root._isMaximized) root._restoreForDrag(centroid.position.x);
+                    root.startSystemMove();
+                }
+            }
+            TapHandler {
+                onDoubleTapped: root._toggleMaximized()
+            }
+
+            Row {
+                id: titleLeft
+                anchors.left: parent.left
+                anchors.leftMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                Image {
+                    source: Qt.resolvedUrl("../../../icon/chimera-sello.png")
+                    width: 16
+                    height: 16
+                    sourceSize.width: 16 * Screen.devicePixelRatio
+                    sourceSize.height: 16 * Screen.devicePixelRatio
+                    anchors.verticalCenter: parent.verticalCenter
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                }
+
+                MenuBar {
+                    id: titleMenus
+                    anchors.verticalCenter: parent.verticalCenter
+                    background: Item {}
+                    delegate: MenuBarItem {
+                        id: menuTitle
+                        implicitHeight: 24
+                        leftPadding: 8
+                        rightPadding: 8
+                        topPadding: 0
+                        bottomPadding: 0
+                        contentItem: Text {
+                            text: menuTitle.text
+                            color: menuTitle.highlighted ? theme.ink : theme.ink_dim
+                            font.pixelSize: theme.body
+                            font.family: theme.ui
+                            verticalAlignment: Text.AlignVCenter
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                        background: Rectangle {
+                            radius: theme.radius_small
+                            color: menuTitle.highlighted ? theme.raised : "transparent"
+                        }
+                    }
+
+                    ThemedMenu {
+                        id: fileMenu
+                        title: "Archivo"
+                        menuWidth: 330
+                        itemHeight: 26
+                        checkColumn: true
+                        property int dirtyTabs: 0
+                        onAboutToShow: fileMenu.dirtyTabs = root._dirtyCount()
+
+                        MenuAction { text: "Nuevo archivo de texto"; hint: "Ctrl+N"; onTriggered: root.newUntitled() }
+                        MenuAction {
+                            text: "Nuevo archivo…"
+                            hint: "Ctrl+Alt+N"
+                            enabled: !root._nothingOpen
+                            onTriggered: root._newEntry("file")
+                        }
+                        MenuAction {
+                            text: "Nueva carpeta…"
+                            enabled: !root._nothingOpen
+                            onTriggered: root._newEntry("folder")
+                        }
+                        MenuAction { text: "Nueva ventana"; hint: "Ctrl+Mayús+N"; onTriggered: app.newWindow() }
+                        MenuLine {}
+                        MenuAction { text: "Abrir archivo…"; hint: "Ctrl+O"; onTriggered: root.showOpenFile() }
+                        MenuAction { text: "Abrir carpeta…"; hint: "Ctrl+K Ctrl+O"; onTriggered: openFolderDialog.open() }
+                        ThemedMenu {
+                            id: recentMenu
+                            title: "Abrir reciente"
+                            menuWidth: 420
+                            itemHeight: 26
+                            checkColumn: true
+                            onAboutToShow: root._recents = app.recentCodeSessions()
+
+                            MenuAction {
+                                text: "Reabrir editor cerrado"
+                                hint: "Ctrl+Mayús+T"
+                                enabled: root._closedTabs.length > 0
+                                onTriggered: root.reopenClosedTab()
+                            }
+                            MenuLine {}
+                            ThemedMenuItem {
+                                text: "No hay nada reciente"
+                                enabled: false
+                                visible: root._recents.length === 0
+                                height: visible ? implicitHeight : 0
+                            }
+                            Repeater {
+                                model: root._recents
+                                delegate: ThemedMenuItem {
+                                    required property var modelData
+                                    text: modelData.label
+                                    enabled: modelData.exists
+                                    onTriggered: root.openRecent(modelData)
+                                }
+                            }
+                            MenuLine {}
+                            MenuAction {
+                                text: "Limpiar abiertos recientemente"
+                                enabled: root._recents.length > 0
+                                onTriggered: { app.clearRecentCodeSessions(); root._recents = []; }
+                            }
+                        }
+                        ThemedMenu {
+                            title: "Cambiar de proyecto"
+                            menuWidth: 260
+                            itemHeight: 26
+                            checkColumn: true
+                            ThemedMenuItem {
+                                text: "No hay proyectos indexados"
+                                enabled: false
+                                visible: app.projects.names.length === 0
+                                height: visible ? implicitHeight : 0
+                            }
+                            Repeater {
+                                model: app.projects.names
+                                delegate: ThemedMenuItem {
+                                    required property string modelData
+                                    text: modelData
+                                    marked: !root.standalone && app.projects.current === modelData
+                                    onTriggered: root.openProject(modelData)
+                                }
+                            }
+                        }
+                        MenuLine {}
+                        MenuAction { text: "Guardar"; hint: "Ctrl+S"; enabled: openTabsModel.count > 0; onTriggered: root.save() }
+                        MenuAction { text: "Guardar como…"; hint: "Ctrl+Mayús+S"; enabled: openTabsModel.count > 0; onTriggered: root.saveAs() }
+                        MenuAction { text: "Guardar todo"; hint: "Ctrl+K S"; enabled: fileMenu.dirtyTabs > 0; onTriggered: root.saveAll() }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Autoguardado"
+                            checkable: true
+                            checked: root.autosaveEnabled
+                            onTriggered: root.toggleAutosave()
+                        }
+                        ThemedMenu {
+                            title: "Preferencias"
+                            menuWidth: 300
+                            itemHeight: 26
+                            checkColumn: true
+                            MenuAction { text: "Apariencia del editor…"; onTriggered: colorsDialog.open() }
+                            MenuAction {
+                                text: "Comandos rápidos de la terminal…"
+                                onTriggered: { manageCommandsDialog.reload(); manageCommandsDialog.open(); }
+                            }
+                            MenuLine {}
+                            MenuAction { text: "Abrir la carpeta de datos de Chimera"; onTriggered: app.openDataFolder() }
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Revertir archivo"
+                            enabled: root.dirty && root._activePane() !== null && !root._activePane().untitled
+                            onTriggered: root.revertFile()
+                        }
+                        MenuAction {
+                            text: "Cerrar editor"
+                            hint: "Ctrl+F4"
+                            enabled: openTabsModel.count > 0
+                            onTriggered: root.closeTab(root.currentIndex)
+                        }
+                        MenuAction { text: "Cerrar carpeta"; hint: "Ctrl+K F"; enabled: !root._nothingOpen; onTriggered: root.closeFolder() }
+                        MenuAction { text: "Cerrar ventana"; hint: "Alt+F4"; onTriggered: root.close() }
+                        MenuLine {}
+                        MenuAction { text: "Ver en ANÁLISIS"; hint: "Ctrl+Alt+A"; onTriggered: root.openInAnalysis() }
+                        MenuAction { text: "Ir al launcher"; onTriggered: root.returnToLauncher() }
+                        MenuAction { text: "Salir"; onTriggered: root.exitApp() }
+                    }
+
+                    ThemedMenu {
+                        title: "Editar"
+                        menuWidth: 300
+                        itemHeight: 26
+                        checkColumn: true
+                        MenuAction {
+                            text: "Deshacer"
+                            hint: "Ctrl+Z"
+                            enabled: root._activePane() ? root._activePane().canUndo : false
+                            onTriggered: { var p = root._activePane(); if (p) p.undo(); }
+                        }
+                        MenuAction {
+                            text: "Rehacer"
+                            hint: "Ctrl+Y"
+                            enabled: root._activePane() ? root._activePane().canRedo : false
+                            onTriggered: { var p = root._activePane(); if (p) p.redo(); }
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Buscar en el archivo"
+                            hint: "Ctrl+F"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.openFind(); }
+                        }
+                        MenuAction { text: "Buscar en el proyecto"; hint: "Ctrl+Mayús+F"; onTriggered: root.openSearch() }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Comentar línea"
+                            hint: "Ctrl+/"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.toggleComment(); }
+                        }
+                        MenuAction {
+                            text: "Duplicar línea"
+                            hint: "Ctrl+D"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.duplicateLine(); }
+                        }
+                        MenuAction {
+                            text: "Subir línea"
+                            hint: "Alt+↑"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.moveLineUp(); }
+                        }
+                        MenuAction {
+                            text: "Bajar línea"
+                            hint: "Alt+↓"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.moveLineDown(); }
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Renombrar símbolo…"
+                            hint: "F2"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.renameSymbol(); }
+                        }
+                    }
+
+                    ThemedMenu {
+                        title: "Ver"
+                        menuWidth: 300
+                        itemHeight: 26
+                        checkColumn: true
+                        MenuAction {
+                            text: "Árbol de archivos"
+                            checkable: true
+                            checked: root.sidebarOpen
+                            onTriggered: root.sidebarOpen = !root.sidebarOpen
+                        }
+                        MenuAction {
+                            text: "Esquema"
+                            checkable: true
+                            checked: root.outlineOpen
+                            onTriggered: root.outlineOpen = !root.outlineOpen
+                        }
+                        MenuAction {
+                            text: "Minimapa"
+                            checkable: true
+                            checked: root.minimapOpen
+                            onTriggered: root.minimapOpen = !root.minimapOpen
+                        }
+                        MenuAction {
+                            text: "Terminal"
+                            hint: "Ctrl+`"
+                            checkable: true
+                            checked: root.terminalOpen
+                            onTriggered: root.terminalOpen = !root.terminalOpen
+                        }
+                        MenuAction {
+                            text: "Problemas del proyecto"
+                            checkable: true
+                            checked: root.referencesOpen && root.referencesMode === "problems"
+                            onTriggered: root.toggleProblems()
+                        }
+                        MenuLine {}
+                        MenuAction { text: "Acercar"; hint: "Ctrl++"; onTriggered: root.zoomIn() }
+                        MenuAction { text: "Alejar"; hint: "Ctrl+-"; onTriggered: root.zoomOut() }
+                        MenuAction { text: "Restablecer el zoom"; hint: "Ctrl+0"; onTriggered: root.zoomReset() }
+                        MenuLine {}
+                        MenuAction { text: "Apariencia del editor…"; onTriggered: colorsDialog.open() }
+                    }
+
+                    ThemedMenu {
+                        title: "Ir"
+                        menuWidth: 300
+                        itemHeight: 26
+                        checkColumn: true
+                        MenuAction {
+                            text: "Ir a la definición"
+                            hint: "F12"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.goToDefinition(); }
+                        }
+                        MenuAction {
+                            text: "Buscar referencias"
+                            hint: "Mayús+F12"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.findReferences(); }
+                        }
+                        MenuAction {
+                            text: "Posibles usos"
+                            hint: "Ctrl+F12"
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.possibleUses(); }
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Pestaña siguiente"
+                            hint: "Ctrl+Tab"
+                            enabled: openTabsModel.count > 1
+                            onTriggered: root._cycleTab(1)
+                        }
+                        MenuAction {
+                            text: "Pestaña anterior"
+                            hint: "Ctrl+Mayús+Tab"
+                            enabled: openTabsModel.count > 1
+                            onTriggered: root._cycleTab(-1)
+                        }
+                    }
+
+                    ThemedMenu {
+                        title: "Terminal"
+                        menuWidth: 300
+                        itemHeight: 26
+                        checkColumn: true
+                        MenuAction { text: "Nueva terminal"; hint: "Ctrl+Mayús+`"; onTriggered: root.newTerminal("") }
+                        MenuAction {
+                            text: "Dividir: todas a la vista"
+                            checkable: true
+                            checked: terminalDock.split
+                            onTriggered: {
+                                terminalDock.split = !terminalDock.split;
+                                root.terminalOpen = true;
+                            }
+                        }
+                        MenuAction {
+                            text: "Cargar mi perfil de PowerShell"
+                            checkable: true
+                            checked: root.terminalProfile
+                            onTriggered: root.toggleTerminalProfile()
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Comandos del proyecto…"
+                            onTriggered: {
+                                root.terminalOpen = true;
+                                terminalDock.showCommandPalette();
+                            }
+                        }
+                        MenuAction {
+                            text: "Comandos rápidos…"
+                            onTriggered: {
+                                quickCommandsMenu.reload();
+                                quickCommandsMenu.popup(titleMenus, 0, titleMenus.height + 2);
+                            }
+                        }
+                        MenuAction {
+                            text: "Gestionar comandos…"
+                            onTriggered: {
+                                manageCommandsDialog.reload();
+                                manageCommandsDialog.open();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Centrado en la ventana mientras quepa entre los menús y los botones.
+            Text {
+                id: titleCaption
+                readonly property real _minX: titleLeft.x + titleLeft.width + 16
+                readonly property real _maxRight: titleRight.x - 16
+                width: Math.max(0, Math.min(implicitWidth, _maxRight - _minX))
+                x: Math.max(_minX, Math.min((parent.width - width) / 2, _maxRight - width))
+                anchors.verticalCenter: parent.verticalCenter
+                text: root._windowCaption
+                elide: Text.ElideMiddle
+                color: theme.ink_faint
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+
+            Row {
+                id: titleRight
+                anchors.right: parent.right
+                anchors.top: parent.top
+                spacing: 0
+
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    rightPadding: 8
+                    spacing: 2
+
+                    BarButton {
+                        iconName: "panel-left"
+                        active: root.sidebarOpen
+                        tip: (root.sidebarOpen ? "Ocultar" : "Mostrar") + " el árbol de archivos"
+                        onClicked: root.sidebarOpen = !root.sidebarOpen
+                    }
+                    BarButton {
+                        iconName: "panel-bottom"
+                        active: root.terminalOpen
+                        tip: (root.terminalOpen ? "Ocultar" : "Mostrar") + " la terminal  (Ctrl+`)"
+                        onClicked: root.terminalOpen = !root.terminalOpen
+                    }
+                    BarButton {
+                        iconName: "panel-right"
+                        active: root.outlineOpen
+                        tip: (root.outlineOpen ? "Ocultar" : "Mostrar") + " el esquema"
+                        onClicked: root.outlineOpen = !root.outlineOpen
+                    }
+                    BarButton {
+                        iconName: "map"
+                        active: root.minimapOpen
+                        tip: (root.minimapOpen ? "Ocultar" : "Mostrar") + " el minimapa"
+                        onClicked: root.minimapOpen = !root.minimapOpen
+                    }
+                    Rectangle {
+                        width: 1; height: 14; color: theme.border
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    BarButton {
+                        iconName: "search"
+                        tip: "Buscar texto en el proyecto  (Ctrl+Mayús+F)"
+                        onClicked: root.openSearch()
+                    }
+                    BarButton {
+                        iconName: "warning"
+                        active: root.referencesOpen && root.referencesMode === "problems"
+                        tip: "Problemas del proyecto: violaciones de capas y ciclos"
+                        onClicked: root.toggleProblems()
+                    }
+                    BarButton {
+                        iconName: "settings"
+                        tip: "Ajustes, proyecto y apariencia"
+                        onClicked: gearMenu.popup()
+                    }
+                }
+
+                WindowButton { iconName: "win-minimize"; tip: "Minimizar"; onClicked: root.showMinimized() }
+                WindowButton {
+                    iconName: root._isMaximized ? "win-restore" : "win-maximize"
+                    tip: root._isMaximized ? "Restaurar" : "Maximizar"
+                    onClicked: root._toggleMaximized()
+                }
+                WindowButton { iconName: "close"; closeButton: true; tip: "Cerrar"; onClicked: root.close() }
+            }
+        }
+
+        // ── el cuerpo: árbol · pestañas de edición · esquema ────────────
+        //
+        // `SplitView` y no `RowLayout`: con `RowLayout` el árbol y el
+        // esquema se llevaban dos tercios del ancho cada uno —pase lo que
+        // pase con `Layout.preferredWidth`, aquí nunca se llegó a ver por
+        // qué— y el editor se quedaba con un hueco de 1 píxel. `SplitView`
+        // es además el mismo mecanismo que ya usa la ventana principal para
+        // sus columnas, así que de paso los bordes se pueden arrastrar.
+        SplitView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            orientation: Qt.Horizontal
+
+            // El asa en reposo iba de `theme.background`: NEGRO SOBRE NEGRO.
+            // O sea que no había ninguna línea entre el árbol, el código y el
+            // esquema — tres paneles distintos fundidos en un solo campo
+            // negro, que es buena parte de por qué la ventana se veía plana.
+            // Con `theme.border` hay un pelo de línea que dice dónde acaba uno
+            // y empieza el siguiente, y sigue saliendo el gris fuerte al pasar
+            // el ratón y el ámbar al arrastrar.
+            handle: Rectangle {
+                implicitWidth: 5
+                color: SplitHandle.pressed ? theme.accent
+                     : SplitHandle.hovered ? theme.border_strong : theme.border
+                Behavior on color { ColorAnimation { duration: theme.fast } }
+            }
+
+            // árbol de archivos del proyecto —una foto propia, no el modelo
+            // de la ventana principal: ver por qué en `Bridge.projectFiles`.
+            ColumnLayout {
+                id: sidebar
+                SplitView.preferredWidth: 230
+                SplitView.minimumWidth: 170
+                visible: root.sidebarOpen
+                spacing: 0
+
+                property var _all: []
+                property var _collapsed: ({})   // {rutaDeCarpeta: true} = cerrada
+                function reload() {
+                    sidebar._all = root.standalone ? app.browseFolder(root.standaloneRoot)
+                                                   : app.projectFiles();
+                }
+
+                // Abre las carpetas ancestro de `folderPath` y encuadra la
+                // lista ahí —lo que pide un clic en un tramo de las
+                // breadcrumbs—. Sólo cambia qué está plegado; si el filtro
+                // de búsqueda está activo, la lista sigue en modo lista
+                // plana y no hay «ahí» al que desplazarse, y no pasa nada.
+                function revealFolder(folderPath) {
+                    if (!root.sidebarOpen) root.sidebarOpen = true;
+                    var next = {};
+                    for (var k in sidebar._collapsed) next[k] = sidebar._collapsed[k];
+                    var parts = folderPath.split("/");
+                    var acc = "";
+                    for (var i = 0; i < parts.length; i++) {
+                        acc = acc ? acc + "/" + parts[i] : parts[i];
+                        delete next[acc];
+                    }
+                    sidebar._collapsed = next;
+                    Qt.callLater(function() {
+                        var flat = tree.model;
+                        for (var j = 0; j < flat.length; j++) {
+                            if (flat[j].isFolder && flat[j].path === folderPath) {
+                                tree.positionViewAtIndex(j, ListView.Center);
+                                return;
+                            }
+                        }
+                    });
+                }
+
+                // Un árbol de verdad, carpeta por carpeta —no una lista
+                // plana con la ruta completa colgando del nombre—, salvo
+                // mientras se busca: ahí gana encontrar rápido, no la
+                // jerarquía, igual que en la barra lateral de la ventana
+                // principal.
+                function _buildTree(files) {
+                    var root = { children: {}, files: [] };
+                    for (var i = 0; i < files.length; i++) {
+                        var f = files[i];
+                        var parts = (!f.folder || f.folder === "(raíz)") ? [] : f.folder.split("/");
+                        var node = root;
+                        for (var p = 0; p < parts.length; p++) {
+                            var part = parts[p];
+                            if (!node.children[part]) node.children[part] = { children: {}, files: [] };
+                            node = node.children[part];
+                        }
+                        node.files.push(f);
+                    }
+                    return root;
+                }
+                function _flattenTree(node, depth, prefix, out) {
+                    var names = Object.keys(node.children).sort(function(a, b) { return a.localeCompare(b); });
+                    for (var i = 0; i < names.length; i++) {
+                        var name = names[i];
+                        var full = prefix ? prefix + "/" + name : name;
+                        var expanded = !sidebar._collapsed[full];
+                        out.push({ isFolder: true, name: name, depth: depth, path: full, expanded: expanded });
+                        if (expanded) sidebar._flattenTree(node.children[name], depth + 1, full, out);
+                    }
+                    var files = node.files.slice().sort(function(a, b) { return a.name.localeCompare(b.name); });
+                    for (var j = 0; j < files.length; j++) {
+                        var f = files[j];
+                        out.push({ isFolder: false, name: f.name, depth: depth, path: f.path,
+                                   roleColor: f.roleColor, folder: f.folder,
+                                   langIcon: f.langIcon });
+                    }
+                }
+                function toggleFolder(path) {
+                    var next = {};
+                    for (var k in sidebar._collapsed) next[k] = sidebar._collapsed[k];
+                    if (next[path]) delete next[path]; else next[path] = true;
+                    sidebar._collapsed = next;
+                }
+
+                // Cabecera a la altura de la banda de pestañas.
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root._barHeight
+                    color: theme.surface
+
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: theme.space_3
+                        anchors.right: sidebarTools.left
+                        anchors.rightMargin: theme.space_2
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: ((root.standalone
+                                ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+                                : app.projects.current) || "archivos").toUpperCase()
+                        elide: Text.ElideRight
+                        color: theme.ink_dim
+                        font.pixelSize: theme.tiny
+                        font.family: theme.ui
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 1.1
+                    }
+                    Row {
+                        id: sidebarTools
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+                        BarButton {
+                            iconName: "file"
+                            tip: "Nuevo archivo en la raíz"
+                            onClicked: {
+                                newEntryDialog.mode = "file";
+                                newEntryDialog.parentFolder = root._targetFolder("");
+                                newEntryDialog.open();
+                            }
+                        }
+                        BarButton {
+                            iconName: "folder"
+                            tip: "Nueva carpeta en la raíz"
+                            onClicked: {
+                                newEntryDialog.mode = "folder";
+                                newEntryDialog.parentFolder = root._targetFolder("");
+                                newEntryDialog.open();
+                            }
+                        }
+                    }
+                }
+
+                FilterField {
+                    id: filterField
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 26
+                    Layout.margins: 6
+                    placeholder: "buscar archivo…"
+                }
+
+                ListView {
+                    id: tree
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickDeceleration: 3000
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 1
+                    cacheBuffer: 400
+                    ScrollBar.vertical: ThinScrollBar {}
+                    model: {
+                        var q = filterField.text.trim().toLowerCase();
+                        if (q) {
+                            return sidebar._all.filter(function(f) {
+                                return f.name.toLowerCase().indexOf(q) >= 0
+                                    || f.folder.toLowerCase().indexOf(q) >= 0;
+                            }).map(function(f) {
+                                return { isFolder: false, name: f.name, depth: 0,
+                                         path: f.path, roleColor: f.roleColor,
+                                         folder: f.folder, langIcon: f.langIcon };
+                            });
+                        }
+                        var out = [];
+                        sidebar._flattenTree(sidebar._buildTree(sidebar._all), 0, "", out);
+                        return out;
+                    }
+
+                    delegate: Rectangle {
+                        width: tree.width
+                        height: 20
+                        radius: theme.radius_small
+                        // `theme.raised` y no `theme.background` como
+                        // antes: cuando el fondo de la ventana era un gris
+                        // casi negro, pintar la fila de `background` al pasar
+                        // por encima SÍ se veía. Con la paleta en negro puro,
+                        // `background` es exactamente el mismo negro que hay
+                        // debajo: la fila «se encendía» a un color idéntico
+                        // al que ya tenía y el ratón no producía ninguna
+                        // señal. La fila abierta se sigue distinguiendo de la
+                        // que sólo tiene el ratón encima por su texto en
+                        // ámbar y en negrita, no por el fondo.
+                        color: !modelData.isFolder && modelData.path === root.path ? theme.raised
+                             : (tHover.containsMouse ? theme.raised : "transparent")
+                        Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                        Icon {
+                            visible: modelData.isFolder
+                            name: modelData.isFolder && modelData.expanded ? "chevron-down" : "chevron-right"
+                            size: 11
+                            tint: theme.ink_faint
+                            x: 7 + modelData.depth * 15
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Icon {
+                            visible: modelData.isFolder
+                            name: "folder"
+                            size: 13
+                            tint: theme.ink_faint
+                            x: 23 + modelData.depth * 15
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        // Dos marcas, en dos sitios, para que no se lean
+                        // como una sola: pegada al borde de la fila, una raya
+                        // con el PAPEL del archivo (gráfico, lógica, datos…);
+                        // dentro, el logo del LENGUAJE.
+                        //
+                        // Las filas de CARPETA no traen `roleColor` —el papel
+                        // es de un archivo, no de una carpeta— y aunque esta
+                        // barra está oculta en ellas (`visible: !isFolder`),
+                        // el enlace se evalúa igual: sin el `|| theme.border`
+                        // eran cuatro «Unable to assign [undefined] to QColor»
+                        // por cada repintado del árbol.
+                        Rectangle {
+                            visible: !modelData.isFolder
+                            width: 2
+                            height: parent.height - 10
+                            radius: 1
+                            x: 3 + modelData.depth * 15
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: modelData.roleColor || theme.border
+                            opacity: modelData.path === root.path ? 1 : 0.5
+                        }
+
+                        // El logo de verdad —el de Python, el de C++— y no un
+                        // punto de color. El proyecto ya tiene diecinueve en
+                        // `resources/icons` y se usaban en UN solo sitio: el
+                        // círculo del arranque, en el grafo. Aquí, que es la
+                        // lista que se mira todo el rato, cada archivo se
+                        // reconocía leyendo su extensión letra a letra. La
+                        // dirección la resuelve Python (`_lang_icon_url`)
+                        // desde la carpeta del paquete, así que también la
+                        // encuentra el .exe.
+                        Image {
+                            visible: !modelData.isFolder
+                                     && (modelData.langIcon || "") !== ""
+                            source: modelData.langIcon || ""
+                            x: 11 + modelData.depth * 15
+                            width: 15
+                            height: 15
+                            sourceSize.width: 15 * Screen.devicePixelRatio
+                            sourceSize.height: 15 * Screen.devicePixelRatio
+                            anchors.verticalCenter: parent.verticalCenter
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            mipmap: true
+                            //: El abierto a plena luz y los demás un punto
+                            //: apagados: con ochenta filas, ochenta logos a
+                            //: tope de color compiten con el nombre, que es
+                            //: lo que de verdad se lee.
+                            opacity: modelData.path === root.path ? 1.0 : 0.72
+                        }
+
+                        //: Un lenguaje sin logo —un .bat, un .txt— no deja un
+                        //: hueco: lleva un punto, que es lo que tenía toda la
+                        //: lista hasta ahora.
+                        Rectangle {
+                            visible: !modelData.isFolder
+                                     && (modelData.langIcon || "") === ""
+                            x: 15 + modelData.depth * 15
+                            width: 6
+                            height: 6
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: theme.ink_faint
+                            opacity: 0.7
+                        }
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: modelData.depth * 15 + (modelData.isFolder ? 42 : 32)
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideMiddle
+                            text: modelData.isFolder ? modelData.name.toUpperCase() : modelData.name
+                            font.pixelSize: modelData.isFolder ? theme.tiny : theme.small
+                            font.family: theme.ui
+                            font.weight: (modelData.isFolder || modelData.path === root.path) ? Font.DemiBold : Font.Normal
+                            font.letterSpacing: modelData.isFolder ? 0.6 : 0
+                            color: modelData.isFolder ? theme.ink_faint
+                                 : (modelData.path === root.path ? theme.accent : theme.ink_dim)
+                        }
+                        MouseArea {
+                            id: tHover
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: function(mouse) {
+                                if (mouse.button === Qt.RightButton) {
+                                    sidebarFileMenu.targetPath = modelData.path;
+                                    sidebarFileMenu.targetIsFolder = modelData.isFolder;
+                                    sidebarFileMenu.popup();
+                                    return;
+                                }
+                                if (modelData.isFolder) sidebar.toggleFolder(modelData.path);
+                                else root.openFile(modelData.path);
+                            }
+                        }
+                        ToolTip.visible: tHover.containsMouse && !modelData.isFolder
+                        ToolTip.delay: 700
+                        ToolTip.text: modelData.isFolder ? "" : modelData.folder
+                    }
+                }
+
+                ThemedMenu {
+                    id: sidebarFileMenu
+                    property string targetPath: ""
+                    property bool targetIsFolder: false
+
+                    MenuItem {
+                        text: "Nuevo archivo aquí…"
+                        visible: sidebarFileMenu.targetIsFolder
+                        onTriggered: {
+                            newEntryDialog.mode = "file";
+                            newEntryDialog.parentFolder = root._targetFolder(sidebarFileMenu.targetPath);
+                            newEntryDialog.open();
+                        }
+                    }
+                    MenuItem {
+                        text: "Nueva carpeta aquí…"
+                        visible: sidebarFileMenu.targetIsFolder
+                        onTriggered: {
+                            newEntryDialog.mode = "folder";
+                            newEntryDialog.parentFolder = root._targetFolder(sidebarFileMenu.targetPath);
+                            newEntryDialog.open();
+                        }
+                    }
+                    // Sólo tiene sentido con un proyecto de verdad detrás
+                    // —el modo CODE (`root.standalone`) no tiene índice con
+                    // el que saber qué imports reescribir—, así que ahí ni
+                    // se ofrece.
+                    MenuItem {
+                        text: "Mover a otra capa…"
+                        visible: !sidebarFileMenu.targetIsFolder
+                        enabled: !root.standalone
+                        onTriggered: {
+                            moveDialog.targetPath = sidebarFileMenu.targetPath;
+                            moveDialog.open();
+                        }
+                    }
+                    MenuItem {
+                        text: "Abrir terminal aquí"
+                        onTriggered: root.openTerminalAt(sidebarFileMenu.targetPath,
+                                                         sidebarFileMenu.targetIsFolder)
+                    }
+                }
+            }
+
+            // el centro: la pestaña abierta se une a su ruta y al código de
+            // debajo; la terminal, más abajo, con su propio asa.
+            ColumnLayout {
+                SplitView.fillWidth: true
+                SplitView.minimumWidth: 320
+                spacing: 0
+
+                // ── pestañas ────────────────────────────────────────────────
+                // La abierta lleva el MISMO negro que la ruta y el editor, sin
+                // raya debajo y con una línea ámbar arriba: se lee como la
+                // solapa de lo que hay debajo. Las demás quedan en la banda.
+                Rectangle {
+                    id: tabBar
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root._barHeight
+                    color: theme.surface
+
+                    // Antes que las pestañas: la abierta la tapa.
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+
+                    Text {
+                        visible: openTabsModel.count === 0
+                        anchors.left: parent.left
+                        anchors.leftMargin: theme.space_3
+                        anchors.right: tabTools.left
+                        anchors.rightMargin: theme.space_2
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.standalone
+                            ? (root.standaloneRoot || "sin carpeta abierta")
+                            : (app.projects.current || "sin proyecto abierto")
+                        color: theme.ink_faint
+                        font.pixelSize: theme.small
+                        font.family: theme.mono
+                        elide: Text.ElideLeft
+                    }
+
+                    ListView {
+                        id: tabsList
+                        anchors.left: parent.left
+                        anchors.right: tabTools.left
+                        anchors.rightMargin: theme.space_1
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        orientation: ListView.Horizontal
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+                        model: openTabsModel
+                        // Sigue a la pestaña activa: con muchas abiertas, la
+                        // que se elige desde el árbol no se queda fuera de vista.
+                        currentIndex: root.currentIndex
+                        highlightMoveDuration: 0
+
+                        delegate: Rectangle {
+                            id: tab
+                            readonly property bool current: index === root.currentIndex
+                            readonly property bool hovered: tabMouse.containsMouse || closeMouse.containsMouse
+                            readonly property string hint: root._tabHint(index)
+                            readonly property string iconSource: model.language ? app.languageIcon(model.language) : ""
+                            width: Math.min(260, Math.max(110, tabName.implicitWidth
+                                   + (hint ? tabHintText.implicitWidth + 6 : 0)
+                                   + (iconSource ? 21 : 0) + 50))
+                            height: tabsList.height
+                            color: tab.current ? theme.background
+                                 : tab.hovered ? theme.raised : "transparent"
+                            Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                            Rectangle { visible: tab.current; width: parent.width; height: 2; color: theme.accent }
+                            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border }
+
+                            Row {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+
+                                Image {
+                                    visible: tab.iconSource !== ""
+                                    source: tab.iconSource
+                                    width: 15
+                                    height: 15
+                                    sourceSize.width: 15 * Screen.devicePixelRatio
+                                    sourceSize.height: 15 * Screen.devicePixelRatio
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                    mipmap: true
+                                    opacity: tab.current ? 1.0 : 0.7
+                                }
+                                Text {
+                                    id: tabName
+                                    text: model.path.split("/").pop()
+                                    elide: Text.ElideMiddle
+                                    width: Math.min(implicitWidth, tab.width - 50
+                                           - (tab.iconSource ? 21 : 0)
+                                           - (tab.hint ? tabHintText.implicitWidth + 6 : 0))
+                                    color: tab.current ? theme.ink
+                                         : tab.hovered ? theme.ink_dim : theme.ink_faint
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    Behavior on color { ColorAnimation { duration: theme.fast } }
+                                }
+                                Text {
+                                    id: tabHintText
+                                    visible: tab.hint !== ""
+                                    text: tab.hint
+                                    color: theme.ink_faint
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+
+                            MouseArea {
+                                id: tabMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                                onClicked: function(mouse) {
+                                    if (mouse.button === Qt.MiddleButton) root.closeTab(index);
+                                    else root.currentIndex = index;
+                                }
+                            }
+                            ToolTip.visible: tabMouse.containsMouse
+                            ToolTip.delay: 600
+                            ToolTip.text: model.path
+
+                            // Donde va el aspa: un punto si hay cambios sin
+                            // guardar; el aspa, al pasar el ratón o en la
+                            // abierta ya guardada.
+                            Rectangle {
+                                id: closeBtn
+                                readonly property bool showClose: tab.hovered || (tab.current && !model.dirty)
+                                anchors.right: parent.right
+                                anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 20
+                                height: 20
+                                radius: theme.radius_small
+                                color: closeMouse.containsMouse ? theme.overlay : "transparent"
+                                Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                                Rectangle {
+                                    visible: model.dirty && !closeBtn.showClose
+                                    anchors.centerIn: parent
+                                    width: 8
+                                    height: 8
+                                    radius: 4
+                                    color: theme.warning
+                                }
+                                Icon {
+                                    visible: closeBtn.showClose
+                                    anchors.centerIn: parent
+                                    name: "close"
+                                    size: 10
+                                    tint: closeMouse.containsMouse ? theme.danger
+                                        : tab.current ? theme.ink_dim : theme.ink_faint
+                                }
+                                MouseArea {
+                                    id: closeMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.closeTab(index)
+                                    ToolTip.visible: containsMouse
+                                    ToolTip.delay: 500
+                                    ToolTip.text: model.dirty ? "Cerrar (tiene cambios sin guardar)  (Ctrl+W)"
+                                                              : "Cerrar  (Ctrl+W)"
+                                }
+                            }
+                        }
+                    }
+
+                    // Cuando no caben: un fundido en el borde cortado dice
+                    // «hay más» en vez de partir una pestaña en seco.
+                    Rectangle {
+                        visible: tabsList.contentX + tabsList.width < tabsList.contentWidth - 1
+                        anchors.right: tabsList.right
+                        width: 28
+                        height: parent.height - 1
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.0; color: "transparent" }
+                            GradientStop { position: 1.0; color: theme.surface }
+                        }
+                    }
+                    Rectangle {
+                        visible: tabsList.contentX > 1
+                        anchors.left: tabsList.left
+                        width: 28
+                        height: parent.height - 1
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.0; color: theme.surface }
+                            GradientStop { position: 1.0; color: "transparent" }
+                        }
+                    }
+
+                    Row {
+                        id: tabTools
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+
+                        // Paneles, búsqueda y ajustes viven en la barra de título;
+                        // aquí sólo lo que se usa mientras se escribe.
+                        BarButton {
+                            iconName: "more"
+                            visible: root.terminalOpen
+                            tip: "Comandos rápidos de la terminal…"
+                            onClicked: {
+                                quickCommandsMenu.reload();
+                                quickCommandsMenu.popup();
+                            }
+                        }
+                        BarButton {
+                            iconName: "back"
+                            tip: "Deshacer  (Ctrl+Z)"
+                            enabled: root._activePane() ? root._activePane().canUndo : false
+                            onClicked: { var p = root._activePane(); if (p) p.undo(); }
+                        }
+                        BarButton {
+                            iconName: "forward"
+                            tip: "Rehacer  (Ctrl+Y)"
+                            enabled: root._activePane() ? root._activePane().canRedo : false
+                            onClicked: { var p = root._activePane(); if (p) p.redo(); }
+                        }
+                        BarButton {
+                            iconName: "save"
+                            accent: root.dirty
+                            tip: "Guardar cambios  (Ctrl+S)"
+                            enabled: root.dirty
+                            onClicked: root.save()
+                        }
+                    }
+                }
+
+                // ── la ruta del archivo abierto, pegada a su pestaña ────────
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 20
+                    visible: root.path !== ""
+                    color: theme.background
+
+                    Row {
+                        anchors.left: parent.left
+                        anchors.leftMargin: theme.space_3
+                        anchors.right: parent.right
+                        anchors.rightMargin: theme.space_3
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 5
+                        clip: true
+
+                        Repeater {
+                            model: root._breadcrumbParts
+                            delegate: Row {
+                                spacing: 5
+                                anchors.verticalCenter: parent.verticalCenter
+                                readonly property bool isLast: index === root._breadcrumbParts.length - 1
+
+                                Image {
+                                    visible: isLast && root.language !== "" && source != ""
+                                    source: isLast && root.language ? app.languageIcon(root.language) : ""
+                                    width: 13
+                                    height: 13
+                                    sourceSize.width: 13 * Screen.devicePixelRatio
+                                    sourceSize.height: 13 * Screen.devicePixelRatio
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                    mipmap: true
+                                }
+                                // Los tramos llevan a esa carpeta en el árbol.
+                                Text {
+                                    text: modelData
+                                    color: isLast ? (root.dirty ? theme.warning : theme.ink_dim)
+                                         : crumbMouse.containsMouse ? theme.accent : theme.ink_faint
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                    font.underline: crumbMouse.containsMouse
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                                    MouseArea {
+                                        id: crumbMouse
+                                        visible: !isLast
+                                        hoverEnabled: true
+                                        anchors.fill: parent
+                                        anchors.margins: -2
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: sidebar.revealFolder(
+                                            root._breadcrumbParts.slice(0, index + 1).join("/"))
+                                    }
+                                }
+                                Icon {
+                                    visible: !isLast
+                                    name: "chevron-right"
+                                    size: 9
+                                    tint: theme.ink_faint
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Text {
+                                    visible: isLast && root.dirty
+                                    text: "·  sin guardar"
+                                    color: theme.warning
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    id: errorNote
+                    visible: text !== ""
+                    Layout.fillWidth: true
+                    padding: theme.space_2
+                    color: theme.danger
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: theme.small
+                    font.family: theme.ui
+                }
+
+                SplitView {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    orientation: Qt.Vertical
+
+                    handle: Rectangle {
+                        implicitHeight: 5
+                        color: SplitHandle.pressed ? theme.accent
+                             : SplitHandle.hovered ? theme.border_strong : theme.border
+                        Behavior on color { ColorAnimation { duration: theme.fast } }
+                    }
+
+                    Item {
+                        SplitView.fillHeight: true
+
+                        Column {
+                            visible: openTabsModel.count === 0
+                            anchors.centerIn: parent
+                            spacing: theme.space_3
+
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: root._nothingOpen
+                                      ? "No hay ninguna carpeta abierta."
+                                      : "Elige un archivo del árbol de la izquierda\npara empezar a editarlo."
+                                horizontalAlignment: Text.AlignHCenter
+                                color: theme.ink_faint
+                                font.pixelSize: theme.body
+                                font.family: theme.ui
+                            }
+                            // Sin sesión que recuperar, CODE no abre un diálogo por
+                            // su cuenta: se ofrece aquí y se elige cuando se quiera.
+                            IconButton {
+                                visible: root._nothingOpen
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                iconName: "folder"
+                                text: "Abrir carpeta…"
+                                accent: true
+                                onClicked: openFolderDialog.open()
+                            }
+                        }
+
+                        // Todas las pestañas viven a la vez —ocultas salvo la
+                        // activa—, y no se destruyen al cambiar: es lo que
+                        // conserva el deshacer y el sitio de scroll de cada una.
+                        StackLayout {
+                            id: editorStack
+                            anchors.fill: parent
+                            currentIndex: root.currentIndex
+
+                            Repeater {
+                                id: editorRepeater
+                                model: openTabsModel
+                                delegate: EditorPane {
+                                    path: model.path
+                                    fileRoot: model.fileRoot || ""
+                                    untitled: model.untitled || false
+                                    language: model.language
+                                    minimapVisible: root.minimapOpen
+                                    fontFamily: root.fontFamily
+                                    fontPx: root.editorFontPx
+                                    accentColor: root.accentColor
+                                    conditionalColor: root.conditionalColor
+                                    keywordColorValue: root.keywordColorValue
+                                    commentColorValue: root.commentColorValue
+                                    stringColorValue: root.stringColorValue
+                                    numberColorValue: root.numberColorValue
+                                    functionColorValue: root.functionColorValue
+                                    decoratorColorValue: root.decoratorColorValue
+                                    isActive: index === root.currentIndex
+                                    autosaveEnabled: root.autosaveEnabled
+                                    onAutosaveRequested: {
+                                        // Guarda ESTA pestaña, sea o no la
+                                        // activa —ver el porqué en la propia
+                                        // señal, EditorPane.qml—. Sin toast: el
+                                        // autoguardado es silencioso a
+                                        // propósito, no un "Guardado" cada
+                                        // 1,2 s mientras se teclea sin parar.
+                                        var result = app.writeFile(diskPath, text, newline);
+                                        if (result.ok) {
+                                            dirty = false;
+                                            diskStamp = result.stamp || "";
+                                            diskConflict = false;
+                                            refreshDiagnostics();
+                                        }
+                                    }
+                                    onNewlineChanged: {
+                                        if (index >= 0 && index < openTabsModel.count) {
+                                            openTabsModel.setProperty(index, "newline", newline);
+                                        }
+                                    }
+                                    onDirtyChanged: {
+                                        if (index >= 0 && index < openTabsModel.count) {
+                                            openTabsModel.setProperty(index, "dirty", dirty);
+                                        }
+                                    }
+                                    onZoomInRequested: root.zoomIn()
+                                    onZoomOutRequested: root.zoomOut()
+                                    onSaveRequested: root.save()
+                                    onOpenRequested: function(path, line) { root.openFile(path, line); }
+                                    onResultsReady: function(title, results, footer) {
+                                        root.showResults(title, results, {footer: footer});
+                                    }
+                                    onRenameRequested: function(path, word) {
+                                        renameDialog.fromPath = path;
+                                        renameDialog.wordToRename = word;
+                                        renameDialog.open();
+                                    }
+                                    onNotify: function(message) { root.flash(message); }
+                                }
+                            }
+                        }
+                    }
+
+                    TerminalDock {
+                        id: terminalDock
+                        SplitView.preferredHeight: 260
+                        visible: root.terminalOpen
+                        cwd: root.standalone ? root.standaloneRoot : root._projectRoot()
+                        loadProfile: root.terminalProfile
+                        onOpenPathRequested: function(path, line) { root.openFile(path, line); }
+                        onHideRequested: {
+                            root.terminalOpen = false;
+                            var pane = root._activePane();
+                            if (pane) pane.focusEditor();
+                        }
+                    }
+
+                    ReferencesPanel {
+                        id: referencesPanel
+                        SplitView.preferredHeight: 220
+                        visible: root.referencesOpen
+                        title: root.referencesTitle
+                        results: root.referencesData
+                        searchable: root.referencesSearchable
+                        searchPlaceholder: "buscar texto en el proyecto…  (Intro)"
+                        footer: root.referencesFooter
+                        onJumpRequested: function(path, line) { root.openFile(path, line); }
+                        onCloseRequested: root.referencesOpen = false
+                        onSearchSubmitted: function(query) { root.runSearch(query); }
+                    }
+                }
+            }
+
+            // esquema del archivo: lo que declara, en el orden en que
+            // aparece —de la pestaña ACTIVA—.
+            ColumnLayout {
+                id: outlineCol
+                SplitView.preferredWidth: 220
+                SplitView.minimumWidth: 170
+                visible: root.outlineOpen
+                spacing: 0
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root._barHeight
+                    color: theme.surface
+
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: theme.space_3
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "ESQUEMA"
+                        color: theme.ink_dim
+                        font.pixelSize: theme.tiny
+                        font.family: theme.ui
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 1.1
+                    }
+                    Text {
+                        visible: outline.count > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: theme.space_3
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: outline.count
+                        color: theme.ink_faint
+                        font.pixelSize: theme.tiny
+                        font.family: theme.mono
+                    }
+                }
+
+                ListView {
+                    id: outline
+                    Layout.topMargin: theme.space_1
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickDeceleration: 3000
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 1
+                    // Directo de `root.path`: se recalcula solo en cuanto
+                    // cambia de pestaña o se guarda, sin que nadie tenga que
+                    // acordarse de llamar a un `reload()` a mano.
+                    model: root.path ? app.fileSymbols(root.path) : []
+                    ScrollBar.vertical: ThinScrollBar {}
+
+                    delegate: Rectangle {
+                        width: outline.width
+                        height: 21
+                        radius: theme.radius_small
+                        color: oHover.containsMouse ? theme.raised : "transparent"
+                        Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                            text: modelData.name
+                            font.pixelSize: theme.small
+                            font.family: theme.mono
+                            color: theme.ink_dim
+                        }
+                        MouseArea {
+                            id: oHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.jumpTo(modelData.line)
+                        }
+                        ToolTip.visible: oHover.containsMouse
+                        ToolTip.delay: 500
+                        ToolTip.text: modelData.kind + "  ·  línea " + modelData.line
+                                      + (modelData.sig ? "\n" + modelData.sig : "")
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: outline.count === 0
+                        text: "Sin símbolos que enseñar\naquí."
+                        horizontalAlignment: Text.AlignHCenter
+                        color: theme.ink_faint
+                        font.pixelSize: theme.small
+                        font.family: theme.ui
+                    }
+                }
+            }
+        }
+
+        // ── pie: qué archivo, en qué lenguaje, dónde está el cursor ───────
+        // El salto de línea SÍ se lee del archivo (`readFile` lo devuelve) y
+        // se enseña tal cual.  Antes ponía "LF" escrito a mano con el
+        // argumento de que guardar siempre dejaba `\n`: era verdad, y ése
+        // era justo el problema —el pie no mentía, mentía el guardado, que
+        // convertía un archivo Windows entero sin avisar—.  La codificación
+        // sí sigue fija: `readFile` se niega a abrir lo que no sea UTF-8, así
+        // que aquí no hay nada más que pueda salir.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 22
+            color: theme.surface
+
+            Rectangle { width: parent.width; height: 1; color: theme.border }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: theme.space_3
+                anchors.rightMargin: theme.space_3
+                spacing: theme.space_4
+
+                Text {
+                    visible: root.path !== ""
+                    text: root.dirty ? "●  sin guardar" : "guardado"
+                    color: root.dirty ? theme.warning : theme.positive
+                    font.pixelSize: theme.tiny
+                    font.family: theme.ui
+                }
+
+                // Los avisos de ESTE archivo —capas rotas y ciclos—, que ya
+                // se calculan para pintar el margen izquierdo y hasta ahora
+                // no se decían en ningún sitio donde se vieran: había que
+                // encontrar el triangulito en el margen para enterarse de que
+                // había algo. Pulsa y abre el panel de problemas.
+                Item {
+                    visible: root.path !== "" && root._fileProblems > 0
+                    Layout.preferredWidth: avisos.implicitWidth + 12
+                    Layout.preferredHeight: 18
+                    Layout.alignment: Qt.AlignVCenter
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: theme.radius_small
+                        color: avisoMouse.containsMouse ? theme.raised : "transparent"
+                        Behavior on color { ColorAnimation { duration: theme.fast } }
+                    }
+                    Row {
+                        id: avisos
+                        anchors.centerIn: parent
+                        spacing: 5
+                        Icon {
+                            name: "warning"
+                            size: 11
+                            tint: theme.warning
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            text: root._fileProblems
+                            color: theme.warning
+                            font.pixelSize: theme.tiny
+                            font.family: theme.mono
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                    MouseArea {
+                        id: avisoMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.toggleProblems()
+                        ToolTip.visible: containsMouse
+                        ToolTip.delay: 400
+                        ToolTip.text: root._fileProblems === 1
+                            ? "1 aviso en este archivo — capas o ciclos"
+                            : root._fileProblems + " avisos en este archivo — capas o ciclos"
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                // El zoom vive aquí, como en VS Code: en la banda de pestañas
+                // quitaba sitio a las pestañas, que es lo que se mira ahí.
+                Row {
+                    spacing: 2
+                    Layout.alignment: Qt.AlignVCenter
+                    IconButton {
+                        width: 20
+                        height: 20
+                        leftPadding: 4
+                        rightPadding: 4
+                        iconSize: 11
+                        iconName: "zoom-out"
+                        tip: "Alejar  (Ctrl+-  ·  Ctrl+rueda)"
+                        enabled: root.fontScale > root._minFontScale
+                        onClicked: root.zoomOut()
+                    }
+                    Text {
+                        text: Math.round(root.fontScale * 100) + "%"
+                        color: zoomResetMouse.containsMouse ? theme.ink : theme.ink_faint
+                        font.pixelSize: theme.tiny
+                        font.family: theme.mono
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        width: 34
+                        MouseArea {
+                            id: zoomResetMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.zoomReset()
+                            ToolTip.visible: containsMouse
+                            ToolTip.delay: 500
+                            ToolTip.text: "Restablecer el zoom  (Ctrl+0)"
+                        }
+                    }
+                    IconButton {
+                        width: 20
+                        height: 20
+                        leftPadding: 4
+                        rightPadding: 4
+                        iconSize: 11
+                        iconName: "zoom-in"
+                        tip: "Acercar  (Ctrl++  ·  Ctrl+rueda)"
+                        enabled: root.fontScale < root._maxFontScale
+                        onClicked: root.zoomIn()
+                    }
+                }
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 12
+                    Layout.alignment: Qt.AlignVCenter
+                    color: theme.border
+                }
+
+                Text {
+                    visible: root.path !== ""
+                    text: "Ln " + (root._activePane() ? root._activePane().currentLine : 1)
+                          + ", Col " + (root._activePane() ? root._activePane().currentColumn : 1)
+                    color: theme.ink_faint
+                    font.pixelSize: theme.tiny
+                    font.family: theme.mono
+                }
+                Rectangle {
+                    visible: root.path !== ""
+                    // `Layout.preferredWidth/Height` y no `width`/`height`:
+                    // dentro de un layout, el tamaño de un hijo lo pone el
+                    // layout, y un `height: 12` escrito a mano compite con él
+                    // —Qt lo llama comportamiento indefinido—. Con
+                    // `Layout.alignment` puesto, el layout usa el tamaño
+                    // PREFERIDO, y el de un `Rectangle` pelado es cero: la
+                    // raya se quedaba en 0×0, o sea invisible.
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 12
+                    Layout.alignment: Qt.AlignVCenter
+                    color: theme.border
+                }
+                Text {
+                    visible: root.path !== ""
+                    text: root.newline
+                    color: theme.ink_faint
+                    font.pixelSize: theme.tiny
+                    font.family: theme.mono
+                }
+                Text {
+                    visible: root.path !== ""
+                    text: "UTF-8"
+                    color: theme.ink_faint
+                    font.pixelSize: theme.tiny
+                    font.family: theme.mono
+                }
+                Rectangle {
+                    visible: root.path !== "" && root.language !== ""
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 12
+                    Layout.alignment: Qt.AlignVCenter
+                    color: theme.border
+                }
+                //: El lenguaje con su logo, el mismo que el árbol. Escrito
+                //: solo era la palabra más olvidable del pie; con el logo
+                //: delante se reconoce sin leerlo.
+                Image {
+                    visible: root.language !== "" && source != ""
+                    source: root.language ? app.languageIcon(root.language) : ""
+                    Layout.preferredWidth: 13
+                    Layout.preferredHeight: 13
+                    Layout.alignment: Qt.AlignVCenter
+                    sourceSize.width: 13 * Screen.devicePixelRatio
+                    sourceSize.height: 13 * Screen.devicePixelRatio
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                    opacity: 0.9
+                }
+                Text {
+                    visible: root.language !== ""
+                    text: root.language
+                    color: theme.ink_dim
+                    font.pixelSize: theme.tiny
+                    font.family: theme.ui
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    visible: openTabsModel.count > 1
+                    text: (root.currentIndex + 1) + " / " + openTabsModel.count
+                    color: theme.ink_faint
+                    font.pixelSize: theme.tiny
+                    font.family: theme.mono
+                }
+            }
+        }
+    }
+
+    // Cambiar de carpeta/proyecto SIN salir de CODE —el botón de la barra
+    // superior—: antes sólo se podía desde ANÁLISIS o desde el selector de
+    // arranque, y una IDE de verdad deja elegir otro sitio sin volver atrás.
+    FileDialog {
+        id: openFileDialog
+        title: "Abrir archivo"
+        fileMode: FileDialog.OpenFiles
+        onAccepted: {
+            for (var i = 0; i < selectedFiles.length; i++)
+                root.openFile(root._pathForTab(app.localPath(String(selectedFiles[i]))));
+        }
+    }
+
+    FileDialog {
+        id: saveAsDialog
+        property int tabIndex: -1
+        title: "Guardar como"
+        fileMode: FileDialog.SaveFile
+        onAccepted: root._saveAsTo(saveAsDialog.tabIndex, app.localPath(String(selectedFile)))
+    }
+
+    FolderDialog {
+        id: openFolderDialog
+        title: "Carpeta a abrir en el editor"
+        onAccepted: root.openStandalone(selectedFolder)
+    }
+
+    ThemedMenu {
+        id: projectsMenu
+        menuWidth: 220
+        Repeater {
+            model: app.projects.names
+            delegate: MenuItem {
+                required property string modelData
+                text: modelData
+                onTriggered: root.openProject(modelData)
+            }
+        }
+    }
+
+    ThemedMenu {
+        id: gearMenu
+        menuWidth: 300
+
+        MenuItem {
+            text: "Abrir otra carpeta…"
+            onTriggered: openFolderDialog.open()
+        }
+        MenuItem {
+            text: "Cambiar de proyecto…"
+            enabled: app.projects.names.length > 0
+            onTriggered: projectsMenu.popup()
+        }
+        MenuItem {
+            text: root.autosaveEnabled
+                  ? "Autoguardado: activado  —  desactivar"
+                  : "Autoguardado: desactivado  —  activar"
+            onTriggered: root.toggleAutosave()
+        }
+        MenuItem {
+            text: "Personalizar apariencia del editor…"
+            onTriggered: colorsDialog.open()
+        }
+        //: «Volver a elegir ANÁLISIS o CODE» estaba aquí y se ha quitado: ya
+        //: es el botón de la casa de la barra de proyecto, en la ventana de
+        //: Análisis, con ese mismo texto de ayuda. Un menú que ofrece lo que
+        //: ya hay a un clic en otro sitio no da una salida más: da una
+        //: decisión más que tomar. La señal `returnToLauncher` sigue viva
+        //: —`Main.qml` la escucha— por si vuelve a hacer falta desde aquí.
+    }
+
+    ThemedMenu {
+        id: quickCommandsMenu
+        menuWidth: 240
+        //: los del usuario, releídos cada vez que se abre el menú —para
+        //: que lo que se acaba de añadir en `manageCommandsDialog` salga
+        //: ya la próxima vez, sin tener que cerrar y volver a abrir CODE—.
+        property var customCommands: []
+        function reload() { quickCommandsMenu.customCommands = app.terminalCommands(); }
+
+        Repeater {
+            model: root._quickCommands
+            delegate: MenuItem {
+                required property var modelData
+                text: modelData.label
+                onTriggered: root.runQuickCommand(modelData.command)
+            }
+        }
+        MenuSeparator {
+            visible: quickCommandsMenu.customCommands.length > 0
+            contentItem: Rectangle { implicitHeight: 1; color: theme.border }
+        }
+        Repeater {
+            model: quickCommandsMenu.customCommands
+            delegate: MenuItem {
+                required property var modelData
+                text: modelData.label
+                onTriggered: root.runQuickCommand(modelData.command)
+            }
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: theme.border }
+        }
+        MenuItem {
+            text: "Gestionar comandos…"
+            onTriggered: {
+                manageCommandsDialog.reload();
+                manageCommandsDialog.open();
+            }
+        }
+    }
+
+    Dialog {
+        id: confirmDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 380
+        title: "Hay cambios sin guardar"
+        padding: theme.space_3
+
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius
+            border.width: 1
+            border.color: theme.border_strong
+        }
+        contentItem: Text {
+            text: {
+                var action = root._pendingAction;
+                if (!action) return "";
+                if (action.type === "tab") {
+                    return "Se van a perder los cambios de "
+                        + openTabsModel.get(action.index).path + " si sigues.";
+                }
+                var n = root._dirtyCount();
+                return n === 1
+                    ? "Hay un archivo con cambios sin guardar. Se perderán si sigues."
+                    : "Hay " + n + " archivos con cambios sin guardar. Se perderán si sigues.";
+            }
+            wrapMode: Text.WordWrap
+            color: theme.ink_dim
+            font.pixelSize: theme.body
+            font.family: theme.ui
+        }
+        footer: Item {
+            implicitHeight: footerRow.implicitHeight + theme.space_3
+            Row {
+                id: footerRow
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: theme.space_2
+                spacing: theme.space_2
+                IconButton {
+                    // Ancho explícito a propósito: dentro de este `Row` —sin
+                    // Layout de por medio— el cálculo automático de
+                    // IconButton se queda corto y el texto sale sin sitio
+                    // donde dibujarse.
+                    width: 168
+                    iconName: "back"
+                    text: "Seguir editando"
+                    onClicked: {
+                        root._quitAfterClose = false;
+                        confirmDialog.close();
+                    }
+                }
+                IconButton {
+                    width: 178
+                    iconName: "trash"
+                    text: "Descartar cambios"
+                    danger: true
+                    onClicked: {
+                        confirmDialog.close();
+                        var action = root._pendingAction;
+                        root._pendingAction = null;
+                        if (!action) return;
+                        if (action.type === "tab") {
+                            root._doCloseTab(action.index);
+                        } else if (action.type === "closeFolder") {
+                            root._doCloseFolder();
+                        } else {
+                            // Sin esto, `root.close()` dispara `onClosing`
+                            // otra vez, que vuelve a ver `_dirtyCount() > 0`
+                            // —nadie había limpiado el estado sucio de las
+                            // pestañas, sólo se había decidido no guardar—
+                            // y cancela el cierre para reabrir ESTE MISMO
+                            // diálogo: un bucle donde «Descartar cambios»
+                            // no llegaba a cerrar nunca la ventana.
+                            for (var i = 0; i < openTabsModel.count; i++) {
+                                openTabsModel.setProperty(i, "dirty", false);
+                            }
+                            root.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── personalizar la apariencia del editor ───────────────────────────────
+    Dialog {
+        id: colorsDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 420
+        title: "Apariencia del editor"
+        padding: theme.space_3
+
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius
+            border.width: 1
+            border.color: theme.border_strong
+        }
+
+        contentItem: ColumnLayout {
+            spacing: theme.space_3
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Text {
+                    text: "Fuente"
+                    color: theme.ink_dim
+                    font.pixelSize: theme.small
+                    font.family: theme.ui
+                }
+                Dropdown {
+                    id: fontDropdown
+                    Layout.fillWidth: true
+                    model: app.monospaceFonts()
+                    currentIndex: Math.max(0, model.indexOf(root.fontFamily))
+                    onActivated: function(index) {
+                        root.fontFamily = model[index];
+                        root._saveColors();
+                    }
+                }
+            }
+
+            Repeater {
+                model: [
+                    { label: "Condicionales  (if · else · for · while…)", prop: "conditionalColor" },
+                    { label: "Otras palabras clave  (def · class · import…)", prop: "keywordColorValue" },
+                    { label: "Comentarios", prop: "commentColorValue" },
+                    { label: "Cadenas de texto", prop: "stringColorValue" },
+                    { label: "Números", prop: "numberColorValue" },
+                    { label: "Funciones  (nombre antes de un paréntesis)", prop: "functionColorValue" },
+                    { label: "Decoradores  (@algo)", prop: "decoratorColorValue" },
+                ]
+
+                delegate: ColumnLayout {
+                    id: colorRow
+                    Layout.fillWidth: true
+                    property string prop: modelData.prop
+                    spacing: 6
+
+                    Text {
+                        text: modelData.label
+                        color: theme.ink_dim
+                        font.pixelSize: theme.small
+                        font.family: theme.ui
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: theme.categorical
+                            delegate: Rectangle {
+                                width: 22
+                                height: 22
+                                radius: 5
+                                color: modelData
+                                border.width: root[colorRow.prop].toLowerCase() === modelData.toLowerCase() ? 2
+                                              : (swatchHover.containsMouse ? 1 : 0)
+                                border.color: theme.ink
+                                Behavior on border.width { NumberAnimation { duration: theme.fast } }
+                                MouseArea {
+                                    id: swatchHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root[colorRow.prop] = modelData;
+                                        root._saveColors();
+                                    }
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        TextField {
+                            id: hexField
+                            HoverHandler { cursorShape: Qt.IBeamCursor }
+                            Layout.preferredWidth: 92
+                            text: root[colorRow.prop]
+                            font.family: theme.mono
+                            font.pixelSize: theme.small
+                            color: theme.ink
+                            selectByMouse: true
+                            leftPadding: 8
+                            rightPadding: 8
+                            background: Rectangle {
+                                color: theme.surface
+                                radius: theme.radius_small
+                                border.width: 1
+                                border.color: hexField.activeFocus ? theme.accent : theme.border
+                            }
+                            onEditingFinished: {
+                                if (/^#[0-9a-fA-F]{6}$/.test(text)) {
+                                    root[colorRow.prop] = text;
+                                    root._saveColors();
+                                } else {
+                                    text = root[colorRow.prop];   // no era un hex válido: se descarta
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        footer: Item {
+            implicitHeight: colorsFooterRow.implicitHeight + theme.space_3
+            Row {
+                id: colorsFooterRow
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: theme.space_2
+                spacing: theme.space_2
+                IconButton {
+                    width: 150
+                    iconName: "refresh"
+                    text: "Restablecer"
+                    tip: "Volver a los colores de fábrica"
+                    onClicked: {
+                        root.conditionalColor = theme.accent;
+                        root.keywordColorValue = theme.info;
+                        root.commentColorValue = theme.positive;
+                        root.stringColorValue = theme.warning;
+                        root.numberColorValue = theme.danger;
+                        root.functionColorValue = "#B388FF";
+                        root.decoratorColorValue = "#E04A9B";
+                        root.fontFamily = "Cascadia Mono";
+                        root.fontScale = 1.0;
+                        root._saveColors();
+                    }
+                }
+                IconButton {
+                    width: 90
+                    iconName: "close"
+                    text: "Cerrar"
+                    onClicked: colorsDialog.close()
+                }
+            }
+        }
+    }
+
+    // ── renombrar símbolo (F2) ───────────────────────────────────────────────
+    // La vista previa se recalcula en cada tecla —sin `Timer` de por
+    // medio—, igual que ya hace `FileList.qml` con `findSymbols`: es una
+    // consulta de sólo lectura sobre, como mucho, un puñado de archivos ya
+    // acotados por el grafo, no un barrido del proyecto entero.
+    Dialog {
+        id: renameDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 460
+        title: "Renombrar «" + renameDialog.wordToRename + "»"
+        padding: theme.space_3
+
+        property string fromPath: ""
+        property string wordToRename: ""
+        //: lo último que contestó `app.renamePreview`, o null si aún no se
+        //: ha preguntado nada esta vez.
+        property var preview: null
+
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius
+            border.width: 1
+            border.color: theme.border_strong
+        }
+
+        onOpened: {
+            nameField.text = renameDialog.wordToRename;
+            nameField.selectAll();
+            nameField.forceActiveFocus();
+            renameDialog._refresh();
+        }
+
+        function _refresh() {
+            renameDialog.preview = app.renamePreview(
+                renameDialog.fromPath, renameDialog.wordToRename, nameField.text);
+        }
+
+        // Ningún archivo afectado puede tener cambios sin guardar: escribir
+        // encima de un archivo con una pestaña abierta y sucia dejaría esa
+        // pestaña enseñando el texto VIEJO como si nada, lista para
+        // machacar el renombrado en cuanto alguien pulsara Ctrl+S ahí.
+        readonly property var dirtyAffected: {
+            var out = [];
+            if (!renameDialog.preview || !renameDialog.preview.ok) return out;
+            var files = renameDialog.preview.files;
+            for (var i = 0; i < files.length; i++) {
+                var idx = root._tabIndexFor(files[i].path);
+                if (idx >= 0 && openTabsModel.get(idx).dirty) out.push(files[i].path);
+            }
+            return out;
+        }
+        readonly property bool canApply: renameDialog.preview && renameDialog.preview.ok
+                                         && renameDialog.dirtyAffected.length === 0
+
+        contentItem: ColumnLayout {
+            spacing: theme.space_3
+
+            TextField {
+                id: nameField
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                Layout.fillWidth: true
+                font.family: theme.mono
+                font.pixelSize: theme.body
+                color: theme.ink
+                selectByMouse: true
+                leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
+                background: Rectangle {
+                    color: theme.surface
+                    radius: theme.radius_small
+                    border.width: 1
+                    border.color: nameField.activeFocus ? theme.accent : theme.border
+                }
+                onTextChanged: renameDialog._refresh()
+                Keys.onReturnPressed: if (renameDialog.canApply) renameButton.clicked()
+            }
+
+            Text {
+                visible: renameDialog.preview !== null && !renameDialog.preview.ok
+                Layout.fillWidth: true
+                text: renameDialog.preview ? renameDialog.preview.error : ""
+                wrapMode: Text.WordWrap
+                color: theme.danger
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+
+            Text {
+                visible: renameDialog.dirtyAffected.length > 0
+                Layout.fillWidth: true
+                text: "Guarda primero — tienen cambios sin guardar: "
+                      + renameDialog.dirtyAffected.join(", ")
+                wrapMode: Text.WordWrap
+                color: theme.warning
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+
+            Text {
+                visible: renameDialog.preview !== null && renameDialog.preview.ok
+                        && renameDialog.preview.warning !== "" && renameDialog.dirtyAffected.length === 0
+                Layout.fillWidth: true
+                text: renameDialog.preview ? renameDialog.preview.warning : ""
+                wrapMode: Text.WordWrap
+                color: theme.warning
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: renameDialog.preview !== null && renameDialog.preview.ok
+                spacing: 3
+
+                Text {
+                    text: renameDialog.preview
+                          ? renameDialog.preview.total + " apariciones en "
+                            + renameDialog.preview.files.length + " archivo"
+                            + (renameDialog.preview.files.length === 1 ? "" : "s")
+                          : ""
+                    color: theme.ink_dim
+                    font.pixelSize: theme.small
+                    font.family: theme.ui
+                    font.weight: Font.DemiBold
+                }
+
+                Repeater {
+                    model: renameDialog.preview ? renameDialog.preview.files.slice(0, 12) : []
+                    delegate: RowLayout {
+                        Layout.fillWidth: true
+                        spacing: theme.space_2
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.path
+                            elide: Text.ElideMiddle
+                            color: theme.ink_faint
+                            font.pixelSize: theme.tiny
+                            font.family: theme.mono
+                        }
+                        Text {
+                            text: modelData.count
+                            color: theme.ink_faint
+                            font.pixelSize: theme.tiny
+                            font.family: theme.mono
+                        }
+                    }
+                }
+                Text {
+                    visible: renameDialog.preview && renameDialog.preview.ok
+                            && renameDialog.preview.files.length > 12
+                    text: renameDialog.preview
+                          ? "…  y " + (renameDialog.preview.files.length - 12) + " más"
+                          : ""
+                    color: theme.ink_faint
+                    font.pixelSize: theme.tiny
+                    font.family: theme.ui
+                }
+            }
+        }
+
+        footer: Item {
+            implicitHeight: renameFooterRow.implicitHeight + theme.space_3
+            Row {
+                id: renameFooterRow
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: theme.space_2
+                spacing: theme.space_2
+                IconButton {
+                    width: 110
+                    iconName: "close"
+                    text: "Cancelar"
+                    onClicked: renameDialog.close()
+                }
+                IconButton {
+                    id: renameButton
+                    width: 160
+                    text: "Renombrar"
+                    accent: true
+                    enabled: renameDialog.canApply
+                    onClicked: {
+                        var result = app.applyRename(renameDialog.fromPath,
+                                                     renameDialog.wordToRename, nameField.text);
+                        if (!result.ok) {
+                            root.flash("No se pudo renombrar: " + result.error);
+                            return;
+                        }
+                        renameDialog.close();
+                        root.flash("Renombrado en " + result.files.length + " archivo"
+                                   + (result.files.length === 1 ? "" : "s"));
+                        for (var i = 0; i < result.files.length; i++) {
+                            root._reloadIfOpen(result.files[i]);
+                        }
+                        app.projects.reindex();
+                    }
+                }
+            }
+        }
+    }
+
+    // ── mover un archivo a otra capa (menú del árbol de la izquierda) ──────
+    Dialog {
+        id: moveDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 480
+        title: "Mover «" + (moveDialog.targetPath ? moveDialog.targetPath.split("/").pop() : "") + "»"
+        padding: theme.space_3
+
+        property string targetPath: ""
+        property var preview: null
+
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius
+            border.width: 1
+            border.color: theme.border_strong
+        }
+
+        onOpened: {
+            layerField.text = "";
+            moveDialog.preview = null;
+            layerField.forceActiveFocus();
+        }
+
+        function _refresh() {
+            moveDialog.preview = layerField.text.trim() === "" ? null
+                : app.movePlan(moveDialog.targetPath, layerField.text);
+        }
+
+        // Igual que en `renameDialog`: ni el archivo que se mueve ni
+        // ninguno de los que se reescriben pueden tener una pestaña
+        // abierta y sucia — escribir encima la dejaría enseñando el
+        // texto viejo, lista para machacar el movimiento al guardar ahí.
+        readonly property var dirtyAffected: {
+            var out = [];
+            if (!moveDialog.preview || !moveDialog.preview.ok) return out;
+            var paths = [moveDialog.targetPath];
+            for (var i = 0; i < moveDialog.preview.rewrites.length; i++) {
+                paths.push(moveDialog.preview.rewrites[i].path);
+            }
+            for (var j = 0; j < paths.length; j++) {
+                var idx = root._tabIndexFor(paths[j]);
+                if (idx >= 0 && openTabsModel.get(idx).dirty && out.indexOf(paths[j]) < 0) {
+                    out.push(paths[j]);
+                }
+            }
+            return out;
+        }
+        readonly property bool canApply: moveDialog.preview && moveDialog.preview.ok
+                                         && moveDialog.dirtyAffected.length === 0
+
+        contentItem: ColumnLayout {
+            spacing: theme.space_3
+
+            Text {
+                Layout.fillWidth: true
+                text: moveDialog.targetPath
+                elide: Text.ElideMiddle
+                color: theme.ink_faint
+                font.pixelSize: theme.small
+                font.family: theme.mono
+            }
+
+            TextField {
+                id: layerField
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                Layout.fillWidth: true
+                placeholderText: "capa de destino  (p. ej. ui, core…)"
+                font.family: theme.mono
+                font.pixelSize: theme.body
+                color: theme.ink
+                selectByMouse: true
+                leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
+                background: Rectangle {
+                    color: theme.surface
+                    radius: theme.radius_small
+                    border.width: 1
+                    border.color: layerField.activeFocus ? theme.accent : theme.border
+                }
+                onTextChanged: moveDialog._refresh()
+                Keys.onReturnPressed: if (moveDialog.canApply) moveButton.clicked()
+            }
+
+            Text {
+                visible: moveDialog.preview !== null && !moveDialog.preview.ok
+                Layout.fillWidth: true
+                text: moveDialog.preview ? moveDialog.preview.error : ""
+                wrapMode: Text.WordWrap
+                color: theme.danger
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+
+            Text {
+                visible: moveDialog.dirtyAffected.length > 0
+                Layout.fillWidth: true
+                text: "Guarda primero — tienen cambios sin guardar: "
+                      + moveDialog.dirtyAffected.join(", ")
+                wrapMode: Text.WordWrap
+                color: theme.warning
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: moveDialog.preview !== null && moveDialog.preview.ok
+                spacing: 3
+
+                Text {
+                    Layout.fillWidth: true
+                    text: moveDialog.preview ? "Nueva ruta: " + moveDialog.preview.newPath : ""
+                    elide: Text.ElideMiddle
+                    color: theme.ink_dim
+                    font.pixelSize: theme.small
+                    font.family: theme.mono
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    visible: moveDialog.preview && moveDialog.preview.rewrites.length > 0
+                    text: moveDialog.preview
+                          ? moveDialog.preview.rewrites.length + " import"
+                            + (moveDialog.preview.rewrites.length === 1 ? "" : "s")
+                            + " se actualizan solos:"
+                          : ""
+                    color: theme.ink_dim
+                    font.pixelSize: theme.tiny
+                    font.family: theme.ui
+                }
+                Repeater {
+                    model: moveDialog.preview ? moveDialog.preview.rewrites.slice(0, 10) : []
+                    delegate: Text {
+                        Layout.fillWidth: true
+                        text: modelData.path + "  →  " + modelData.after.trim()
+                        elide: Text.ElideRight
+                        color: theme.positive
+                        font.pixelSize: theme.tiny
+                        font.family: theme.mono
+                    }
+                }
+                Text {
+                    visible: moveDialog.preview && moveDialog.preview.manual.length > 0
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: moveDialog.preview
+                          ? moveDialog.preview.manual.length + " archivo"
+                            + (moveDialog.preview.manual.length === 1 ? "" : "s")
+                            + " mencionan el archivo movido y NO se tocan — revísalos a "
+                            + "mano: " + moveDialog.preview.manual.join(", ")
+                          : ""
+                    color: theme.warning
+                    font.pixelSize: theme.tiny
+                    font.family: theme.ui
+                }
+            }
+        }
+
+        footer: Item {
+            implicitHeight: moveFooterRow.implicitHeight + theme.space_3
+            Row {
+                id: moveFooterRow
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: theme.space_2
+                spacing: theme.space_2
+                IconButton {
+                    width: 110
+                    iconName: "close"
+                    text: "Cancelar"
+                    onClicked: moveDialog.close()
+                }
+                IconButton {
+                    id: moveButton
+                    width: 130
+                    text: "Mover"
+                    accent: true
+                    enabled: moveDialog.canApply
+                    onClicked: {
+                        var result = app.applyMove(moveDialog.targetPath, layerField.text);
+                        if (!result.ok) {
+                            root.flash("No se pudo mover: " + result.error);
+                            return;
+                        }
+                        moveDialog.close();
+                        root.flash("Movido a " + result.newPath
+                                   + (result.manual.length > 0
+                                      ? "  ·  " + result.manual.length + " a revisar a mano"
+                                      : ""));
+                        var wasOpenIdx = root._tabIndexFor(moveDialog.targetPath);
+                        if (wasOpenIdx >= 0) root._doCloseTab(wasOpenIdx);
+                        for (var i = 0; i < result.changedPaths.length; i++) {
+                            if (result.changedPaths[i] !== result.newPath) {
+                                root._reloadIfOpen(result.changedPaths[i]);
+                            }
+                        }
+                        sidebar.reload();
+                        app.projects.reindex();
+                        if (wasOpenIdx >= 0) root.openFile(result.newPath);
+                    }
+                }
+            }
+        }
+    }
+
+    // ── nuevo archivo / nueva carpeta ────────────────────────────────────────
+    Dialog {
+        id: newEntryDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 380
+        title: newEntryDialog.mode === "folder" ? "Nueva carpeta" : "Nuevo archivo"
+        padding: theme.space_3
+
+        property string mode: "file"          // "file" | "folder"
+        property string parentFolder: ""      // ruta ya resuelta por _targetFolder()
+        property string error: ""
+
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius
+            border.width: 1
+            border.color: theme.border_strong
+        }
+
+        onOpened: {
+            entryNameField.text = "";
+            newEntryDialog.error = "";
+            entryNameField.forceActiveFocus();
+        }
+
+        contentItem: ColumnLayout {
+            spacing: theme.space_3
+
+            Text {
+                Layout.fillWidth: true
+                text: newEntryDialog.parentFolder
+                      ? "Dentro de: " + newEntryDialog.parentFolder
+                      : "En la raíz"
+                elide: Text.ElideMiddle
+                color: theme.ink_faint
+                font.pixelSize: theme.small
+                font.family: theme.mono
+            }
+
+            TextField {
+                id: entryNameField
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                Layout.fillWidth: true
+                placeholderText: newEntryDialog.mode === "folder" ? "nombre-de-carpeta" : "archivo.py"
+                font.family: theme.mono
+                font.pixelSize: theme.body
+                color: theme.ink
+                selectByMouse: true
+                leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
+                background: Rectangle {
+                    color: theme.surface
+                    radius: theme.radius_small
+                    border.width: 1
+                    border.color: entryNameField.activeFocus ? theme.accent : theme.border
+                }
+                onTextChanged: newEntryDialog.error = ""
+                Keys.onReturnPressed: if (entryNameField.text.trim() !== "") createEntryButton.clicked()
+            }
+
+            Text {
+                visible: newEntryDialog.error !== ""
+                Layout.fillWidth: true
+                text: newEntryDialog.error
+                wrapMode: Text.WordWrap
+                color: theme.danger
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+        }
+
+        footer: Item {
+            implicitHeight: newEntryFooterRow.implicitHeight + theme.space_3
+            Row {
+                id: newEntryFooterRow
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: theme.space_2
+                spacing: theme.space_2
+                IconButton {
+                    width: 100
+                    iconName: "close"
+                    text: "Cancelar"
+                    onClicked: newEntryDialog.close()
+                }
+                IconButton {
+                    id: createEntryButton
+                    width: 110
+                    text: "Crear"
+                    accent: true
+                    enabled: entryNameField.text.trim() !== ""
+                    onClicked: {
+                        var name = entryNameField.text.trim();
+                        var relPath = newEntryDialog.parentFolder
+                            ? newEntryDialog.parentFolder + "/" + name : name;
+                        var result = newEntryDialog.mode === "folder"
+                            ? app.createFolder(relPath) : app.createFile(relPath);
+                        if (!result.ok) {
+                            newEntryDialog.error = result.error;
+                            return;
+                        }
+                        newEntryDialog.close();
+                        sidebar.reload();
+                        if (!root.standalone) app.projects.reindex();
+                        if (newEntryDialog.mode === "file") root.openFile(relPath);
+                    }
+                }
+            }
+        }
+    }
+
+    // ── comandos rápidos del usuario ─────────────────────────────────────────
+    Dialog {
+        id: manageCommandsDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 420
+        title: "Comandos rápidos"
+        padding: theme.space_3
+
+        property var commands: []
+        function reload() { manageCommandsDialog.commands = app.terminalCommands(); }
+
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius
+            border.width: 1
+            border.color: theme.border_strong
+        }
+
+        onOpened: {
+            newCommandLabel.text = "";
+            newCommandText.text = "";
+        }
+
+        contentItem: ColumnLayout {
+            spacing: theme.space_3
+
+            Text {
+                visible: manageCommandsDialog.commands.length === 0
+                Layout.fillWidth: true
+                text: "Todavía no tienes ninguno propio —los de fábrica "
+                      + "(git status, git diff…) no se listan aquí, no hace "
+                      + "falta gestionarlos—."
+                wrapMode: Text.WordWrap
+                color: theme.ink_faint
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+
+            Repeater {
+                model: manageCommandsDialog.commands
+                delegate: RowLayout {
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    spacing: theme.space_2
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            elide: Text.ElideRight
+                            color: theme.ink
+                            font.pixelSize: theme.small
+                            font.family: theme.ui
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.command
+                            elide: Text.ElideRight
+                            color: theme.ink_faint
+                            font.pixelSize: theme.tiny
+                            font.family: theme.mono
+                        }
+                    }
+                    IconButton {
+                        iconName: "trash"
+                        iconSize: 13
+                        tip: "Quitar"
+                        onClicked: {
+                            app.removeTerminalCommand(index);
+                            manageCommandsDialog.reload();
+                        }
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.border }
+
+            Text {
+                text: "Añadir uno nuevo"
+                color: theme.ink_dim
+                font.pixelSize: theme.small
+                font.family: theme.ui
+                font.weight: Font.DemiBold
+            }
+            TextField {
+                id: newCommandLabel
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                Layout.fillWidth: true
+                placeholderText: "nombre  (p. ej. «pruebas rápidas»)"
+                font.family: theme.ui
+                font.pixelSize: theme.body
+                color: theme.ink
+                selectByMouse: true
+                leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
+                background: Rectangle {
+                    color: theme.surface
+                    radius: theme.radius_small
+                    border.width: 1
+                    border.color: newCommandLabel.activeFocus ? theme.accent : theme.border
+                }
+            }
+            TextField {
+                id: newCommandText
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                Layout.fillWidth: true
+                placeholderText: "comando  (p. ej. «npm test»)"
+                font.family: theme.mono
+                font.pixelSize: theme.body
+                color: theme.ink
+                selectByMouse: true
+                leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
+                background: Rectangle {
+                    color: theme.surface
+                    radius: theme.radius_small
+                    border.width: 1
+                    border.color: newCommandText.activeFocus ? theme.accent : theme.border
+                }
+                Keys.onReturnPressed: if (addCommandButton.enabled) addCommandButton.clicked()
+            }
+        }
+
+        footer: Item {
+            implicitHeight: manageCommandsFooterRow.implicitHeight + theme.space_3
+            Row {
+                id: manageCommandsFooterRow
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: theme.space_2
+                spacing: theme.space_2
+                IconButton {
+                    width: 100
+                    iconName: "close"
+                    text: "Cerrar"
+                    onClicked: manageCommandsDialog.close()
+                }
+                IconButton {
+                    id: addCommandButton
+                    width: 110
+                    text: "Añadir"
+                    accent: true
+                    enabled: newCommandLabel.text.trim() !== "" && newCommandText.text.trim() !== ""
+                    onClicked: {
+                        if (app.addTerminalCommand(newCommandLabel.text, newCommandText.text)) {
+                            newCommandLabel.text = "";
+                            newCommandText.text = "";
+                            manageCommandsDialog.reload();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        z: 50000
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: 16
+        anchors.bottomMargin: 34
+        width: toastLabel.implicitWidth + 28
+        height: 30
+        radius: theme.radius
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+        opacity: root._toastShown ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: theme.normal } }
+        Text {
+            id: toastLabel
+            anchors.centerIn: parent
+            text: root._toastText
+            color: theme.ink
+            font.pixelSize: theme.small
+            font.family: theme.ui
+        }
+    }
+
+    // Bordes para redimensionar y un marco de 1 px, sólo con la ventana sin
+    // maximizar: sin marco del sistema no habría ni lo uno ni lo otro.
+    Item {
+        anchors.fill: parent
+        z: 100000
+        visible: root.visibility === Window.Windowed && !root._maximized
+
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            border.width: 1
+            border.color: theme.border_strong
+        }
+        ResizeEdge { edges: Qt.LeftEdge; cursorShape: Qt.SizeHorCursor; x: 0; y: 8; width: 5; height: parent.height - 16 }
+        ResizeEdge { edges: Qt.RightEdge; cursorShape: Qt.SizeHorCursor; x: parent.width - 5; y: 8; width: 5; height: parent.height - 16 }
+        ResizeEdge { edges: Qt.TopEdge; cursorShape: Qt.SizeVerCursor; x: 8; y: 0; width: parent.width - 16; height: 4 }
+        ResizeEdge { edges: Qt.BottomEdge; cursorShape: Qt.SizeVerCursor; x: 8; y: parent.height - 5; width: parent.width - 16; height: 5 }
+        ResizeEdge { edges: Qt.TopEdge | Qt.LeftEdge; cursorShape: Qt.SizeFDiagCursor; x: 0; y: 0; width: 8; height: 8 }
+        ResizeEdge { edges: Qt.TopEdge | Qt.RightEdge; cursorShape: Qt.SizeBDiagCursor; x: parent.width - 8; y: 0; width: 8; height: 8 }
+        ResizeEdge { edges: Qt.BottomEdge | Qt.LeftEdge; cursorShape: Qt.SizeBDiagCursor; x: 0; y: parent.height - 8; width: 8; height: 8 }
+        ResizeEdge { edges: Qt.BottomEdge | Qt.RightEdge; cursorShape: Qt.SizeFDiagCursor; x: parent.width - 8; y: parent.height - 8; width: 8; height: 8 }
+    }
+}

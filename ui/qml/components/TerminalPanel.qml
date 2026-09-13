@@ -1,0 +1,749 @@
+// TerminalPanel.qml — una terminal de verdad, abajo del editor.
+//
+// `TerminalSession` (Python) trae lo que escribe ConPTY; `TerminalCore.js` lo
+// interpreta (colores, cursor, pantalla alternativa…); aquí se pinta en un
+// `Canvas` y se convierten ratón y teclado en lo que la shell espera.
+//
+// Además: selección con el ratón, copiar y pegar, historial con barra, Ctrl+clic
+// en una ruta de error para abrirla en el editor, y sugerencias de comandos del
+// proyecto mientras se escribe (Ctrl+Espacio las acepta).
+import QtQuick
+import QtQuick.Controls.Basic
+import chimera 1.0
+import "TerminalCore.js" as Core
+
+Item {
+    id: root
+
+    property string cwd: ""
+    //: "pwsh" · "powershell" · "cmd" · "bash"; vacío = la predeterminada.
+    property string shell: ""
+    property bool loadProfile: true
+    property bool started: false
+    //: La shell terminó (`exit`, o se cayó): la pestaña lo enseña atenuada.
+    property bool exited: false
+    //: El marco en ámbar: la terminal activa cuando hay varias a la vista.
+    property bool highlighted: false
+    property int cols: 100
+    property int rowsCount: 24
+    readonly property string shellName: session.shellName
+    property string title: ""
+
+    //: Todas las sugerencias de la carpeta (las pone `TerminalDock`).
+    property var suggestionSource: []
+
+    signal activated()
+    //: Ctrl+clic sobre `ruta:línea` en la salida.
+    signal openPathRequested(string path, int line)
+    //: Se empezó a escribir un comando: el dock carga las sugerencias.
+    signal wantsSuggestions()
+    //: Un comando enviado con Intro, para la historia de la carpeta.
+    signal commandEntered(string command)
+
+    property var emu: Core.create(100, 24)
+    property int scrollOffset: 0            // líneas por encima del final
+    property int _revision: 0               // sube con cada cambio: repinta
+
+    readonly property string fontFamily: app.terminalFontFamily()
+    readonly property int fontPx: 13
+
+    function focusInput() { keyCatcher.forceActiveFocus(); }
+
+    // Un comando como si se hubiera tecleado entero, más Intro.
+    function runCommand(command) {
+        if (!root.started) return;
+        root.scrollOffset = 0;
+        if (command.trim() !== "") root.commandEntered(command.trim());
+        root._typed = "";
+        session.write(command + "\r");
+    }
+
+    function start() {
+        if (started) return;
+        started = true;
+        exited = false;
+        if (root._sizeUsable()) {
+            root.cols = root._fitCols;
+            root.rowsCount = root._fitRows;
+        }
+        root.emu = Core.create(root.cols, root.rowsCount);
+        root.scrollOffset = 0;
+        root._clearSelection();
+        session.start(root.cwd, root.cols, root.rowsCount, root.shell, root.loadProfile);
+        root._repaint();
+    }
+
+    function stop() {
+        if (started) session.stop();
+        started = false;
+    }
+
+    function restart() {
+        root.stop();
+        root.exited = false;
+        root.start();
+    }
+
+    function clear() {
+        root.emu.scrollback = [];
+        root.scrollOffset = 0;
+        root._clearSelection();
+        session.write("\x0c");
+        root._repaint();
+    }
+
+    // ── el tamaño: las columnas y filas que caben de verdad ────────────────
+    readonly property real cellW: fm.advanceWidth("M")
+    readonly property real cellH: Math.ceil(fm.height)
+    readonly property int _margin: 6
+    readonly property int _fitCols: Math.max(10, Math.floor((width - 2 * _margin - 10) / Math.max(1, cellW)))
+    readonly property int _fitRows: Math.max(4, Math.floor((height - 2 * _margin) / Math.max(1, cellH)))
+    on_FitColsChanged: resizeTimer.restart()
+    on_FitRowsChanged: resizeTimer.restart()
+
+    // Con el panel plegado (alto 0) no se encoge la shell: al volver a abrirlo
+    // ConPTY ya habría tirado lo que no le cabía.
+    function _sizeUsable() { return root.width >= 40 && root.height >= 40; }
+
+    Timer {
+        id: resizeTimer
+        interval: 120
+        onTriggered: {
+            if (!root._sizeUsable()) return;
+            if (root._fitCols === root.cols && root._fitRows === root.rowsCount) return;
+            root.cols = root._fitCols;
+            root.rowsCount = root._fitRows;
+            root.emu.resize(root.cols, root.rowsCount);
+            if (root.started) session.resize(root.cols, root.rowsCount);
+            root._repaint();
+        }
+    }
+
+    FontMetrics {
+        id: fm
+        font.family: root.fontFamily
+        font.pixelSize: root.fontPx
+    }
+
+    // ── la salida ───────────────────────────────────────────────────────────
+    TerminalSession {
+        id: session
+        onOutput: function(text) {
+            var before = root.emu.trimmed;
+            root.emu.feed(text);
+            var replies = root.emu.takeReplies();
+            if (replies) session.write(replies);
+            // Si el historial perdió líneas por arriba, la selección se mueve con él.
+            var dropped = root.emu.trimmed - before;
+            if (dropped > 0 && root._selActive) {
+                root._selA = {line: root._selA.line - dropped, col: root._selA.col};
+                root._selB = {line: root._selB.line - dropped, col: root._selB.col};
+            }
+            if (root.emu.title !== root.title) root.title = root.emu.title;
+            if (root.scrollOffset > 0) root.scrollOffset = Math.min(root.scrollOffset, root._maxScroll());
+            root._repaint();
+        }
+        onFinished: function() {
+            root.exited = true;
+            var code = session.exitCode();
+            root.emu.feed("\r\n\x1b[90m[proceso terminado" + (code >= 0 ? " con código " + code : "")
+                          + " · Intro para reiniciar]\x1b[0m\r\n");
+            root._repaint();
+        }
+    }
+
+    function _maxScroll() { return root.emu.altActive ? 0 : root.emu.scrollback.length; }
+    function _firstVisibleLine() { return root.emu.lineCount() - root.rowsCount - root.scrollOffset; }
+
+    function _repaint() {
+        root._revision++;
+        repaintTimer.start();
+    }
+    Timer {
+        id: repaintTimer
+        interval: 16
+        onTriggered: canvas.requestPaint()
+    }
+
+    // ── selección ───────────────────────────────────────────────────────────
+    property bool _selActive: false
+    property var _selA: ({line: 0, col: 0})
+    property var _selB: ({line: 0, col: 0})
+
+    function _clearSelection() { root._selActive = false; root._repaint(); }
+    function hasSelection() {
+        return root._selActive && (root._selA.line !== root._selB.line || root._selA.col !== root._selB.col);
+    }
+    function selectedText() { return root.hasSelection() ? root.emu.selectionText(root._selA, root._selB) : ""; }
+    function copySelection() {
+        var text = root.selectedText();
+        if (text) app.copyText(text);
+        return text !== "";
+    }
+    function selectAll() {
+        root._selA = {line: 0, col: 0};
+        root._selB = {line: root.emu.lineCount() - 1, col: root.cols - 1};
+        root._selActive = true;
+        root._repaint();
+    }
+    function paste(text) {
+        if (text === undefined) text = app.clipboardText();
+        if (!text || !root.started || root.exited) return;
+        text = text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+        root.scrollOffset = 0;
+        if (text.indexOf("\r") < 0 && root._typed !== null) root._typed += text; else root._typed = null;
+        session.write(root.emu.bracketedPaste ? "\x1b[200~" + text + "\x1b[201~" : text);
+    }
+    function _cellAt(x, y) {
+        var col = Math.max(0, Math.min(root.cols - 1, Math.floor((x - root._margin) / root.cellW)));
+        var row = Math.max(0, Math.min(root.rowsCount - 1, Math.floor((y - root._margin) / root.cellH)));
+        return {line: root._firstVisibleLine() + row, col: col};
+    }
+    function _isSelected(line, col) {
+        if (!root._selActive) return false;
+        var a = root._selA, b = root._selB;
+        if (b.line < a.line || (b.line === a.line && b.col < a.col)) { var t = a; a = b; b = t; }
+        if (line < a.line || line > b.line) return false;
+        if (line === a.line && col < a.col) return false;
+        if (line === b.line && col > b.col) return false;
+        return true;
+    }
+
+    // ── autocompletado ──────────────────────────────────────────────────────
+    //: Lo tecleado desde el último Intro, o `null` si ya no se puede saber
+    //: (flechas, Tab, historial: la shell cambió la línea por su cuenta).
+    property var _typed: ""
+    property int _suggestIndex: 0
+    property bool _suggestDismissed: false
+    readonly property var _matches: {
+        root._revision;
+        var typed = root._typed;
+        if (typed === null || typed.length < 1 || root.emu.altActive) return [];
+        var low = typed.toLowerCase(), starts = [], contains = [];
+        var src = root.suggestionSource || [];
+        for (var i = 0; i < src.length; i++) {
+            var cmd = src[i].command, l = cmd.toLowerCase();
+            if (l === low) continue;
+            if (l.indexOf(low) === 0) starts.push(src[i]);
+            else if (low.length >= 2 && l.indexOf(low) > 0) contains.push(src[i]);
+        }
+        return starts.concat(contains).slice(0, 7);
+    }
+    readonly property bool suggestionsVisible: keyCatcher.activeFocus && root.started && !root.exited
+        && !root._suggestDismissed && root._matches.length > 0 && root.scrollOffset === 0
+
+    function acceptSuggestion(index) {
+        var item = root._matches[index === undefined ? root._suggestIndex : index];
+        if (!item || root._typed === null) return;
+        var erase = "";
+        for (var i = 0; i < root._typed.length; i++) erase += "\x7f";
+        session.write(erase + item.command);
+        root._typed = item.command;
+        root._suggestDismissed = true;
+    }
+
+    function _setTyped(value) {
+        var wasEmpty = !root._typed;
+        root._typed = value;
+        root._suggestIndex = 0;
+        root._suggestDismissed = false;
+        if (wasEmpty && value) root.wantsSuggestions();
+    }
+
+    // ── el dibujo ───────────────────────────────────────────────────────────
+    Rectangle {
+        anchors.fill: parent
+        color: theme.background
+        border.width: 1
+        border.color: root.highlighted ? theme.accent : theme.border
+
+        Canvas {
+            id: canvas
+            x: root._margin
+            y: root._margin
+            width: root.cols * root.cellW
+            height: root.rowsCount * root.cellH
+            renderStrategy: Canvas.Cooperative
+
+            onPaint: {
+                var ctx = getContext("2d");
+                ctx.clearRect(0, 0, width, height);
+                ctx.textBaseline = "top";
+                var emu = root.emu, cw = root.cellW, ch = root.cellH;
+                var family = "'" + root.fontFamily + "'";
+                var fonts = {};
+                function fontFor(a) {
+                    var key = a & (Core.ATTR_BOLD | Core.ATTR_ITALIC);
+                    if (!fonts[key])
+                        fonts[key] = ((a & Core.ATTR_ITALIC) ? "italic " : "") + ((a & Core.ATTR_BOLD) ? "bold " : "")
+                                     + root.fontPx + "px " + family;
+                    return fonts[key];
+                }
+                var first = root._firstVisibleLine();
+                var currentFont = "";
+                var text = "", textX = 0, textStyle = "", textAttr = 0, y = 0;
+                function flush() {
+                    if (text === "") return;
+                    var f = fontFor(textAttr);
+                    if (f !== currentFont) { ctx.font = f; currentFont = f; }
+                    ctx.fillStyle = textStyle.split("|")[0];
+                    ctx.globalAlpha = (textAttr & Core.ATTR_DIM) ? 0.55 : 1.0;
+                    ctx.fillText(text, textX, y);
+                    if (textAttr & (Core.ATTR_UNDERLINE | Core.ATTR_STRIKE)) {
+                        var wpx = text.length * cw;
+                        if (textAttr & Core.ATTR_UNDERLINE) ctx.fillRect(textX, y + ch - 2, wpx, 1);
+                        if (textAttr & Core.ATTR_STRIKE) ctx.fillRect(textX, y + ch / 2, wpx, 1);
+                    }
+                    ctx.globalAlpha = 1.0;
+                    text = "";
+                }
+                for (var r = 0; r < root.rowsCount; r++) {
+                    var line = first + r;
+                    var row = emu.rowAt(line);
+                    if (!row) continue;
+                    y = r * ch;
+                    // Fondos, en tramos del mismo color.
+                    var runStart = 0, runColor = null;
+                    for (var c = 0; c <= root.cols; c++) {
+                        var cell = c < row.length ? row[c] : null;
+                        var bgc = null;
+                        if (c < root.cols) {
+                            bgc = cell ? ((cell.a & Core.ATTR_INVERSE) ? (cell.f || theme.ink) : cell.b) : "";
+                            if (root._isSelected(line, c)) bgc = "sel";
+                            if (!bgc) bgc = null;
+                        }
+                        if (bgc !== runColor) {
+                            if (runColor) {
+                                ctx.fillStyle = runColor === "sel" ? Qt.rgba(root._accent.r, root._accent.g, root._accent.b, 0.35) : runColor;
+                                ctx.fillRect(runStart * cw, y, (c - runStart) * cw, ch);
+                            }
+                            runStart = c;
+                            runColor = bgc;
+                        }
+                    }
+                    // Texto: tramos ASCII del mismo estilo de una vez; lo demás
+                    // (iconos, acentos, emoji) celda a celda en su sitio exacto.
+                    text = "";
+                    for (var k = 0; k < row.length && k < root.cols; k++) {
+                        var cl = row[k];
+                        if (cl.w === 0 || cl.c === " " || (cl.a & Core.ATTR_HIDDEN)) { flush(); continue; }
+                        var fg = (cl.a & Core.ATTR_INVERSE) ? (cl.b || theme.background) : (cl.f || theme.ink);
+                        var style = fg + "|" + cl.a;
+                        var simple = cl.c.length === 1 && cl.c.charCodeAt(0) < 0x2500;
+                        if (!simple) {
+                            flush();
+                            var f2 = fontFor(cl.a);
+                            if (f2 !== currentFont) { ctx.font = f2; currentFont = f2; }
+                            ctx.fillStyle = fg;
+                            ctx.fillText(cl.c, k * cw, y);
+                            continue;
+                        }
+                        if (text !== "" && (style !== textStyle || textX + text.length * cw !== k * cw)) flush();
+                        if (text === "") { textX = k * cw; textStyle = style; textAttr = cl.a; }
+                        text += cl.c;
+                    }
+                    flush();
+                }
+                // El cursor: bloque con foco, marco sin él.
+                if (root.started && !root.exited && emu.cursorVisible && root.scrollOffset === 0) {
+                    var cx = emu.cx * cw, cy = emu.cy * ch;
+                    if (keyCatcher.activeFocus) {
+                        ctx.globalAlpha = 0.55;
+                        ctx.fillStyle = root._accent;
+                        ctx.fillRect(cx, cy, cw, ch);
+                        ctx.globalAlpha = 1.0;
+                    } else {
+                        ctx.strokeStyle = root._accent;
+                        ctx.lineWidth = 1;
+                        ctx.strokeRect(cx + 0.5, cy + 0.5, cw - 1, ch - 1);
+                    }
+                }
+            }
+        }
+
+        // Barra del historial: fina, y sólo cuando hay historial que mirar.
+        Rectangle {
+            id: scrollTrack
+            visible: root._maxScroll() > 0 || root.scrollOffset > 0
+            anchors.right: parent.right
+            anchors.rightMargin: 2
+            y: 4
+            width: 6
+            height: parent.height - 8
+            color: "transparent"
+            readonly property int total: root.emu.lineCount() + (root._revision * 0)
+            Rectangle {
+                width: parent.width
+                radius: 3
+                color: thumbMouse.pressed ? theme.accent : theme.border_strong
+                opacity: thumbMouse.containsMouse || thumbMouse.pressed || root.scrollOffset > 0 ? 0.9 : 0.5
+                height: Math.max(24, scrollTrack.height * root.rowsCount / Math.max(1, scrollTrack.total))
+                y: (scrollTrack.height - height)
+                   * (1 - root.scrollOffset / Math.max(1, root._maxScroll()))
+            }
+            MouseArea {
+                id: thumbMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                function _jump(mouseY) {
+                    var frac = 1 - Math.max(0, Math.min(1, mouseY / scrollTrack.height));
+                    root.scrollOffset = Math.round(frac * root._maxScroll());
+                    root._repaint();
+                }
+                onPressed: function(mouse) { _jump(mouse.y); }
+                onPositionChanged: function(mouse) { if (pressed) _jump(mouse.y); }
+            }
+        }
+
+        // El ratón: seleccionar, desplazar, Ctrl+clic en rutas, menú.
+        MouseArea {
+            anchors.fill: parent
+            anchors.rightMargin: 12
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+            hoverEnabled: true
+            cursorShape: Qt.IBeamCursor
+            property int _clicks: 0
+
+            onPressed: function(mouse) {
+                keyCatcher.forceActiveFocus();
+                if (mouse.button === Qt.RightButton) {
+                    contextMenu.popup();
+                    return;
+                }
+                if (mouse.button === Qt.MiddleButton) { root.paste(); return; }
+                var at = root._cellAt(mouse.x, mouse.y);
+                if (mouse.modifiers & Qt.ControlModifier) {
+                    var link = root.emu.linkAt(at.line, at.col);
+                    if (link) { root.openPathRequested(link.path, link.line); return; }
+                }
+                if (mouse.modifiers & Qt.ShiftModifier && root._selActive) {
+                    root._selB = at;
+                } else {
+                    root._selA = at;
+                    root._selB = at;
+                    root._selActive = true;
+                }
+                root._repaint();
+            }
+            onPositionChanged: function(mouse) {
+                if (!pressed || !(mouse.buttons & Qt.LeftButton)) return;
+                if (mouse.y < 0 && root.scrollOffset < root._maxScroll()) root.scrollOffset++;
+                else if (mouse.y > height && root.scrollOffset > 0) root.scrollOffset--;
+                root._selB = root._cellAt(mouse.x, mouse.y);
+                root._repaint();
+            }
+            onDoubleClicked: function(mouse) {
+                var at = root._cellAt(mouse.x, mouse.y);
+                var word = root.emu.wordAt(at.line, at.col);
+                if (!word) return;
+                root._selA = {line: at.line, col: word.from};
+                root._selB = {line: at.line, col: word.to};
+                root._selActive = true;
+                tripleTimer.restart();
+                root._repaint();
+            }
+            onClicked: function(mouse) {
+                if (tripleTimer.running && mouse.button === Qt.LeftButton) {
+                    var at = root._cellAt(mouse.x, mouse.y);
+                    root._selA = {line: at.line, col: 0};
+                    root._selB = {line: at.line, col: root.cols - 1};
+                    root._selActive = true;
+                    root._repaint();
+                }
+            }
+            onReleased: {
+                if (!root.hasSelection()) root._selActive = false;
+                root._repaint();
+            }
+            onWheel: function(wheel) {
+                var lines = wheel.angleDelta.y > 0 ? 3 : -3;
+                if (root.emu.altActive) {
+                    // vim, less, htop: la rueda son flechas, como en cualquier terminal.
+                    var seq = lines > 0 ? "\x1b[A" : "\x1b[B";
+                    session.write(seq + seq + seq);
+                    return;
+                }
+                root.scrollOffset = Math.max(0, Math.min(root._maxScroll(), root.scrollOffset + lines));
+                root._repaint();
+            }
+            Timer { id: tripleTimer; interval: 400 }
+        }
+
+        // El teclado.
+        Item {
+            id: keyCatcher
+            anchors.fill: parent
+            focus: true
+            onActiveFocusChanged: {
+                if (activeFocus) root.activated();
+                if (root.started && root.emu.focusEvents) session.write(activeFocus ? "\x1b[I" : "\x1b[O");
+                root._repaint();
+            }
+
+            // Casi todo va a la shell cuando la terminal tiene el foco. Se quedan
+            // en la ventana los atajos que no tienen sentido dentro de una
+            // consola: mostrar/ocultar terminal, cambiar de pestaña, los de
+            // Ctrl+Mayús (buscar en el proyecto, guardar como…), Ctrl+S y el zoom.
+            Keys.onShortcutOverride: function(event) {
+                var ctrl = event.modifiers & Qt.ControlModifier;
+                var shift = event.modifiers & Qt.ShiftModifier;
+                var k = event.key;
+                var keepInWindow = (ctrl && (k === Qt.Key_QuoteLeft || k === Qt.Key_Tab || k === Qt.Key_Backtab
+                                             || k === Qt.Key_S || k === Qt.Key_Equal || k === Qt.Key_Plus
+                                             || k === Qt.Key_Minus || k === Qt.Key_0))
+                                   || (ctrl && shift && k !== Qt.Key_C && k !== Qt.Key_V)
+                                   || ((event.modifiers & Qt.AltModifier) && k === Qt.Key_F4);
+                event.accepted = !keepInWindow;
+            }
+
+            Keys.onPressed: function(event) {
+                event.accepted = true;
+                var mods = event.modifiers;
+                var ctrl = (mods & Qt.ControlModifier) !== 0, shift = (mods & Qt.ShiftModifier) !== 0,
+                    alt = (mods & Qt.AltModifier) !== 0;
+                var key = event.key;
+
+                // Portapapeles: Ctrl+C copia si hay selección (si no, interrumpe).
+                if ((ctrl && shift && key === Qt.Key_C) || (ctrl && !shift && key === Qt.Key_C && root.hasSelection())) {
+                    root.copySelection();
+                    root._clearSelection();
+                    return;
+                }
+                if ((ctrl && key === Qt.Key_V) || (shift && key === Qt.Key_Insert)) { root.paste(); return; }
+
+                // Sugerencias.
+                if (root.suggestionsVisible) {
+                    if (ctrl && key === Qt.Key_Space) { root.acceptSuggestion(); return; }
+                    if (alt && (key === Qt.Key_Down || key === Qt.Key_Up)) {
+                        var n = root._matches.length;
+                        root._suggestIndex = (root._suggestIndex + (key === Qt.Key_Down ? 1 : n - 1)) % n;
+                        return;
+                    }
+                    if (key === Qt.Key_Escape) { root._suggestDismissed = true; return; }
+                }
+
+                // Historial de la terminal.
+                if (shift && (key === Qt.Key_PageUp || key === Qt.Key_PageDown)) {
+                    var page = root.rowsCount - 1;
+                    root.scrollOffset = Math.max(0, Math.min(root._maxScroll(),
+                        root.scrollOffset + (key === Qt.Key_PageUp ? page : -page)));
+                    root._repaint();
+                    return;
+                }
+
+                if (!root.started) return;
+                if (root.exited) {
+                    if (key === Qt.Key_Return || key === Qt.Key_Enter) root.restart();
+                    return;
+                }
+
+                var seq = root._sequenceFor(event, ctrl, shift, alt);
+                if (seq === "") return;
+                root._trackTyping(event, ctrl, alt, key);
+                if (root._selActive) root._clearSelection();
+                root.scrollOffset = 0;
+                session.write(seq);
+            }
+        }
+    }
+
+    property color _accent: theme.accent
+
+    function _trackTyping(event, ctrl, alt, key) {
+        if (key === Qt.Key_Return || key === Qt.Key_Enter) {
+            if (root._typed !== null && root._typed.trim() !== "") root.commandEntered(root._typed.trim());
+            root._typed = "";
+            root._suggestDismissed = false;
+            return;
+        }
+        if ((ctrl && key === Qt.Key_C) || key === Qt.Key_Escape) { root._typed = ""; return; }
+        if (key === Qt.Key_Backspace && !ctrl && !alt) {
+            if (root._typed) root._setTyped(root._typed.slice(0, -1));
+            return;
+        }
+        if (!ctrl && !alt && event.text.length === 1 && event.text.charCodeAt(0) >= 32) {
+            if (root._typed !== null) root._setTyped(root._typed + event.text);
+            return;
+        }
+        // Flechas, Tab, Inicio/Fin…: la shell cambia la línea y ya no se sabe qué hay.
+        if (key !== Qt.Key_Shift && key !== Qt.Key_Control && key !== Qt.Key_Alt && key !== Qt.Key_Meta)
+            root._typed = null;
+    }
+
+    // Las secuencias de xterm, con el mismo código de modificadores
+    // (1 + Mayús·1 + Alt·2 + Ctrl·4) que esperan PSReadLine y bash.
+    function _sequenceFor(event, ctrl, shift, alt) {
+        var key = event.key;
+        var mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+        var csi = "\x1b[";
+        function cursorKey(letter) {
+            if (mod > 1) return csi + "1;" + mod + letter;
+            return (root.emu.appCursor ? "\x1bO" : csi) + letter;
+        }
+        function tilde(num) { return mod > 1 ? csi + num + ";" + mod + "~" : csi + num + "~"; }
+        switch (key) {
+        case Qt.Key_Up: return cursorKey("A");
+        case Qt.Key_Down: return cursorKey("B");
+        case Qt.Key_Right: return cursorKey("C");
+        case Qt.Key_Left: return cursorKey("D");
+        case Qt.Key_Home: return cursorKey("H");
+        case Qt.Key_End: return cursorKey("F");
+        case Qt.Key_Insert: return tilde(2);
+        case Qt.Key_Delete: return tilde(3);
+        case Qt.Key_PageUp: return tilde(5);
+        case Qt.Key_PageDown: return tilde(6);
+        case Qt.Key_F1: return mod > 1 ? csi + "1;" + mod + "P" : "\x1bOP";
+        case Qt.Key_F2: return mod > 1 ? csi + "1;" + mod + "Q" : "\x1bOQ";
+        case Qt.Key_F3: return mod > 1 ? csi + "1;" + mod + "R" : "\x1bOR";
+        case Qt.Key_F4: return mod > 1 ? csi + "1;" + mod + "S" : "\x1bOS";
+        case Qt.Key_F5: return tilde(15);
+        case Qt.Key_F6: return tilde(17);
+        case Qt.Key_F7: return tilde(18);
+        case Qt.Key_F8: return tilde(19);
+        case Qt.Key_F9: return tilde(20);
+        case Qt.Key_F10: return tilde(21);
+        case Qt.Key_F11: return tilde(23);
+        case Qt.Key_F12: return tilde(24);
+        case Qt.Key_Return: case Qt.Key_Enter: return alt ? "\x1b\r" : "\r";
+        case Qt.Key_Backspace: return ctrl ? "\x08" : (alt ? "\x1b\x7f" : "\x7f");
+        case Qt.Key_Tab: return shift ? csi + "Z" : "\t";
+        case Qt.Key_Backtab: return csi + "Z";
+        case Qt.Key_Escape: return "\x1b";
+        case Qt.Key_Shift: case Qt.Key_Control: case Qt.Key_Alt: case Qt.Key_Meta: return "";
+        }
+        if (ctrl) {
+            if (key >= Qt.Key_A && key <= Qt.Key_Z) {
+                var code = String.fromCharCode(key - Qt.Key_A + 1);
+                return alt ? "\x1b" + code : code;
+            }
+            if (key === Qt.Key_Space || key === Qt.Key_2 || key === Qt.Key_At) return "\x00";
+            if (key === Qt.Key_BracketLeft) return "\x1b";
+            if (key === Qt.Key_Backslash) return "\x1c";
+            if (key === Qt.Key_BracketRight) return "\x1d";
+            if (key === Qt.Key_Slash || key === Qt.Key_Underscore) return "\x1f";
+        }
+        if (event.text === "") return "";
+        return alt ? "\x1b" + event.text : event.text;
+    }
+
+    // ── sugerencias: la ventanita encima del cursor ─────────────────────────
+    Rectangle {
+        id: suggestBox
+        visible: root.suggestionsVisible
+        z: 10
+        readonly property real cursorX: root._margin + root.emu.cx * root.cellW + (root._revision * 0)
+        readonly property real cursorY: root._margin + root.emu.cy * root.cellH + (root._revision * 0)
+        width: Math.min(root.width - 16, 560)
+        height: suggestList.contentHeight + hintRow.height + 8
+        x: Math.max(8, Math.min(root.width - width - 8, cursorX - 8))
+        y: cursorY - height - 4 > 4 ? cursorY - height - 4 : cursorY + root.cellH + 4
+        radius: theme.radius
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+
+        ListView {
+            id: suggestList
+            x: 4
+            y: 4
+            width: parent.width - 8
+            height: contentHeight
+            interactive: false
+            model: root._matches
+            delegate: Rectangle {
+                required property var modelData
+                required property int index
+                width: suggestList.width
+                height: 24
+                radius: theme.radius_small
+                color: index === root._suggestIndex ? theme.accent_soft : (rowMouse.containsMouse ? theme.raised : "transparent")
+
+                Rectangle {
+                    id: kindBadge
+                    x: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 34
+                    height: 14
+                    radius: 3
+                    color: "transparent"
+                    border.width: 1
+                    border.color: theme.border_strong
+                    Text {
+                        anchors.centerIn: parent
+                        text: ({script: "bat", node: "npm", python: "py", chimera: "rq", git: "git",
+                                build: "build", history: "usado"})[modelData.kind] || modelData.kind
+                        color: modelData.kind === "history" ? theme.accent : theme.ink_faint
+                        font.pixelSize: 9
+                        font.family: theme.ui
+                    }
+                }
+                Text {
+                    id: cmdText
+                    anchors.left: kindBadge.right
+                    anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, parent.width * 0.62)
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: modelData.label
+                    color: index === root._suggestIndex ? theme.accent : theme.ink
+                    font.pixelSize: 12
+                    font.family: root.fontFamily
+                }
+                Text {
+                    anchors.left: cmdText.right
+                    anchors.leftMargin: 10
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    horizontalAlignment: Text.AlignRight
+                    elide: Text.ElideRight
+                    text: modelData.detail
+                    color: theme.ink_faint
+                    font.pixelSize: 11
+                    font.family: theme.ui
+                }
+                MouseArea {
+                    id: rowMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: { root.acceptSuggestion(index); keyCatcher.forceActiveFocus(); }
+                }
+            }
+        }
+        Text {
+            id: hintRow
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 4
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            height: 16
+            text: "Ctrl+Espacio completar  ·  Alt+↑↓ elegir  ·  Esc cerrar"
+            color: theme.ink_faint
+            font.pixelSize: 10
+            font.family: theme.ui
+        }
+    }
+
+    ThemedMenu {
+        id: contextMenu
+        menuWidth: 240
+        itemHeight: 26
+        checkColumn: false
+        Action { property string hint: "Ctrl+C"; text: "Copiar"; enabled: root.hasSelection(); onTriggered: root.copySelection() }
+        Action { property string hint: "Ctrl+V"; text: "Pegar"; onTriggered: root.paste() }
+        Action { property string hint: ""; text: "Seleccionar todo"; onTriggered: root.selectAll() }
+        MenuLine {}
+        Action { property string hint: ""; text: "Limpiar la terminal"; onTriggered: root.clear() }
+        Action { property string hint: ""; text: "Reiniciar la terminal"; onTriggered: root.restart() }
+    }
+
+    Text {
+        anchors.centerIn: parent
+        visible: !root.started
+        text: "Sin abrir todavía."
+        color: theme.ink_faint
+        font.pixelSize: theme.small
+        font.family: theme.ui
+    }
+}

@@ -1,0 +1,33 @@
+__pycache__/
+*.pyc
+
+# build de PyInstaller e instaladores: se regeneran con commands\build.bat y
+# commands\build_installer.bat. Ya no se versionan: las versiones se reparten
+# como instalador en GitHub Releases (Losif24/chimera-releases), y el .exe
+# con sus DLLs pasaba del límite de 100 MB por archivo de GitHub.
+build/
+dist/
+*.spec
+!packaging/chimera.spec
+
+# registro y bases de datos locales: rutas de esta máquina y, si se
+# indexan otros proyectos (ChessLab, TradingTuff...), su estructura interna
+proyectos.json
+proyectos/
+
+# colores del editor: preferencia de cada usuario, no del proyecto
+editor_theme.json
+
+# última carpeta abierta en modo CODE desde la pestaña ANÁLISIS/CODE del
+# arranque: también una ruta de esta máquina, no del proyecto
+launcher_prefs.json
+
+# mapas generados de OTROS proyectos indexados con esta herramienta
+MAPA_ChessLab.md
+MAPA_TradingTuff.md
+
+# registros sueltos
+*.log
+
+# vistas previas de packaging/identidad
+packaging/identidad/_vista*

@@ -1,0 +1,103 @@
+// FilterField.qml — el buscador.  Con lupa, con botón de limpiar y con atajo.
+import QtQuick
+import QtQuick.Controls.Basic
+
+Rectangle {
+    id: field
+
+    property alias text: input.text
+    property string placeholder: "buscar…"
+    property string shortcutHint: ""
+    signal accepted()
+
+    implicitHeight: 32
+    radius: theme.radius
+    color: theme.background
+    border.width: 1
+    border.color: input.activeFocus ? theme.accent
+                : fieldHover.hovered ? theme.border_strong : theme.border
+    Behavior on border.color { ColorAnimation { duration: theme.fast } }
+
+    // El puntero de texto en TODO el recuadro, no sólo sobre las letras ya
+    // escritas: el `TextInput` de dentro sólo ocupa el hueco entre la lupa
+    // y el aspa, así que sin esto el puntero cambiaba a mitad de camino y
+    // los bordes del campo se sentían como si no fueran parte de él.  El
+    // aspa de limpiar, que se declara más abajo y queda por encima, sigue
+    // poniendo su manita: gana el hijo de más arriba, no el padre.
+    HoverHandler {
+        id: fieldHover
+        cursorShape: Qt.IBeamCursor
+    }
+
+    function focusInput() { input.forceActiveFocus(); input.selectAll(); }
+    function clear() { input.text = ""; }
+
+    Icon {
+        id: glass
+        name: "search"
+        size: 15
+        tint: input.activeFocus ? theme.accent : theme.ink_faint
+        anchors.left: parent.left
+        anchors.leftMargin: 9
+        anchors.verticalCenter: parent.verticalCenter
+    }
+
+    TextInput {
+        id: input
+        anchors.left: glass.right
+        anchors.leftMargin: 8
+        anchors.right: trailing.left
+        anchors.rightMargin: 6
+        anchors.verticalCenter: parent.verticalCenter
+        color: theme.ink
+        font.pixelSize: theme.body
+        font.family: theme.ui
+        selectByMouse: true
+        selectionColor: theme.accent
+        selectedTextColor: theme.ink_inverse
+        clip: true
+        onAccepted: field.accepted()
+
+        Text {
+            anchors.fill: parent
+            verticalAlignment: Text.AlignVCenter
+            text: field.placeholder
+            color: theme.ink_faint
+            font: input.font
+            visible: input.text === "" && !input.activeFocus
+        }
+    }
+
+    Item {
+        id: trailing
+        anchors.right: parent.right
+        anchors.rightMargin: 7
+        anchors.verticalCenter: parent.verticalCenter
+        width: 22
+        height: 22
+
+        Text {
+            anchors.centerIn: parent
+            text: field.shortcutHint
+            color: theme.ink_faint
+            font.pixelSize: theme.tiny
+            font.family: theme.mono
+            visible: input.text === "" && field.shortcutHint !== ""
+        }
+        Icon {
+            anchors.centerIn: parent
+            name: "close"
+            size: 13
+            tint: clearMouse.containsMouse ? theme.danger : theme.ink_faint
+            visible: input.text !== ""
+        }
+        MouseArea {
+            id: clearMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: input.text !== ""
+            cursorShape: Qt.PointingHandCursor
+            onClicked: field.clear()
+        }
+    }
+}

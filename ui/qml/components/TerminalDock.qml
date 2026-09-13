@@ -1,0 +1,491 @@
+// TerminalDock.qml — varias terminales abajo del editor.
+//
+// Cada una es un `TerminalPanel` con su propia shell. Se ven de una en una
+// (pestañas) o todas a la vez, lado a lado (`split`). Los paneles NO se
+// recrean al cambiar de modo: sólo cambian de sitio, así que ninguna shell
+// pierde lo que tenía en pantalla ni lo que estaba corriendo.
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Item {
+    id: root
+
+    //: Carpeta de arranque de las terminales nuevas que no piden otra.
+    property string cwd: ""
+    //: false = una a la vista, con pestañas; true = todas lado a lado.
+    property bool split: false
+    property int currentIndex: -1
+    readonly property int count: terminalsModel.count
+
+    //: Cargar el perfil de PowerShell (oh-my-posh, módulos) en las nuevas.
+    property bool loadProfile: true
+
+    //: Se cerró la última: `CodeEditor` pliega el panel.
+    signal hideRequested()
+    //: Ctrl+clic en una ruta de la salida: `CodeEditor` la abre.
+    signal openPathRequested(string path, int line)
+
+    readonly property var shells: app.terminalShells()
+
+    ListModel { id: terminalsModel }
+    property int _nextNumber: 1
+
+    function current() { return panels.itemAt(root.currentIndex); }
+
+    // El `Repeater` puede no haber creado todavía el panel de una terminal
+    // recién añadida: si no está, se reintenta al final del ciclo.
+    function _withCurrent(fn) {
+        var panel = root.current();
+        if (panel) { fn(panel); return; }
+        Qt.callLater(function() {
+            var later = root.current();
+            if (later) fn(later);
+        });
+    }
+
+    function newTerminal(folder, shell) {
+        terminalsModel.append({ number: root._nextNumber, folder: folder || "", exited: false,
+                                shell: shell || "", shellName: "" });
+        root._nextNumber++;
+        root.currentIndex = terminalsModel.count - 1;
+        root._withCurrent(function(panel) { panel.focusInput(); });
+    }
+
+    function ensureOne() {
+        if (terminalsModel.count === 0) root.newTerminal("");
+    }
+
+    function runCommand(command) {
+        root.ensureOne();
+        root._withCurrent(function(panel) {
+            panel.runCommand(command);
+            panel.focusInput();
+        });
+    }
+
+    function focusInput() { root._withCurrent(function(panel) { panel.focusInput(); }); }
+
+    function closeTerminal(index) {
+        if (index < 0 || index >= terminalsModel.count) return;
+        var panel = panels.itemAt(index);
+        if (panel) panel.stop();
+        var wasCurrent = index === root.currentIndex;
+        terminalsModel.remove(index);
+        if (terminalsModel.count === 0) {
+            root.currentIndex = -1;
+            root._nextNumber = 1;
+            root.hideRequested();
+            return;
+        }
+        if (index < root.currentIndex || root.currentIndex >= terminalsModel.count) {
+            root.currentIndex -= 1;
+        }
+        if (wasCurrent) root.focusInput();
+    }
+
+    //: Mata todas las shells: al cerrar la ventana del editor no pueden
+    //: quedarse procesos huérfanos corriendo de fondo.
+    function closeAll() {
+        for (var i = 0; i < terminalsModel.count; i++) {
+            var panel = panels.itemAt(i);
+            if (panel) panel.stop();
+        }
+        terminalsModel.clear();
+        root.currentIndex = -1;
+        root._nextNumber = 1;
+    }
+
+    function _label(folder, number, shellName) {
+        if (!folder) return (shellName || "Terminal") + " " + number;
+        var parts = folder.replace(/[\\/]+$/, "").split(/[\\/]/);
+        return parts[parts.length - 1] || folder;
+    }
+
+    // Una ruta de la salida (relativa a la carpeta de la terminal si no es
+    // absoluta) con su línea.
+    function _openPath(folder, path, line) {
+        var absolute = /^([A-Za-z]:[\\/]|[\\/])/.test(path) ? path
+                       : (folder ? folder.replace(/[\\/]+$/, "") + "/" + path.replace(/^\.[\\/]/, "") : path);
+        root.openPathRequested(absolute.replace(/\\/g, "/"), line);
+    }
+
+    // ── comandos del proyecto: la paleta ─────────────────────────────────────
+    function showCommandPalette() {
+        root.ensureOne();
+        root._withCurrent(function(panel) {
+            paletteModel.all = app.terminalSuggestions(panel.cwd, panel.shell || "pwsh");
+            paletteSearch.text = "";
+            palette.open();
+            paletteSearch.forceActiveFocus();
+        });
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // ── la fila de pestañas y mandos ─────────────────────────────────
+        // El mismo lenguaje que las pestañas de archivos: banda gris, la
+        // activa en negro con línea ámbar arriba y unida a su terminal.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 26
+            color: theme.surface
+
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+
+            ListView {
+                id: tabsList
+                anchors.left: parent.left
+                anchors.right: tools.left
+                anchors.rightMargin: theme.space_2
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                orientation: ListView.Horizontal
+                clip: true
+                model: terminalsModel
+                boundsBehavior: Flickable.StopAtBounds
+
+                delegate: Rectangle {
+                    id: tab
+                    readonly property bool current: index === root.currentIndex
+                    readonly property bool hovered: tabMouse.containsMouse || closeMouse.containsMouse
+                    // Del `implicitWidth` del texto y no del de la fila: la
+                    // fila recorta el texto con su propio ancho (bucle).
+                    width: Math.min(200, Math.max(104, tabText.implicitWidth + 62))
+                    height: tabsList.height
+                    color: tab.current ? theme.background
+                         : tab.hovered ? theme.raised : "transparent"
+                    Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                    Rectangle { visible: tab.current; width: parent.width; height: 2; color: theme.accent }
+                    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border }
+
+                    Row {
+                        id: tabRow
+                        anchors.left: parent.left
+                        anchors.leftMargin: 11
+                        anchors.right: closeBtn.left
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+
+                        Icon {
+                            name: "terminal"
+                            size: 12
+                            tint: tab.current ? theme.accent : theme.ink_faint
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            id: tabText
+                            text: root._label(model.folder, model.number, model.shellName)
+                                  + (model.exited ? "  · terminada" : "")
+                            elide: Text.ElideMiddle
+                            width: Math.min(implicitWidth, tabRow.width - 18)
+                            color: model.exited ? theme.ink_faint
+                                 : tab.current ? theme.ink
+                                 : tab.hovered ? theme.ink_dim : theme.ink_faint
+                            font.pixelSize: theme.small
+                            font.family: theme.ui
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+
+                    MouseArea {
+                        id: tabMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: function(mouse) {
+                            if (mouse.button === Qt.MiddleButton) {
+                                root.closeTerminal(index);
+                            } else {
+                                root.currentIndex = index;
+                                root.focusInput();
+                            }
+                        }
+                    }
+                    ToolTip.visible: tabMouse.containsMouse && model.folder !== ""
+                    ToolTip.delay: 600
+                    ToolTip.text: model.folder
+
+                    Rectangle {
+                        id: closeBtn
+                        anchors.right: parent.right
+                        anchors.rightMargin: 7
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 18
+                        height: 18
+                        radius: theme.radius_small
+                        opacity: (tab.current || tab.hovered) ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity { NumberAnimation { duration: theme.fast } }
+                        color: closeMouse.containsMouse ? theme.overlay : "transparent"
+
+                        Icon {
+                            anchors.centerIn: parent
+                            name: "close"
+                            size: 10
+                            tint: closeMouse.containsMouse ? theme.danger
+                                : tab.current ? theme.ink_dim : theme.ink_faint
+                        }
+                        MouseArea {
+                            id: closeMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.closeTerminal(index)
+                            ToolTip.visible: containsMouse
+                            ToolTip.delay: 500
+                            ToolTip.text: "Cerrar esta terminal (mata su proceso)"
+                        }
+                    }
+                }
+            }
+
+            Row {
+                id: tools
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                IconButton {
+                    width: 24
+                    height: 24
+                    leftPadding: 6
+                    rightPadding: 6
+                    iconSize: 13
+                    quiet: true
+                    iconName: "plus"
+                    tip: "Nueva terminal  (Ctrl+Mayús+`)"
+                    onClicked: root.newTerminal("")
+                }
+                IconButton {
+                    width: 16
+                    height: 24
+                    leftPadding: 2
+                    rightPadding: 2
+                    iconSize: 10
+                    quiet: true
+                    iconName: "chevron-down"
+                    tip: "Nueva terminal con otra shell"
+                    onClicked: shellMenu.popup()
+                }
+                IconButton {
+                    width: 24
+                    height: 24
+                    leftPadding: 6
+                    rightPadding: 6
+                    iconSize: 13
+                    quiet: true
+                    iconName: "run"
+                    tip: "Comandos del proyecto…  (scripts, npm, git, pruebas…)"
+                    onClicked: root.showCommandPalette()
+                }
+                IconButton {
+                    width: 24
+                    height: 24
+                    leftPadding: 6
+                    rightPadding: 6
+                    iconSize: 13
+                    quiet: true
+                    iconName: "split"
+                    active: root.split
+                    tip: root.split ? "Ver de una en una, con pestañas"
+                                    : "Ver todas las terminales a la vez, lado a lado"
+                    onClicked: {
+                        root.split = !root.split;
+                        root.focusInput();
+                    }
+                }
+            }
+        }
+
+        // ── las terminales ───────────────────────────────────────────────
+        Item {
+            id: body
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            Repeater {
+                id: panels
+                model: terminalsModel
+
+                delegate: TerminalPanel {
+                    readonly property real _slot: body.width / Math.max(1, terminalsModel.count)
+                    x: root.split ? Math.round(index * _slot) : 0
+                    width: root.split
+                           ? Math.round(_slot) - (index < terminalsModel.count - 1 ? 4 : 0)
+                           : body.width
+                    height: body.height
+                    visible: root.split || index === root.currentIndex
+                    cwd: model.folder || root.cwd
+                    shell: model.shell || ""
+                    loadProfile: root.loadProfile
+                    highlighted: root.split && terminalsModel.count > 1
+                                 && index === root.currentIndex
+                    onActivated: root.currentIndex = index
+                    onWantsSuggestions: suggestionSource = app.terminalSuggestions(cwd, shell || "pwsh")
+                    onCommandEntered: function(command) {
+                        app.recordTerminalCommand(cwd, command);
+                        suggestionSource = app.terminalSuggestions(cwd, shell || "pwsh");
+                    }
+                    onOpenPathRequested: function(path, line) { root._openPath(cwd, path, line); }
+                    onShellNameChanged: {
+                        if (index >= 0 && index < terminalsModel.count)
+                            terminalsModel.setProperty(index, "shellName", shellName);
+                    }
+                    onExitedChanged: {
+                        if (index >= 0 && index < terminalsModel.count)
+                            terminalsModel.setProperty(index, "exited", exited);
+                    }
+                    Component.onCompleted: start()
+                }
+            }
+        }
+    }
+
+    ThemedMenu {
+        id: shellMenu
+        menuWidth: 220
+        itemHeight: 26
+        Repeater {
+            model: root.shells
+            delegate: ThemedMenuItem {
+                required property var modelData
+                checkColumn: false
+                text: modelData.label
+                onTriggered: root.newTerminal("", modelData.id)
+            }
+        }
+    }
+
+    // La paleta: todos los comandos probables de la carpeta, con buscador.
+    Popup {
+        id: palette
+        parent: Overlay.overlay
+        modal: true
+        dim: false
+        width: Math.min(640, (parent ? parent.width : 800) - 80)
+        height: Math.min(440, paletteList.contentHeight + 64)
+        x: parent ? (parent.width - width) / 2 : 0
+        y: 80
+        padding: 8
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius
+            border.width: 1
+            border.color: theme.border_strong
+        }
+        QtObject {
+            id: paletteModel
+            property var all: []
+            readonly property var filtered: {
+                var q = paletteSearch.text.trim().toLowerCase();
+                if (!q) return all;
+                var words = q.split(/\s+/);
+                return all.filter(function(item) {
+                    var hay = (item.label + " " + item.detail).toLowerCase();
+                    for (var i = 0; i < words.length; i++) if (hay.indexOf(words[i]) < 0) return false;
+                    return true;
+                });
+            }
+        }
+        property int selected: 0
+        onOpened: selected = 0
+
+        contentItem: ColumnLayout {
+            spacing: 6
+            TextField {
+                id: paletteSearch
+                Layout.fillWidth: true
+                placeholderText: "Buscar un comando del proyecto…"
+                color: theme.ink
+                placeholderTextColor: theme.ink_faint
+                font.pixelSize: theme.body
+                font.family: theme.ui
+                background: Rectangle {
+                    implicitHeight: 32
+                    color: theme.surface
+                    radius: theme.radius_small
+                    border.width: 1
+                    border.color: paletteSearch.activeFocus ? theme.accent : theme.border
+                }
+                onTextChanged: palette.selected = 0
+                Keys.onDownPressed: palette.selected = Math.min(palette.selected + 1, paletteModel.filtered.length - 1)
+                Keys.onUpPressed: palette.selected = Math.max(palette.selected - 1, 0)
+                Keys.onReturnPressed: palette._run(palette.selected)
+                Keys.onEnterPressed: palette._run(palette.selected)
+                Keys.onEscapePressed: palette.close()
+            }
+            ListView {
+                id: paletteList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: paletteModel.filtered
+                currentIndex: palette.selected
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ThinScrollBar {}
+                delegate: Rectangle {
+                    required property var modelData
+                    required property int index
+                    width: paletteList.width
+                    height: 28
+                    radius: theme.radius_small
+                    color: index === palette.selected ? theme.accent_soft
+                         : (itemMouse.containsMouse ? theme.raised : "transparent")
+                    Text {
+                        id: paletteCmd
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, parent.width * 0.6)
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: modelData.label
+                        color: index === palette.selected ? theme.accent : theme.ink
+                        font.pixelSize: 12
+                        font.family: theme.mono
+                    }
+                    Text {
+                        anchors.left: paletteCmd.right
+                        anchors.leftMargin: 12
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignRight
+                        elide: Text.ElideRight
+                        text: modelData.detail
+                        color: theme.ink_faint
+                        font.pixelSize: 11
+                        font.family: theme.ui
+                    }
+                    MouseArea {
+                        id: itemMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: palette._run(index)
+                    }
+                }
+            }
+            Text {
+                visible: paletteModel.filtered.length === 0
+                Layout.alignment: Qt.AlignHCenter
+                text: "Nada que coincida."
+                color: theme.ink_faint
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+        }
+
+        function _run(index) {
+            var item = paletteModel.filtered[index];
+            palette.close();
+            if (item) root.runCommand(item.command);
+        }
+    }
+}

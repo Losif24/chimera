@@ -1,0 +1,2021 @@
+// EditorPane.qml — un archivo abierto: su texto, su resaltado, su
+// minimapa y su historial de deshacer, todos juntos.
+//
+// Por qué existe separado de CodeEditor.qml: con pestañas, cada archivo
+// abierto necesita su PROPIO `QTextDocument` —si dos pestañas compartieran
+// uno, cambiar de pestaña movería el cursor y el deshacer de las dos a la
+// vez, como si fueran el mismo archivo—. `CodeEditor.qml` crea uno de
+// estos por pestaña, dentro de un `StackLayout`, y sólo se ve el de la
+// pestaña activa; los demás se quedan vivos y ocultos, con su documento y
+// su deshacer intactos, listos para cuando se vuelva a esa pestaña.
+//
+// Se lee a sí mismo al nacer —`Component.onCompleted` llama a
+// `app.readFile(pane.diskPath)`— en vez de que el padre le pase el texto ya
+// leído: así abrir una pestaña es sólo añadir una fila al modelo, sin
+// coordinar el tiempo entre "cuándo existe el delegate" y "cuándo llega
+// el texto que le toca".
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import chimera 1.0
+
+Item {
+    id: pane
+
+    property string path: ""
+    //: La raíz del proyecto en el que se abrió la pestaña ("" si `path` ya es
+    //: absoluta). Leer y guardar van contra ella: cambiar de proyecto con la
+    //: pestaña abierta resolvía la ruta relativa contra el proyecto NUEVO y
+    //: guardar escribía en el archivo equivocado.
+    property string fileRoot: ""
+    //: «Nuevo archivo de texto»: todavía no existe en disco. No se lee, no se
+    //: vigila y no se autoguarda (guardaría un archivo llamado «Sin título-1»
+    //: en la carpeta del proyecto); guardar pide la ruta.
+    property bool untitled: false
+    readonly property string diskPath:
+        (pane.fileRoot === "" || /^([A-Za-z]:[\\/]|[\\/])/.test(pane.path))
+        ? pane.path : pane.fileRoot + "/" + pane.path
+    property string language: ""
+    property bool dirty: false
+    //: Los saltos de línea que traía el archivo —"CRLF", "LF" o "CR"—.  El
+    //: editor trabaja por dentro con `\n` a secas; esto es lo que hay que
+    //: devolverle al disco para no reescribir el archivo entero al guardar.
+    property string newline: "LF"
+    property bool loadError: false
+    property string errorText: ""
+    //: La huella del archivo la última vez que se leyó o se guardó.  Si la de
+    //: ahora no es ésta, algo lo tocó por fuera —otro editor, un `git
+    //: checkout`, un renombrado— y lo que hay aquí ya no es lo que hay allí.
+    property string diskStamp: ""
+    //: Cambió por fuera Y aquí hay cosas sin guardar: las dos versiones son
+    //: legítimas y sólo lo puede decidir quien escribe.
+    property bool diskConflict: false
+    property alias text: editor.text
+    // Si ÉSTA es la pestaña que se ve ahora mismo —lo pone `CodeEditor.qml`
+    // comparando su propio índice con el activo—. Sólo importa para el
+    // refresco de diagnósticos de más abajo.
+    property bool isActive: false
+
+    // Compartido entre TODAS las pestañas —viene del padre, no se guarda
+    // aquí—: la fuente y el zoom son una preferencia de quien edita, no
+    // algo que cambie de un archivo a otro.
+    property string fontFamily: "Cascadia Mono"
+    property int fontPx: 13
+    property color accentColor: "#E8B339"
+    property string conditionalColor: ""
+    property string keywordColorValue: ""
+    property string commentColorValue: ""
+    property string stringColorValue: ""
+    property string numberColorValue: ""
+    property string functionColorValue: ""
+    property string decoratorColorValue: ""
+    property bool minimapVisible: true
+    //: El arcoíris de sangría: un color de fondo por nivel de indentación.
+    property bool indentRainbow: true
+    //: Sube tras cada edición para que las columnas del arcoíris se recalculen
+    //: ya con la línea nueva maquetada (ver `guidesTimer`).
+    property int _guidesRevision: 0
+    Timer {
+        id: guidesTimer
+        interval: 30
+        onTriggered: pane._guidesRevision++
+    }
+    property bool autosaveEnabled: false
+
+    readonly property bool canUndo: editor.canUndo
+    readonly property bool canRedo: editor.canRedo
+
+    // ── dónde está el cursor, para el número de línea activo y la barra
+    // de estado. Se cuenta sobre el texto y no sobre `cursorRectangle.y` /
+    // altura de línea: el interlineado real lo fija `applyLineSpacing()`
+    // directamente sobre el `QTextDocument`, y QML no tiene ese número a
+    // mano para deshacer la cuenta al revés.
+    //: Cuánto baja el cursor al pasar de una línea a la siguiente, en píxeles.
+    //: Medido del propio editor —su alto menos el relleno, partido por las
+    //: líneas que tiene— y no reconstruido a mano: el interlineado real lo
+    //: pone `CodeHighlighter.applyLineSpacing()` sobre el `QTextDocument`, y
+    //: ni `FontMetrics` ni el alto del cursor dan ese número.
+    //: Con suelo de 1 px, y no por elegancia: mientras el archivo se carga,
+    //: `lineCount` ya vale diecisiete mil y `implicitHeight` todavía es
+    //: pequeño, así que el cociente sale casi cero. Quien lo divide para
+    //: saber cuántas líneas caben en pantalla pedía entonces cientos de miles
+    //: de renglones y la ventana se quedaba clavada al 150 % de CPU sin abrir
+    //: el archivo nunca. Un instante de tránsito, pero uno que no termina.
+    readonly property real lineHeight: editor.lineCount > 0
+        ? Math.max(1, (editor.implicitHeight - editor.topPadding
+                       - editor.bottomPadding) / editor.lineCount)
+        : Math.max(1, monoMetrics.height)
+
+    //: En qué línea está el cursor.
+    //:
+    //: Antes esto copiaba el texto desde el principio hasta el cursor y
+    //: contaba los saltos con una expresión regular: medio megabyte copiado y
+    //: recorrido EN CADA MOVIMIENTO DEL CURSOR.  Y el resultado lo leen la
+    //: columna de números y la barra de estado, así que se pagaba siempre.
+    //: El editor ya sabe a qué altura está el cursor; dividir por el paso
+    //: entre líneas da lo mismo sin tocar el texto.
+    readonly property int currentLine:
+        Math.max(1, Math.round(editor.cursorRectangle.y / pane.lineHeight) + 1)
+    readonly property int currentColumn: {
+        var pos = Math.min(editor.cursorPosition, editor.text.length);
+        var lastBreak = editor.text.lastIndexOf("\n", pos - 1);
+        return pos - lastBreak;
+    }
+
+    signal zoomInRequested()
+    signal zoomOutRequested()
+    signal saveRequested()
+
+    // ── ir a definición · buscar referencias · renombrar ──────────────────
+    // Cruzar de archivo no es cosa de esta pestaña —no sabe de las demás—,
+    // así que sólo pide: `openRequested` para saltar a OTRO archivo (si es
+    // el mismo, `jumpTo()` local basta y no hace falta pedir nada);
+    // `resultsReady` para enseñar una lista —definiciones, referencias o
+    // posibles usos— en el panel de abajo, con un pie opcional para el
+    // aviso de «esto es una conjetura»; `renameRequested` para abrir el
+    // diálogo; `notify` para un aviso corto (mismo `flash()` que ya usa
+    // "Guardado").
+    signal openRequested(string path, int line)
+    signal resultsReady(string title, var results, string footer)
+    signal renameRequested(string path, string word)
+    signal notify(string message)
+    // Guardado propio, distinto de `saveRequested`: ESE bubblea hasta
+    // `CodeEditor.save()`, que guarda la pestaña ACTIVA —correcto para
+    // Ctrl+S, pero el temporizador de autoguardado de abajo puede disparar
+    // sobre una pestaña que ya no es la activa si se cambió de pestaña
+    // mientras esperaba—. Esta señal, en cambio, lleva quién la pide: el
+    // que la escucha (`CodeEditor.qml`) guarda ESTA instancia en concreto,
+    // sea o no la que se ve ahora mismo.
+    signal autosaveRequested()
+
+    Timer {
+        id: autosaveTimer
+        interval: 1200
+        onTriggered: if (pane.dirty && !pane.untitled) pane.autosaveRequested()
+    }
+
+    // El minimapa lee de aquí, no de `editor.text` directo: es una SEGUNDA
+    // copia del documento, con su propio `CodeHighlighter` —resaltado de
+    // verdad, no rayas de mentira (ver `Minimap.qml`)—, y reasignarle el
+    // texto entero en cada tecla obligaría a rehacer ese resaltado entero
+    // en cada tecla también, con archivos grandes de sobra para notarse.
+    // El minimapa no es lo que se mira mientras se escribe, así que
+    // quedarse 200 ms por detrás del todo no lo nota nadie.
+    property string _minimapText: ""
+
+    //: Cuántas líneas puede dibujar el minimapa como mucho.
+    //:
+    //: Su letra nunca baja de 1 px y cada renglón ocupa 1,25 de esos píxeles,
+    //: así que en una columna de 600 px caben del orden de 480 líneas y NI UNA
+    //: MÁS: lo que sobra queda por debajo del borde y lo recorta el panel
+    //: (`clip: true`).  Aun así se le estaba dando el archivo entero, y con
+    //: uno de diecisiete mil líneas eso eran cinco segundos de ventana
+    //: congelada maquetando dieciséis mil quinientas líneas que nadie iba a
+    //: ver.  Con el margen de sobra por si la columna crece antes de que se
+    //: recalcule.
+    readonly property int _minimapCap:
+        Math.max(200, Math.ceil(minimap.height / 1.25) + 40)
+
+    //: Las primeras `lines` líneas de `text` — y `text` entero si tiene menos.
+    function _firstLines(text, lines) {
+        var pos = -1;
+        for (var i = 0; i < lines; i++) {
+            pos = text.indexOf("\n", pos + 1);
+            if (pos < 0) return text;
+        }
+        return text.substring(0, pos);
+    }
+
+    function _minimapSlice() {
+        return pane._firstLines(editor.text, pane._minimapCap);
+    }
+
+    // El desplazamiento de carácter donde empieza cada línea —`_offsetOfLine`
+    // lo usaba recorriendo `editor.text` ENTERO cada vez que se le
+    // preguntaba, y con un aviso del margen por cada línea, eso era tantos
+    // recorridos completos del archivo como avisos hubiera, EN CADA TECLA. Aquí se calcula una sola vez —al
+    // mismo ritmo que el minimapa, 200 ms después de dejar de escribir,
+    // que es tan rápido como hace falta para algo que de todas formas sólo
+    // se pide al abrir/guardar (ver más abajo)— y `_offsetOfLine` sólo
+    // indexa la tabla ya hecha.
+    property var _lineOffsets: [0]
+    function _recomputeLineOffsets() {
+        var lines = editor.text.split("\n");
+        var offsets = [0];
+        var acc = 0;
+        for (var i = 0; i < lines.length; i++) {
+            acc += lines[i].length + 1;
+            offsets.push(acc);
+        }
+        pane._lineOffsets = offsets;
+    }
+
+    Timer {
+        id: minimapSyncTimer
+        interval: 200
+        onTriggered: {
+            pane._minimapText = pane._minimapSlice();
+            pane._recomputeLineOffsets();
+        }
+    }
+
+    // ── margen: violaciones de capas y ciclos ────────────────────────────
+    // Sale de `app.fileDiagnostics` —el índice ya construido—, y se pide al
+    // ABRIR y al GUARDAR, nunca en cada tecla. Entre medias el margen enseña
+    // el estado del último guardado, no el del buffer a medio escribir — la
+    // única foto que tiene sentido: `fileDiagnostics` localiza la línea
+    // BUSCANDO TEXTO en el archivo del disco, así que preguntarle sobre un
+    // buffer que ha movido líneas por encima daría un número que ya no
+    // corresponde a nada.
+    //
+    // Aquí NO se pregunta por git.  El margen llevó una franja con las
+    // líneas cambiadas desde el último commit y se ha quitado: git es del
+    // apartado de ANÁLISIS —donde el historial es un dato del proyecto que
+    // se lee al indexar—, no del editor. De paso se va lo que costaba: cada
+    // apertura de pestaña y cada guardado lanzaban un `git diff` de verdad,
+    // bloqueando el hilo de la ventana mientras duraba (275 ms medidos en
+    // `MainWindow.cpp`).
+    property var diagnostics: []      //: [{line, kinds, message}]
+
+    function refreshDiagnostics() {
+        if (!pane.path || pane.untitled) { pane.diagnostics = []; return; }
+        pane.diagnostics = app.fileDiagnostics(pane.path);
+    }
+
+    // Si un reindexado llegó mientras esta pestaña NO se veía, se anota y
+    // se refresca de verdad al volver a ella —ver `onIsActiveChanged`, más
+    // abajo— en vez de en el momento.
+    property bool _diagnosticsStale: false
+
+    // El reindexado automático (cada archivo tocado en disco, no sólo el
+    // que se guarda desde aquí) puede cambiar qué es violación y qué no
+    // —mismo patrón que ya usan `CyclesExplorer.qml`/`ImpactWalker.qml`
+    // para lo mismo—: sin esto, un aviso de capas se quedaría diciendo lo
+    // de antes del último reindexado silencioso hasta la próxima vez que
+    // se guardara ESTE archivo en concreto.
+    //
+    // Sólo la pestaña ACTIVA se refresca al momento: con varias abiertas, un
+    // solo reindexado disparaba la consulta en TODAS a la vez, una detrás de
+    // otra, y el tirón se notaba más cuantas más pestañas hubiera.
+    Connections {
+        target: app.projects
+        function onSilentlyReindexed() {
+            if (pane.isActive) pane.refreshDiagnostics();
+            else pane._diagnosticsStale = true;
+        }
+    }
+
+    onIsActiveChanged: {
+        if (!pane.isActive) return;
+        if (pane._diagnosticsStale) {
+            pane._diagnosticsStale = false;
+            pane.refreshDiagnostics();
+        }
+        pane.checkDisk();
+    }
+
+    Component.onCompleted: {
+        var result = pane.untitled ? {ok: true, text: "", error: "", newline: "LF", stamp: ""}
+                                   : app.readFile(pane.diskPath);
+        pane.loadError = !result.ok;
+        pane.errorText = result.ok ? "" : result.error;
+        // `loadText` y no `editor.text = …`: mete el texto y el interlineado
+        // en la misma pasada. Ver el porqué en `highlighter.py`.
+        pane.newline = result.newline || "LF";
+        pane.diskStamp = result.stamp || "";
+        highlighter.loadText(result.ok ? result.text : "");
+        // Al principio del archivo, no al final.  `loadText` escribe con un
+        // cursor y lo deja donde termina de escribir: sin esto, abrir un
+        // archivo dejaba el cursor en la última línea —la barra de estado
+        // decía «Ln 17248» nada más abrir— y el editor daba por visitado
+        // todo el documento.
+        editor.cursorPosition = 0;
+        pane.dirty = false;
+        pane._recomputeLineOffsets();
+        pane.refreshDiagnostics();
+        // El minimapa, un fotograma después.  Es una SEGUNDA copia del
+        // documento entero, con su propio resaltado, y llenarla aquí mismo
+        // significa que el archivo no aparece hasta que también ella está
+        // maquetada: en uno de diecisiete mil líneas son tres segundos de
+        // ventana en blanco de más, y el minimapa no es lo que se mira al
+        // abrir un archivo. Un fotograma no lo nota nadie en uno normal.
+        minimapFirstFill.start();
+    }
+
+    Timer {
+        id: minimapFirstFill
+        interval: 0
+        onTriggered: pane._minimapText = pane._minimapSlice()
+    }
+
+    // ── ¿lo han tocado por fuera? ────────────────────────────────────────
+    // Se pregunta al volver a esta pestaña y al volver a la ventana, que son
+    // los dos momentos en que puede haber pasado algo mientras no se miraba.
+    // No con un vigilante permanente: son dos `stat()` en el instante justo,
+    // frente a un hilo escuchando el sistema de archivos para el 99 % de los
+    // ratos en que no cambia nada.
+    function checkDisk() {
+        if (!pane.path || pane.untitled || pane.loadError || pane.diskConflict) return;
+        var ahora = app.fileStamp(pane.diskPath);
+        if (ahora === "" || ahora === pane.diskStamp) return;
+        // Limpio: no hay nada que perder, se recarga y ya. Es lo que hace
+        // cualquier editor, y lo contrario —dejar a la vista un archivo que
+        // en disco ya no existe así— es peor que el parpadeo de recargarlo.
+        if (!pane.dirty) {
+            pane.reload();
+            pane.notify("Recargado: había cambiado en disco");
+            return;
+        }
+        pane.diskConflict = true;
+    }
+
+    //: «Me quedo con lo mío»: no guarda nada todavía —eso sigue siendo
+    //: Ctrl+S—, sólo acepta la versión de disco como conocida para que el
+    //: aviso no vuelva a saltar por el mismo cambio.
+    function keepMine() {
+        pane.diskConflict = false;
+        pane.diskStamp = app.fileStamp(pane.diskPath);
+    }
+
+    function undo() { editor.undo(); }
+    function redo() { editor.redo(); }
+    function focusEditor() { editor.forceActiveFocus(); }
+
+    // Vuelve a leer el archivo del disco y sustituye el texto — para cuando
+    // algo AJENO a este editor lo cambió por debajo (un renombrado, por
+    // ejemplo). Sólo se llama sobre una pestaña que ya se sabe LIMPIA
+    // —`renameDialog`, el único que la llama hoy, se niega a renombrar si
+    // hay algo sin guardar de por medio—: esto no avisa antes de tirar
+    // cambios, los tiraría sin más.
+    function reload() {
+        if (pane.untitled) return;
+        var result = app.readFile(pane.diskPath);
+        if (!result.ok) return;
+        // Por el mismo camino que al abrir —y no `editor.text = …` a secas,
+        // que dejaba el archivo recargado sin interlineado hasta la próxima
+        // vez que algo lo reaplicara.
+        pane.newline = result.newline || "LF";
+        pane.diskStamp = result.stamp || "";
+        pane.diskConflict = false;
+        highlighter.loadText(result.text);
+        editor.cursorPosition = 0;
+        pane.dirty = false;
+        pane._minimapText = pane._minimapSlice();
+        pane._recomputeLineOffsets();
+        pane.refreshDiagnostics();
+    }
+
+    // El desplazamiento de carácter donde empieza una línea (1-indexada).
+    // Compartido por `jumpTo()` —saltar el cursor ahí— y por los avisos del
+    // margen —saber a qué altura en píxeles pintar cada uno—, que antes
+    // cada uno hacía su propia cuenta por separado. Lee `_lineOffsets`
+    // —ver el porqué junto a `minimapSyncTimer`— y sólo recorre el texto a
+    // mano si de verdad hace falta: una línea más allá de lo que la tabla
+    // llegó a ver la última vez que se recalculó, dentro de la ventana de
+    // 200 ms en la que puede haber quedado corta.
+    function _offsetOfLine(line) {
+        var offsets = pane._lineOffsets;
+        if (line - 1 < offsets.length) return Math.min(offsets[line - 1], editor.text.length);
+        var lines = editor.text.split("\n");
+        var offset = 0;
+        for (var i = 0; i < line - 1 && i < lines.length; i++) offset += lines[i].length + 1;
+        return Math.min(offset, editor.text.length);
+    }
+
+    // La altura en píxeles de una línea, en las coordenadas del MARGEN
+    // —no las de `editor`—: el `+8` es el mismo que ya usa el tramo que
+    // resalta la línea activa un poco más abajo (`editor.cursorRectangle.y
+    // + 8`), y tiene que ser el mismo número o los avisos del margen
+    // saldrían a una altura distinta a la de esa franja.
+    //
+    // Aritmética y no `editor.positionToRectangle()`, que era lo que había:
+    // esa función le pregunta al documento por la posición de un carácter, y
+    // cada llamada vive dentro de un ENLACE que se reevalúa cada vez que la
+    // maquetación cambia. Con mil quinientas marcas en el margen —las tenía
+    // `MainWindow.cpp`— eso eran mil quinientas
+    // consultas al documento en cada pasada de maquetación,
+    // mientras el archivo todavía se estaba maquetando. La ventana se quedaba
+    // al 150 % de CPU sin llegar a abrir el archivo NUNCA. Multiplicar por el
+    // paso entre líneas da el mismo número sin preguntar nada, y de paso
+    // garantiza que las marcas caen exactamente donde los números.
+    function _yForLine(line) {
+        return 8 + (line - 1) * pane.lineHeight;
+    }
+
+    // Saltar a la línea de un símbolo del esquema, con la línea centrada
+    // en vez de justo en el borde.
+    function jumpTo(line) {
+        editor.forceActiveFocus();
+        editor.cursorPosition = pane._offsetOfLine(line);
+        var rect = editor.positionToRectangle(editor.cursorPosition);
+        body.contentY = Math.max(0, Math.min(body.contentHeight - body.height,
+                                              rect.y - body.height / 2));
+    }
+
+    // Salta si el destino es ESTE archivo; si es otro, lo pide fuera —esta
+    // pestaña no sabe abrir ni cambiar a otras—.
+    function _goTo(path, line) {
+        if (path === pane.path) pane.jumpTo(line);
+        else pane.openRequested(path, line);
+    }
+
+    // Las tres acciones de abajo se piden con una posición —del clic
+    // derecho— o sin ella —F12/Mayús+F12/F2, sobre donde esté el cursor
+    // ahora—; esto reúne en un sitio la regla «sin posición, la de
+    // siempre», que las tres repetían igual.
+    function _wordNear(pos) {
+        return pane._wordAt(pos === undefined ? editor.cursorPosition : pos);
+    }
+
+    // ── ir a definición (F12 · menú del botón derecho) ─────────────────────
+    // Sin adivinar cuando hay más de una: dos clases sin relación con un
+    // método del mismo nombre nunca han sido «la misma cosa», así que aquí
+    // se enseñan las dos —en el panel de abajo, igual que las referencias—
+    // y se deja elegir en vez de saltar a la primera.
+    function goToDefinition(pos) {
+        var word = pane._wordNear(pos);
+        if (!word) return;
+        var candidates = app.definitionsOf(pane.path, word);
+        if (candidates.length === 0) {
+            pane.notify("Sin definición conocida para «" + word + "»");
+        } else if (candidates.length === 1) {
+            pane._goTo(candidates[0].path, candidates[0].line);
+        } else {
+            var results = candidates.map(function(c) {
+                return { path: c.path, line: c.line,
+                         text: c.sig || (c.kind + "  " + c.name), isDefinition: true };
+            });
+            pane.resultsReady("¿Cuál «" + word + "»?  (" + candidates.length + " definiciones)", results, "");
+        }
+    }
+
+    // ── buscar referencias (Mayús+F12) ─────────────────────────────────────
+    function findReferences(pos) {
+        var word = pane._wordNear(pos);
+        if (!word) return;
+        var results = app.referencesOf(pane.path, word);
+        if (results.length === 0) {
+            pane.notify("Sin referencias seguras de «" + word + "» — o el nombre "
+                        + "es ambiguo y no se ha pedido desde su definición");
+            return;
+        }
+        pane.resultsReady(results.length + " referencias a «" + word + "»", results, "");
+    }
+
+    // ── posibles usos de un método (heurística, Ctrl+F12) ──────────────────
+    // Sólo tiene sentido cuando la palabra resuelve a UNA definición
+    // concreta —si es ambigua, «ir a definición» ya enseña las candidatas
+    // y hay que elegir una primero—: sin eso no habría de qué clase buscar
+    // construcciones. Cada resultado se marca con «?» en vez del rombo de
+    // una referencia segura, y el pie deja clarísimo que es una conjetura.
+    function possibleUses(pos) {
+        var word = pane._wordNear(pos);
+        if (!word) return;
+        var candidates = app.definitionsOf(pane.path, word);
+        if (candidates.length !== 1) {
+            pane.notify(candidates.length === 0
+                ? "Sin definición conocida para «" + word + "»"
+                : "«" + word + "» es ambiguo — ve primero a la definición que quieres (F12) y pide esto desde ahí");
+            return;
+        }
+        var results = app.possibleMethodUses(candidates[0].path, word);
+        if (results.length === 0) {
+            pane.notify("Sin usos posibles de «" + word + "» — ni siquiera con la heurística");
+            return;
+        }
+        var marked = results.map(function(r) {
+            return { path: r.path, line: r.line, text: r.text,
+                     badge: r.isDefinition ? "◆" : "?",
+                     badgeColor: r.isDefinition ? theme.accent : theme.warning };
+        });
+        pane.resultsReady("¿Posibles usos de «" + word + "»?  (" + results.length + ")", marked,
+                          "Conjetura, no un hecho verificado: puede fallar con una variable "
+                          + "reasignada, una subclase, u otra clase con un método igual que "
+                          + "también se construya en el mismo archivo.");
+    }
+
+    // ── renombrar símbolo (F2) ──────────────────────────────────────────────
+    // Sólo pide abrir el diálogo con la palabra: el diálogo mismo (en
+    // `CodeEditor.qml`, que es quien tiene sitio para un `Dialog` de
+    // verdad) es quien llama a `renamePreview`/`applyRename` con
+    // `pane.path` como el archivo desde el que se pidió.
+    function renameSymbol(pos) {
+        var word = pane._wordNear(pos);
+        if (word) pane.renameRequested(pane.path, word);
+    }
+
+    // ── la llave que hace pareja con la que está junto al cursor ──────────
+    // Deliberadamente un escaneo simple del texto, sin distinguir si una
+    // llave vive dentro de una cadena o un comentario: el 99 % de las
+    // veces que se usa esto es sobre código de verdad, y el escaneo
+    // simple ya acierta ahí.
+    readonly property string _open: "([{"
+    readonly property string _close: ")]}"
+    readonly property string _quoteChars: "\"'`"
+    readonly property string _indentUnit: "    "
+    property int cursorBracket: _bracketNear(editor.cursorPosition)
+    property int matchedBracket: cursorBracket >= 0 ? _matchBracket(cursorBracket) : -1
+
+    // Enlace declarativo, no `TextEdit.onCursorPositionChanged` —igual que
+    // `cursorBracket`, un renglón más arriba, que sí se refresca en cada
+    // movimiento del cursor por este mismo camino—: por la razón que sea,
+    // el handler de señal directo del `TextEdit` no llegaba a dispararse.
+    // Sin guion bajo delante a propósito: un nombre que empieza por `_`
+    // no genera de forma fiable su `onXxxChanged` —ahí es donde estaba
+    // el problema de verdad—.
+    property int completionCursorWatch: editor.cursorPosition
+    onCompletionCursorWatchChanged: pane._updateCompletion()
+
+    function _bracketNear(pos) {
+        var t = editor.text;
+        if (pos < t.length && (_open + _close).indexOf(t.charAt(pos)) >= 0) return pos;
+        if (pos > 0 && (_open + _close).indexOf(t.charAt(pos - 1)) >= 0) return pos - 1;
+        return -1;
+    }
+    function _matchBracket(pos) {
+        var t = editor.text;
+        var ch = t.charAt(pos);
+        var oi = _open.indexOf(ch);
+        if (oi >= 0) {
+            var close = _close.charAt(oi), depth = 1;
+            for (var i = pos + 1; i < t.length; i++) {
+                if (t.charAt(i) === ch) depth++;
+                else if (t.charAt(i) === close && --depth === 0) return i;
+            }
+            return -1;
+        }
+        var ci = _close.indexOf(ch);
+        if (ci >= 0) {
+            var open = _open.charAt(ci), depth2 = 1;
+            for (var j = pos - 1; j >= 0; j--) {
+                if (t.charAt(j) === ch) depth2++;
+                else if (t.charAt(j) === open && --depth2 === 0) return j;
+            }
+        }
+        return -1;
+    }
+
+    // ── comodidad al escribir: sangría automática, pares que se cierran
+    // solos, mover/duplicar/comentar línea ── Toda esta aritmética de
+    // posiciones se probó aparte, con Node, antes de tocar este archivo
+    // —no hay forma de comprobarla en caliente aquí—: el prototipo y sus
+    // pruebas quedaron fuera del proyecto, en el scratchpad de la sesión
+    // que lo escribió, pero el porqué de cada rareza (como el `lastChar
+    // === ""` de `_handleNewline`) se queda aquí, en el sitio que
+    // importa.
+
+    // Los límites de la línea que contiene `pos` —para sangrar al pulsar
+    // Intro y para Inicio inteligente—. Distinto de `_linesInRange`, más
+    // abajo: ésa opera sobre un TRAMO (una selección de varias líneas),
+    // ésta sobre una sola posición.
+    function _lineBounds(pos) {
+        var t = editor.text;
+        var start = t.lastIndexOf("\n", pos - 1) + 1;
+        var end = t.indexOf("\n", pos);
+        if (end < 0) end = t.length;
+        return { start: start, end: end };
+    }
+
+    function _indentOf(lineText) {
+        var m = lineText.match(/^[ \t]*/);
+        return m ? m[0] : "";
+    }
+
+    // Todas las líneas COMPLETAS que toca el tramo [start,end) —para
+    // indentar, comentar, duplicar o mover un bloque—. Si `end` cae justo
+    // al principio de una línea (se arrastró la selección hasta el borde
+    // izquierdo de la siguiente sin coger ni un carácter suyo), esa línea
+    // se deja fuera: es lo que espera cualquiera que haya seleccionado
+    // "hasta el principio de la de abajo" sin querer tocarla también.
+    function _linesInRange(start, end) {
+        var t = editor.text;
+        var lineStart = t.lastIndexOf("\n", start - 1) + 1;
+        var lineEnd = end;
+        if (end > start && t.charAt(end - 1) === "\n") lineEnd = end - 1;
+        var real = t.indexOf("\n", lineEnd);
+        lineEnd = real < 0 ? t.length : real;
+        return { start: lineStart, end: lineEnd };
+    }
+
+    // ── Tab/Mayús+Tab con selección: indentar/desindentar el bloque ───────
+    function indentBlock() {
+        var hasSel = editor.selectionStart !== editor.selectionEnd;
+        var origPos = editor.cursorPosition;
+        var range = pane._linesInRange(hasSel ? editor.selectionStart : origPos,
+                                        hasSel ? editor.selectionEnd : origPos);
+        var slice = editor.text.substring(range.start, range.end);
+        var out = slice.split("\n").map(function(l) { return pane._indentUnit + l; }).join("\n");
+        editor.remove(range.start, range.end);
+        editor.insert(range.start, out);
+        if (hasSel) editor.select(range.start, range.start + out.length);
+        else editor.cursorPosition = origPos + pane._indentUnit.length;
+    }
+
+    function outdentBlock() {
+        var hasSel = editor.selectionStart !== editor.selectionEnd;
+        var origPos = editor.cursorPosition;
+        var range = pane._linesInRange(hasSel ? editor.selectionStart : origPos,
+                                        hasSel ? editor.selectionEnd : origPos);
+        var slice = editor.text.substring(range.start, range.end);
+        var lines = slice.split("\n");
+        var cutFirst = 0;
+        var out = lines.map(function(l, i) {
+            var m = l.match(/^(?: {1,4}|\t)/);
+            var cut = m ? m[0].length : 0;
+            if (i === 0) cutFirst = cut;
+            return l.slice(cut);
+        }).join("\n");
+        editor.remove(range.start, range.end);
+        editor.insert(range.start, out);
+        if (hasSel) editor.select(range.start, range.start + out.length);
+        else editor.cursorPosition = Math.max(range.start, origPos - cutFirst);
+    }
+
+    // ── duplicar línea (Ctrl+D) ─────────────────────────────────────────
+    function duplicateLine() {
+        var hasSel = editor.selectionStart !== editor.selectionEnd;
+        var origPos = editor.cursorPosition;
+        var range = pane._linesInRange(hasSel ? editor.selectionStart : origPos,
+                                        hasSel ? editor.selectionEnd : origPos);
+        var block = editor.text.substring(range.start, range.end);
+        editor.insert(range.end, "\n" + block);
+        var shift = block.length + 1;
+        if (hasSel) editor.select(range.start + shift, range.start + shift + block.length);
+        else editor.cursorPosition = origPos + shift;
+    }
+
+    // ── mover línea arriba/abajo (Alt+↑/↓) ──────────────────────────────
+    function _swapLines(dir) {
+        var hasSel = editor.selectionStart !== editor.selectionEnd;
+        var pos = editor.cursorPosition;
+        var t = editor.text;
+        var range = pane._linesInRange(hasSel ? editor.selectionStart : pos,
+                                        hasSel ? editor.selectionEnd : pos);
+        if (dir < 0) {
+            if (range.start === 0) return;                  // ya está arriba del todo
+            var prevStart = t.lastIndexOf("\n", range.start - 2) + 1;
+            var block = t.substring(range.start, range.end);
+            var prevLine = t.substring(prevStart, range.start - 1);
+            editor.remove(prevStart, range.end);
+            editor.insert(prevStart, block + "\n" + prevLine);
+            if (hasSel) editor.select(prevStart, prevStart + block.length);
+            else editor.cursorPosition = pos + (prevStart - range.start);
+        } else {
+            // `range.end + 1 >= length` cubre DOS casos a la vez: ya es la
+            // última línea, o la "línea siguiente" no es más que el final
+            // del archivo tras un salto ya al final — no hay nada de
+            // verdad que intercambiar en ninguno de los dos.
+            if (range.end + 1 >= t.length) return;
+            var nextEnd = t.indexOf("\n", range.end + 1);
+            if (nextEnd < 0) nextEnd = t.length;
+            var block2 = t.substring(range.start, range.end);
+            var nextLine = t.substring(range.end + 1, nextEnd);
+            editor.remove(range.start, nextEnd);
+            editor.insert(range.start, nextLine + "\n" + block2);
+            var shift2 = nextLine.length + 1;
+            if (hasSel) editor.select(range.start + shift2, range.start + shift2 + block2.length);
+            else editor.cursorPosition = pos + shift2;
+        }
+    }
+    function moveLineUp() { pane._swapLines(-1); }
+    function moveLineDown() { pane._swapLines(1); }
+
+    // ── comentar/descomentar (Ctrl+/) ───────────────────────────────────
+    // El token —"//", "#"...— sale de `LanguageSpec.line_comment`, el
+    // mismo dato que ya decide todo lo demás por lenguaje: no una tabla
+    // nueva en QML que se puede desalinear de la de verdad.
+    property string _lineCommentToken: ""
+    property string _lineCommentForLang: ""
+    function _ensureCommentToken() {
+        if (pane._lineCommentForLang !== pane.language) {
+            pane._lineCommentForLang = pane.language;
+            pane._lineCommentToken = pane.language ? app.lineCommentFor(pane.language) : "";
+        }
+    }
+
+    function toggleComment() {
+        pane._ensureCommentToken();
+        var token = pane._lineCommentToken;
+        if (!token) return;
+        var hasSel = editor.selectionStart !== editor.selectionEnd;
+        var origPos = editor.cursorPosition;
+        var range = pane._linesInRange(hasSel ? editor.selectionStart : origPos,
+                                        hasSel ? editor.selectionEnd : origPos);
+        var slice = editor.text.substring(range.start, range.end);
+        var lines = slice.split("\n");
+        var prefix = token + " ";
+        var nonBlank = lines.filter(function(l) { return l.trim().length > 0; });
+        var allCommented = nonBlank.length > 0 && nonBlank.every(function(l) {
+            return l.trim().indexOf(token) === 0;
+        });
+
+        var out;
+        if (allCommented) {
+            out = lines.map(function(l) {
+                var idx = l.indexOf(token);
+                if (idx < 0) return l;
+                var rest = l.slice(idx + token.length);
+                if (rest.charAt(0) === " ") rest = rest.slice(1);
+                return l.slice(0, idx) + rest;
+            }).join("\n");
+        } else {
+            out = lines.map(function(l) {
+                if (l.trim().length === 0) return l;
+                var indent = pane._indentOf(l);
+                return indent + prefix + l.slice(indent.length);
+            }).join("\n");
+        }
+
+        editor.remove(range.start, range.end);
+        editor.insert(range.start, out);
+        if (hasSel) editor.select(range.start, range.start + out.length);
+        else editor.cursorPosition = Math.max(range.start, origPos + (out.length - slice.length));
+    }
+
+    // ── pares que se cierran solos: ( [ { " ' ` ─────────────────────────
+    function _closerFor(ch) {
+        var idx = pane._open.indexOf(ch);
+        if (idx >= 0) return pane._close.charAt(idx);
+        if (pane._quoteChars.indexOf(ch) >= 0) return ch;
+        return "";
+    }
+
+    function _handleAutoPair(ch) {
+        var hasSelection = editor.selectionStart !== editor.selectionEnd;
+        var closer = pane._closerFor(ch);
+
+        // Selección activa + carácter de apertura: envuelve la selección
+        // entera («foo» → «(foo)»), no la sustituye — el gesto que
+        // cualquiera espera al escribir un paréntesis o una comilla con
+        // algo seleccionado.
+        if (hasSelection && closer !== "") {
+            var start = editor.selectionStart, end = editor.selectionEnd;
+            var selected = editor.text.substring(start, end);
+            editor.remove(start, end);
+            editor.insert(start, ch + selected + closer);
+            editor.select(start + 1, start + 1 + selected.length);
+            return true;
+        }
+        if (hasSelection) return false;
+
+        var pos = editor.cursorPosition;
+        var before = pos > 0 ? editor.text.charAt(pos - 1) : "";
+        var after = pos < editor.text.length ? editor.text.charAt(pos) : "";
+        var isWord = /[A-Za-z0-9_]/;
+
+        // Escribir el cierre justo delante del que ya se auto-insertó:
+        // pasa por encima en vez de duplicarlo.
+        if ((pane._quoteChars.indexOf(ch) >= 0 || pane._close.indexOf(ch) >= 0) && after === ch) {
+            editor.cursorPosition = pos + 1;
+            return true;
+        }
+        if (closer === "") return false;              // un cierre suelto sin pareja: nada especial
+        if (isWord.test(after)) return false;          // justo delante de una palabra: no envolver a medias
+        if (pane._quoteChars.indexOf(ch) >= 0 && isWord.test(before)) return false;  // apóstrofo tras palabra
+
+        editor.insert(pos, ch + closer);
+        editor.cursorPosition = pos + 1;
+        return true;
+    }
+
+    function _handlePairBackspace() {
+        if (editor.selectionStart !== editor.selectionEnd) return false;
+        var pos = editor.cursorPosition;
+        if (pos <= 0 || pos >= editor.text.length) return false;
+        var before = editor.text.charAt(pos - 1);
+        var after = editor.text.charAt(pos);
+        var oi = pane._open.indexOf(before);
+        var isBracketPair = oi >= 0 && pane._close.charAt(oi) === after;
+        var isQuotePair = pane._quoteChars.indexOf(before) >= 0 && after === before;
+        if (isBracketPair || isQuotePair) {
+            editor.remove(pos - 1, pos + 1);
+            // Explícito y no fiado de dónde deja el cursor `remove()` por
+            // su cuenta —mismo criterio que el resto de estas funciones—.
+            editor.cursorPosition = pos - 1;
+            return true;
+        }
+        return false;
+    }
+
+    // ── Intro: mantiene la sangría, la aumenta tras abrir bloque ────────
+    function _handleNewline() {
+        var pos = editor.cursorPosition;
+        if (editor.selectionStart !== editor.selectionEnd) {
+            pos = editor.selectionStart;
+            editor.remove(editor.selectionStart, editor.selectionEnd);
+        }
+        var bounds = pane._lineBounds(pos);
+        var before = editor.text.substring(bounds.start, pos);
+        var trimmedBefore = before.replace(/[ \t]+$/, "");
+        var indent = pane._indentOf(before);
+        var lastChar = trimmedBefore.charAt(trimmedBefore.length - 1);
+        var afterChar = pos < editor.text.length ? editor.text.charAt(pos) : "";
+
+        // `"abc".indexOf("")` da 0 en JS —una cadena vacía "encaja" en
+        // cualquier posición—, así que sin el `lastChar === ""` de
+        // delante, el cursor al principio de una línea (nada antes que
+        // recortar) se leía como si estuviera detrás de un `(` y añadía
+        // sangría de más sin que nadie hubiera abierto nada.
+        var openIdx = lastChar === "" ? -1 : pane._open.indexOf(lastChar);
+        var closesRightHere = openIdx >= 0 && pane._close.charAt(openIdx) === afterChar;
+        var opensBlock = openIdx >= 0 || (pane.language === "Python" && lastChar === ":");
+
+        if (closesRightHere) {
+            // `{|}` recién autocerrado: parte en tres líneas, con el
+            // cierre dedentado a como estaba la línea de arriba.
+            var inner = indent + pane._indentUnit;
+            editor.insert(pos, "\n" + inner + "\n" + indent);
+            editor.cursorPosition = pos + 1 + inner.length;
+            return;
+        }
+        var nextIndent = opensBlock ? indent + pane._indentUnit : indent;
+        editor.insert(pos, "\n" + nextIndent);
+        editor.cursorPosition = pos + 1 + nextIndent.length;
+    }
+
+    // ── Inicio inteligente: primero al primer carácter no en blanco,
+    // otra vez a la columna 0 ──────────────────────────────────────────
+    function _smartHome(extend) {
+        var pos = editor.cursorPosition;
+        var bounds = pane._lineBounds(pos);
+        var line = editor.text.substring(bounds.start, bounds.end);
+        var firstNonBlank = bounds.start + pane._indentOf(line).length;
+        var target = pos === firstNonBlank ? bounds.start : firstNonBlank;
+        if (extend) editor.moveCursorSelection(target, TextEdit.SelectCharacters);
+        else editor.cursorPosition = target;
+    }
+
+    // ── buscar y reemplazar dentro del archivo (Ctrl+F) ─────────────────
+    // Aparte del buscador de proyecto (Ctrl+Mayús+F, `CodeEditor.qml`):
+    // ése busca en TODOS los archivos y no toca el cursor; esto busca en
+    // ÉSTE, con la barra flotando encima del propio editor.
+    property bool findVisible: false
+    property string findQuery: ""
+    //: Lo lee `_recomputeFindMatches` desde siempre; hasta ahora NADIE lo
+    //: escribía —ni un botón, ni un atajo—, así que buscar era siempre
+    //: insensible a mayúsculas y este interruptor era una promesa muerta.
+    //: Ahora lo cambia el botón «Aa» de la barra de búsqueda.
+    property bool findCaseSensitive: false
+    property var _findPositions: []
+    property int findCurrent: -1
+
+    function openFind() {
+        var sel = editor.selectedText;
+        if (sel && sel.indexOf("\n") < 0) pane.findQuery = sel;
+        pane.findVisible = true;
+        pane._recomputeFindMatches();
+    }
+    function closeFind() {
+        pane.findVisible = false;
+        editor.forceActiveFocus();
+    }
+
+    function _recomputeFindMatches() {
+        var positions = [];
+        var q = pane.findQuery;
+        if (q.length > 0) {
+            var hay = pane.findCaseSensitive ? editor.text : editor.text.toLowerCase();
+            var needle = pane.findCaseSensitive ? q : q.toLowerCase();
+            var from = 0;
+            while (true) {
+                var idx = hay.indexOf(needle, from);
+                if (idx < 0) break;
+                positions.push(idx);
+                from = idx + Math.max(1, needle.length);
+            }
+        }
+        pane._findPositions = positions;
+        if (positions.length === 0) { pane.findCurrent = -1; return; }
+        // Se queda en la coincidencia más cercana a donde ya estaba el
+        // cursor, no siempre en la primera del archivo — así teclear una
+        // letra más de la búsqueda no manda la vista al principio cada vez.
+        var pos = editor.cursorPosition;
+        var next = -1;
+        for (var i = 0; i < positions.length; i++) {
+            if (positions[i] >= pos) { next = i; break; }
+        }
+        pane.findCurrent = next >= 0 ? next : 0;
+        pane._selectCurrentMatch();
+    }
+
+    function _selectCurrentMatch() {
+        if (pane.findCurrent < 0 || pane.findCurrent >= pane._findPositions.length) return;
+        var start = pane._findPositions[pane.findCurrent];
+        var end = start + pane.findQuery.length;
+        editor.select(start, end);
+        var rect = editor.positionToRectangle(start);
+        body.contentY = Math.max(0, Math.min(body.contentHeight - body.height,
+                                              rect.y - body.height / 2));
+    }
+
+    function findNext() {
+        if (pane._findPositions.length === 0) return;
+        pane.findCurrent = (pane.findCurrent + 1) % pane._findPositions.length;
+        pane._selectCurrentMatch();
+    }
+    function findPrevious() {
+        if (pane._findPositions.length === 0) return;
+        pane.findCurrent = (pane.findCurrent - 1 + pane._findPositions.length) % pane._findPositions.length;
+        pane._selectCurrentMatch();
+    }
+    function replaceCurrent(withText) {
+        if (pane.findCurrent < 0) return;
+        var start = pane._findPositions[pane.findCurrent];
+        editor.remove(start, start + pane.findQuery.length);
+        editor.insert(start, withText);
+        editor.cursorPosition = start + withText.length;
+        pane._recomputeFindMatches();
+    }
+    function replaceAll(withText) {
+        if (pane._findPositions.length === 0 || pane.findQuery.length === 0) return;
+        // De atrás hacia adelante: reemplazar desde el principio movería
+        // las posiciones de las coincidencias que quedan por delante, y
+        // la lista ya calculada dejaría de valer a la segunda vuelta.
+        for (var i = pane._findPositions.length - 1; i >= 0; i--) {
+            var start = pane._findPositions[i];
+            editor.remove(start, start + pane.findQuery.length);
+            editor.insert(start, withText);
+        }
+        pane._recomputeFindMatches();
+    }
+
+    // ── autocompletado local: palabras, símbolos, palabras clave y
+    // estructuras ── Nada de esto sale de la máquina, ni una llamada a
+    // ningún servicio: cuatro fuentes propias, por este orden de
+    // prioridad —lo más concreto primero—: 1) estructuras del lenguaje,
+    // una plantilla entera («def» → el esqueleto de una función); 2)
+    // símbolos del proyecto indexado, si lo hay —mismo buscador que ya
+    // usa la pestaña «Dentro», en blanco sin proyecto detrás—; 3)
+    // palabras clave del lenguaje —las mismas que ya usa el resaltado de
+    // sintaxis—; 4) palabras que ya aparecen en este archivo. Tab acepta
+    // la marcada (las flechas mueven cuál); Escape la descarta.
+    readonly property var _snippetsByLanguage: ({
+        "Python": [
+            { trigger: "def", label: "función", body: "def nombre(args):\n    ▮" },
+            { trigger: "class", label: "clase", body: "class Nombre:\n    def __init__(self):\n        ▮" },
+            { trigger: "for", label: "bucle for", body: "for elemento in iterable:\n    ▮" },
+            { trigger: "if", label: "condicional", body: "if condicion:\n    ▮" },
+        ],
+        "C/C++": [
+            { trigger: "struct", label: "estructura", body: "struct Nombre {\n    ▮\n};" },
+            { trigger: "class", label: "clase", body: "class Nombre {\npublic:\n    Nombre() {\n        ▮\n    }\n};" },
+            { trigger: "for", label: "bucle for", body: "for (int i = 0; i < n; i++) {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if (condicion) {\n    ▮\n}" },
+        ],
+        "C#": [
+            { trigger: "class", label: "clase", body: "class Nombre {\n    ▮\n}" },
+            { trigger: "void", label: "método", body: "void Nombre() {\n    ▮\n}" },
+            { trigger: "for", label: "bucle for", body: "for (int i = 0; i < n; i++) {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if (condicion) {\n    ▮\n}" },
+        ],
+        "JavaScript/TypeScript": [
+            { trigger: "function", label: "función", body: "function nombre(args) {\n    ▮\n}" },
+            { trigger: "class", label: "clase", body: "class Nombre {\n    constructor() {\n        ▮\n    }\n}" },
+            { trigger: "for", label: "bucle for", body: "for (let i = 0; i < length; i++) {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if (condicion) {\n    ▮\n}" },
+        ],
+        "Java/Kotlin": [
+            { trigger: "class", label: "clase", body: "class Nombre {\n    ▮\n}" },
+            { trigger: "void", label: "método", body: "void nombre() {\n    ▮\n}" },
+            { trigger: "for", label: "bucle for", body: "for (int i = 0; i < n; i++) {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if (condicion) {\n    ▮\n}" },
+        ],
+        "Go": [
+            { trigger: "func", label: "función", body: "func nombre() {\n    ▮\n}" },
+            { trigger: "struct", label: "estructura", body: "type Nombre struct {\n    ▮\n}" },
+            { trigger: "for", label: "bucle for", body: "for i := 0; i < n; i++ {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if condicion {\n    ▮\n}" },
+        ],
+        "Rust": [
+            { trigger: "fn", label: "función", body: "fn nombre() {\n    ▮\n}" },
+            { trigger: "struct", label: "estructura", body: "struct Nombre {\n    ▮\n}" },
+            { trigger: "for", label: "bucle for", body: "for elemento in iterable {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if condicion {\n    ▮\n}" },
+        ],
+        "Swift": [
+            { trigger: "func", label: "función", body: "func nombre() {\n    ▮\n}" },
+            { trigger: "class", label: "clase", body: "class Nombre {\n    ▮\n}" },
+            { trigger: "for", label: "bucle for", body: "for elemento in iterable {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if condicion {\n    ▮\n}" },
+        ],
+        "Dart": [
+            { trigger: "class", label: "clase", body: "class Nombre {\n    ▮\n}" },
+            { trigger: "void", label: "método", body: "void nombre() {\n    ▮\n}" },
+            { trigger: "for", label: "bucle for", body: "for (int i = 0; i < n; i++) {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if (condicion) {\n    ▮\n}" },
+        ],
+        "PHP": [
+            { trigger: "function", label: "función", body: "function nombre() {\n    ▮\n}" },
+            { trigger: "class", label: "clase", body: "class Nombre {\n    ▮\n}" },
+            { trigger: "for", label: "bucle for", body: "for ($i = 0; $i < $n; $i++) {\n    ▮\n}" },
+            { trigger: "if", label: "condicional", body: "if (condicion) {\n    ▮\n}" },
+        ],
+        "Ruby": [
+            { trigger: "def", label: "método", body: "def nombre\n  ▮\nend" },
+            { trigger: "class", label: "clase", body: "class Nombre\n  def initialize\n    ▮\n  end\nend" },
+            { trigger: "for", label: "bucle for", body: "for elemento in iterable\n  ▮\nend" },
+            { trigger: "if", label: "condicional", body: "if condicion\n  ▮\nend" },
+        ],
+    })
+
+    readonly property string _cursorMarker: "▮"
+    readonly property int _minWordLength: 2
+    readonly property int _maxCandidates: 8
+    property bool _justAccepted: false
+    // La lista de palabras clave de un lenguaje no cambia mientras se
+    // edita: cruzar a Python a pedir la misma tabla en cada tecla es
+    // trabajo repetido de balde, así que se guarda aquí la primera vez.
+    property var _keywordCache: ({})
+
+    function _wordStart(pos) {
+        var t = editor.text;
+        var i = pos;
+        while (i > 0 && /[A-Za-z0-9_]/.test(t.charAt(i - 1))) i--;
+        return i;
+    }
+
+    // La otra mitad de `_wordStart`: desde `pos`, cuánto sigue la palabra
+    // hacia adelante. Junta las dos para sacar la palabra ENTERA bajo un
+    // clic o el cursor, caiga donde caiga dentro de ella —`_wordStart` sólo
+    // mira hacia atrás, que es lo único que necesitaba el autocompletado—.
+    function _wordEnd(pos) {
+        var t = editor.text;
+        var i = pos;
+        while (i < t.length && /[A-Za-z0-9_]/.test(t.charAt(i))) i++;
+        return i;
+    }
+    function _wordAt(pos) {
+        var start = pane._wordStart(pos);
+        var end = pane._wordEnd(pos);
+        return start < end ? editor.text.substring(start, end) : "";
+    }
+
+    function _keywordsFor(language) {
+        if (!(language in pane._keywordCache)) {
+            pane._keywordCache[language] = app.keywordsForLanguage(language);
+        }
+        return pane._keywordCache[language];
+    }
+
+    // Cuatro fuentes, en orden de prioridad (snippet > símbolo > palabra
+    // clave > palabra suelta del archivo); `seen` evita repetir el mismo
+    // texto entre fuentes distintas —un símbolo que además es palabra
+    // clave no tiene por qué salir dos veces—. Cada fuente se salta por
+    // completo si las anteriores, de más prioridad, ya llenaron el cupo:
+    // así el cruce a Python y el escaneo del archivo entero (las dos
+    // fuentes caras) sólo ocurren cuando realmente hacen falta más
+    // candidatos, sin cambiar qué se muestra.
+    function _computeCandidates(word) {
+        var lower = word.toLowerCase();
+        var out = [];
+        var seen = {};
+
+        var snips = pane._snippetsByLanguage[pane.language] || [];
+        for (var s = 0; s < snips.length && out.length < pane._maxCandidates; s++) {
+            var snip = snips[s];
+            if (snip.trigger.toLowerCase().indexOf(lower) === 0) {
+                out.push({ text: snip.trigger, insert: snip.body, kind: "snippet",
+                           label: snip.trigger + " — " + snip.label });
+                seen[snip.trigger] = true;
+            }
+        }
+
+        function addWord(text, kind) {
+            if (out.length >= pane._maxCandidates) return;
+            if (seen[text] || text.toLowerCase() === lower) return;
+            seen[text] = true;
+            out.push({ text: text, insert: text, kind: kind, label: text });
+        }
+
+        if (out.length < pane._maxCandidates) {
+            var project = app.findSymbols(word);
+            for (var p = 0; p < project.length; p++) addWord(project[p].name, "symbol");
+        }
+
+        if (out.length < pane._maxCandidates) {
+            var kw = pane._keywordsFor(pane.language);
+            for (var k = 0; k < kw.length; k++) {
+                if (kw[k].toLowerCase().indexOf(lower) === 0) addWord(kw[k], "keyword");
+            }
+        }
+
+        if (out.length < pane._maxCandidates) {
+            var matches = editor.text.match(/[A-Za-z_][A-Za-z0-9_]{2,}/g) || [];
+            for (var w = 0; w < matches.length; w++) {
+                if (matches[w].toLowerCase().indexOf(lower) === 0) addWord(matches[w], "word");
+            }
+        }
+
+        return out;
+    }
+
+    function _updateCompletion() {
+        // Programado por `_acceptCompletion()` mismo: sin esto, el cursor
+        // que ella misma deja justo detrás de lo insertado —normalmente
+        // en medio de una palabra— volvería a abrir un popup para ESA
+        // misma palabra nada más cerrarse la anterior.
+        if (pane._justAccepted) { pane._justAccepted = false; return; }
+        var pos = editor.cursorPosition;
+        var wordStart = pane._wordStart(pos);
+        var word = editor.text.substring(wordStart, pos);
+        if (word.length < pane._minWordLength) { pane._hideCompletion(); return; }
+        var list = pane._computeCandidates(word);
+        if (list.length === 0) { pane._hideCompletion(); return; }
+        completionPopup.candidates = list;
+        completionPopup.selectedIndex = 0;
+        pane._showCompletionAt(wordStart);
+    }
+
+    function _hideCompletion() {
+        if (completionPopup.candidates.length > 0) completionPopup.candidates = [];
+        completionPopup.visible = false;
+    }
+
+    function _showCompletionAt(wordStart) {
+        var rect = editor.positionToRectangle(wordStart);
+        var belowY = body.y + rect.y - body.contentY + rect.height + 4;
+        var fitsBelow = belowY + completionPopup.height <= pane.height;
+        completionPopup.x = Math.max(0, Math.min(
+            body.x + rect.x - body.contentX, pane.width - completionPopup.width - 4));
+        completionPopup.y = fitsBelow
+            ? belowY
+            : Math.max(0, body.y + rect.y - body.contentY - completionPopup.height - 4);
+        completionPopup.visible = true;
+    }
+
+    function _acceptCompletion() {
+        if (completionPopup.candidates.length === 0) return;
+        var candidate = completionPopup.candidates[completionPopup.selectedIndex];
+        var wordStart = pane._wordStart(editor.cursorPosition);
+        pane._justAccepted = true;
+        editor.remove(wordStart, editor.cursorPosition);
+        editor.cursorPosition = wordStart;
+        if (candidate.kind === "snippet") {
+            pane._insertSnippet(wordStart, candidate.insert);
+        } else {
+            editor.insert(wordStart, candidate.insert);
+            editor.cursorPosition = wordStart + candidate.insert.length;
+        }
+        pane._hideCompletion();
+        editor.forceActiveFocus();
+    }
+
+    // La sangría de la línea donde se inserta se repite en cada línea
+    // siguiente de la plantilla —si no, un «for» insertado dentro de una
+    // función de dos niveles saldría pegado al margen izquierdo, no
+    // dentro de ella—. El marcador de cursor se busca y se quita después
+    // de sangrar, nunca antes: es un carácter más, cuenta para la sangría
+    // de su propia línea igual que cualquier otro.
+    function _insertSnippet(pos, template) {
+        var fullText = editor.text;
+        var lineStart = fullText.lastIndexOf("\n", pos - 1) + 1;
+        var indent = fullText.substring(lineStart, pos).match(/^[ \t]*/)[0];
+        var withIndent = template.split("\n").map(function(line, i) {
+            return i === 0 ? line : indent + line;
+        }).join("\n");
+        var markerIndex = withIndent.indexOf(pane._cursorMarker);
+        var clean = markerIndex >= 0
+            ? withIndent.slice(0, markerIndex) + withIndent.slice(markerIndex + pane._cursorMarker.length)
+            : withIndent;
+        editor.insert(pos, clean);
+        editor.cursorPosition = pos + (markerIndex >= 0 ? markerIndex : clean.length);
+    }
+
+    FontMetrics {
+        id: monoMetrics
+        font.family: pane.fontFamily
+        font.pixelSize: pane.fontPx
+    }
+
+    // ── la franja de aviso ───────────────────────────────────────────────
+    // Dos cosas que hasta ahora no se veían en ninguna parte.
+    //
+    // `loadError`/`errorText` existían desde siempre y NADIE los pintaba: un
+    // archivo que no es UTF-8 se rechaza —con razón, ver `Bridge.readFile`—,
+    // pero lo que se abría era una pestaña vacía sin una palabra de por qué.
+    //
+    // Y el conflicto de disco, que es la otra forma de perder trabajo: el
+    // archivo cambió por fuera y aquí hay cosas sin guardar. Las dos
+    // versiones son legítimas, así que el programa no elige — pregunta.
+    Rectangle {
+        id: aviso
+        visible: pane.loadError || pane.diskConflict
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: visible ? 30 : 0
+        color: pane.loadError ? Qt.rgba(theme.danger.r, theme.danger.g,
+                                        theme.danger.b, 0.14)
+                              : Qt.rgba(theme.warning.r, theme.warning.g,
+                                        theme.warning.b, 0.14)
+
+        Rectangle {
+            anchors.left: parent.left
+            width: 2
+            height: parent.height
+            color: pane.loadError ? theme.danger : theme.warning
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: theme.space_3
+            anchors.rightMargin: theme.space_2
+            spacing: theme.space_3
+
+            Icon {
+                name: "warning"
+                size: 13
+                tint: pane.loadError ? theme.danger : theme.warning
+                Layout.alignment: Qt.AlignVCenter
+            }
+            Text {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                color: theme.ink
+                font.pixelSize: theme.small
+                font.family: theme.ui
+                text: pane.loadError
+                      ? pane.errorText
+                      : "Este archivo ha cambiado en disco y aquí hay cambios sin guardar."
+            }
+            IconButton {
+                visible: pane.diskConflict
+                text: "Recargar del disco"
+                iconName: "refresh"
+                iconSize: 12
+                tip: "Tira lo que hay escrito aquí y vuelve a leer el archivo"
+                onClicked: pane.reload()
+            }
+            IconButton {
+                visible: pane.diskConflict
+                text: "Conservar lo mío"
+                iconName: "save"
+                iconSize: 12
+                tip: "Deja el aviso: lo de aquí se guardará encima al pulsar Guardar"
+                onClicked: pane.keepMine()
+            }
+        }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        //: La franja empuja el contenido hacia abajo en vez de taparlo: un
+        //: aviso que esconde la primera línea del archivo es otro problema.
+        anchors.topMargin: aviso.height
+        spacing: 0
+
+        Flickable {
+            id: gutter
+            //: El sitio del aviso de capas/ciclos, a la izquierda del
+            //: número.  Eran 15 px porque compartía carril con la franja de
+            //: git; sin ella el aviso se pega al borde y sobran dos.
+            readonly property int _markerWidth: 13
+            //: El ancho sale de cuántos dígitos tiene la última línea, no de
+            //: medir un texto con diecisiete mil números dentro.
+            readonly property int _digits: String(Math.max(1, editor.lineCount)).length
+            Layout.preferredWidth: _digits * monoMetrics.advanceWidth("0")
+                                   + 20 + _markerWidth
+            Layout.fillHeight: true
+            interactive: false      // sigue al editor, no se toca sola
+            clip: true
+            contentY: body.contentY
+            contentHeight: editor.implicitHeight + 16
+
+            //: La primera línea que asoma por arriba y cuántas caben de una
+            //: vez.  Es lo único que se dibuja; ver el porqué en el `Repeater`.
+            readonly property int _firstLine:
+                Math.max(1, Math.floor(body.contentY / pane.lineHeight))
+            //: Y con techo: por muy raro que se ponga el cociente durante la
+            //: carga, aquí no se piden más renglones de los que cabrían en
+            //: una pantalla enorme. Es la segunda red bajo el mismo agujero.
+            readonly property int _visibleLines: Math.max(1, Math.min(400,
+                Math.ceil(body.height / pane.lineHeight) + 2))
+
+            // El mismo tramo que resalta el cuerpo (más abajo), pero del
+            // lado del número: sin esto la línea activa se notaba en el
+            // texto y el número se quedaba mudo al lado, como si fueran
+            // dos cosas sin relación.
+            Rectangle {
+                visible: pane.path !== ""
+                x: 0
+                y: editor.cursorRectangle.y + 8
+                width: gutter.width
+                height: editor.cursorRectangle.height
+                color: theme.raised
+                // Sigue a la MISMA velocidad que el caret (ver más abajo,
+                // junto a `caret`): sin esto la franja salta de golpe a la
+                // línea nueva mientras el caret todavía va deslizándose
+                // hacia allá, y las dos cosas que deberían leerse como una
+                // sola —«aquí estoy»— se separan.
+                Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+            }
+
+            // El aviso de capas/ciclos: un triángulo si rompe el orden de
+            // capas, un rombo si es parte de un ciclo —los mismos dos
+            // colores que ya usa el resto de la ventana para lo mismo—,
+            // con el porqué exacto en la propia burbuja al pasar por
+            // encima, para no tener que abrir Capas/Ciclos a comprobarlo.
+            Repeater {
+                model: pane.diagnostics
+                delegate: Item {
+                    id: diagMarker
+                    required property var modelData
+                    readonly property bool _cycle: modelData.kinds.indexOf("ciclo") >= 0
+                    x: 2
+                    y: pane._yForLine(modelData.line)
+                    width: 8
+                    height: monoMetrics.height
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: diagMarker._cycle ? "◆" : "▲"
+                        font.pixelSize: 8
+                        color: diagMarker._cycle ? theme.info : theme.warning
+                    }
+                    MouseArea {
+                        id: diagHover
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        hoverEnabled: true
+                    }
+                    ToolTip.visible: diagHover.containsMouse
+                    ToolTip.delay: 300
+                    ToolTip.text: diagMarker.modelData.message
+                }
+            }
+
+            // Sólo se dibujan los números QUE SE VEN.
+            //
+            // Antes esto era un único `Text` con el archivo entero: los
+            // diecisiete mil números unidos por `<br>`, en texto enriquecido,
+            // con el activo envuelto en `<font><b>`.  Y su enlace dependía de
+            // `pane.currentLine`, así que **bajar una línea con la flecha
+            // reconstruía la cadena completa y obligaba a Qt a rehacer la
+            // maquetación del archivo entero**.  Medido: 2,7 ms en un archivo
+            // de 120 líneas, 41 ms en uno de 6 400, **121 ms en
+            // `MainWindow.cpp`** —ocho pulsaciones por segundo—.  Era la razón
+            // de que escribir en un archivo grande se sintiera pegajoso.
+            //
+            // Un `Repeater` sobre las cuarenta y pico líneas visibles cuesta
+            // lo mismo en un archivo de cien líneas que en uno de veinte mil.
+            // El número activo ya no reconstruye nada: sólo cambia de color el
+            // que toca.  Y texto llano en vez de enriquecido, que Qt maqueta
+            // mucho más rápido.
+            Repeater {
+                model: gutter._visibleLines
+                delegate: Text {
+                    required property int index
+                    readonly property int line: gutter._firstLine + index
+                    visible: line <= editor.lineCount
+                    x: gutter._markerWidth
+                    y: 8 + (line - 1) * pane.lineHeight
+                    width: gutter.width - 12 - gutter._markerWidth
+                    height: pane.lineHeight
+                    verticalAlignment: Text.AlignVCenter
+                    horizontalAlignment: Text.AlignRight
+                    text: line
+                    //: El de la línea donde está el cursor, en blanco y
+                    //: negrita; el resto tenue.  De reojo se ve en qué línea
+                    //: se está sin tener que buscar el cursor primero.
+                    color: line === pane.currentLine ? theme.ink : theme.ink_faint
+                    font.pixelSize: pane.fontPx
+                    font.family: pane.fontFamily
+                    font.weight: line === pane.currentLine ? Font.DemiBold
+                                                           : Font.Normal
+                }
+            }
+        }
+
+        Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: theme.border }
+
+        Flickable {
+            id: body
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: Math.max(width, editor.implicitWidth)
+            contentHeight: editor.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
+            ScrollBar.horizontal: ThinScrollBar {}
+
+            // Rueda con Ctrl: cambia el zoom en vez de desplazar.
+            WheelHandler {
+                acceptedModifiers: Qt.ControlModifier
+                onWheel: function(event) {
+                    if (event.angleDelta.y > 0) pane.zoomInRequested();
+                    else pane.zoomOutRequested();
+                }
+            }
+
+            // El «efecto al estar en una línea»: un tramo de fondo detrás
+            // del texto que sigue al cursor verticalmente, del ancho del
+            // panel entero. Antes del `TextEdit` en el árbol a propósito:
+            // en QML lo declarado después se pinta encima, y esto tiene
+            // que quedar DETRÁS de las letras. `x` sigue a `contentX`
+            // porque son hijos del mismo `Flickable`: sin eso el tramo se
+            // queda fijo en el contenido y se sale de la vista al hacer
+            // scroll horizontal.
+            Rectangle {
+                visible: pane.path !== ""
+                x: body.contentX
+                y: editor.cursorRectangle.y
+                width: body.width
+                height: editor.cursorRectangle.height
+                color: theme.raised
+                // Misma velocidad que el caret y que la franja del margen
+                // —ver los comentarios junto a `caret`—. `x` NO lleva
+                // animación a propósito: ese sigue al scroll horizontal, y
+                // un scroll que se retrasa detrás del dedo en el trackpad
+                // se nota mal, no bien.
+                Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+            }
+
+            // El arcoíris de sangría: una columna por nivel, del paso de línea
+            // entero y fundida entre filas seguidas —como fondo de carácter
+            // dejaba una raya negra en cada interlineado—. Sólo lo visible.
+            Repeater {
+                model: {
+                    pane._guidesRevision; pane.lineHeight; pane.fontPx; pane.fontFamily;
+                    if (!pane.indentRainbow || pane.path === "") return [];
+                    return highlighter.indentGuides(gutter._firstLine - 1, gutter._visibleLines + 2);
+                }
+                delegate: Rectangle {
+                    required property var modelData
+                    x: editor.leftPadding + modelData.x
+                    y: editor.topPadding + (modelData.line - 1) * pane.lineHeight
+                    width: modelData.w
+                    height: modelData.rows * pane.lineHeight
+                    color: modelData.color
+                }
+            }
+
+            TextEdit {
+                id: editor
+                width: Math.max(body.width, implicitWidth)
+                padding: 8
+                topPadding: 8
+                readOnly: false
+                selectByMouse: true
+                selectionColor: pane.accentColor
+                selectedTextColor: theme.ink_inverse
+                color: theme.ink
+                font.pixelSize: pane.fontPx
+                font.family: pane.fontFamily
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.NoWrap
+                // El caret de `TextEdit` es una barra que salta y
+                // parpadea de golpe —lo pinta Qt por su cuenta en cuanto
+                // hay foco—; se apaga aquí para dibujar uno propio más
+                // abajo (`caret`), que sigue leyendo `cursorRectangle`
+                // igual de bien esté visible o no éste.
+                cursorVisible: false
+                onTextChanged: {
+                    if (!pane._loading) pane.dirty = true;
+                    minimapSyncTimer.restart();
+                    guidesTimer.restart();
+                    if (pane.autosaveEnabled) autosaveTimer.restart();
+                }
+                property bool _loading: false
+
+                Keys.onPressed: function(event) {
+                    // Tab: si hay una sugerencia en pantalla, ESO es lo que
+                    // hace Tab —aceptarla, pedido tal cual—; si no la hay
+                    // pero hay algo seleccionado, indenta el BLOQUE entero
+                    // (cada línea, sin perder la selección); si no hay ni
+                    // sugerencia ni selección, inserta la sangría en el
+                    // cursor, como antes.
+                    if (event.key === Qt.Key_Tab) {
+                        if (completionPopup.visible) {
+                            pane._acceptCompletion();
+                        } else if (editor.selectionStart !== editor.selectionEnd) {
+                            pane.indentBlock();
+                        } else {
+                            editor.insert(editor.cursorPosition, pane._indentUnit);
+                        }
+                        event.accepted = true;
+                        return;
+                    }
+                    // Mayús+Tab llega como `Key_Backtab`, no como `Key_Tab`
+                    // con el modificador puesto — así lo entrega Qt, no es
+                    // un despiste dejarlo aparte.
+                    if (event.key === Qt.Key_Backtab) {
+                        pane.outdentBlock();
+                        event.accepted = true;
+                        return;
+                    }
+                    if (completionPopup.visible) {
+                        if (event.key === Qt.Key_Down) {
+                            completionPopup.selectedIndex =
+                                Math.min(completionPopup.selectedIndex + 1, completionPopup.candidates.length - 1);
+                            event.accepted = true;
+                            return;
+                        }
+                        if (event.key === Qt.Key_Up) {
+                            completionPopup.selectedIndex = Math.max(completionPopup.selectedIndex - 1, 0);
+                            event.accepted = true;
+                            return;
+                        }
+                        if (event.key === Qt.Key_Escape) {
+                            pane._hideCompletion();
+                            event.accepted = true;
+                            return;
+                        }
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            pane._acceptCompletion();
+                            event.accepted = true;
+                            return;
+                        }
+                    }
+                    // Intro: sangría automática — ver `_handleNewline`. Va
+                    // ANTES del autocierre de pares porque Intro no es un
+                    // carácter que se auto-cierre, y después de la rama de
+                    // arriba porque, con la sugerencia en pantalla, Intro
+                    // ya se ha resuelto ahí (acepta, no sangra).
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        pane._handleNewline();
+                        event.accepted = true;
+                        return;
+                    }
+                    // Retroceso entre un par recién autocerrado —`(|)`,
+                    // `"|"`— borra los dos de una vez, no sólo el de la
+                    // izquierda. Si no hace pareja, se deja pasar: el
+                    // retroceso normal del `TextEdit` se encarga.
+                    if (event.key === Qt.Key_Backspace
+                            && !(event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                        if (pane._handlePairBackspace()) {
+                            event.accepted = true;
+                            return;
+                        }
+                    }
+                    // Inicio: primero al primer carácter no en blanco de la
+                    // línea; si ya se estaba ahí, a la columna 0 de verdad.
+                    if (event.key === Qt.Key_Home) {
+                        pane._smartHome((event.modifiers & Qt.ShiftModifier) !== 0);
+                        event.accepted = true;
+                        return;
+                    }
+                    // Un carácter de apertura o cierre de par: `(`, `"`...
+                    // —ver `_handleAutoPair`—. `event.text`, no una lista de
+                    // `Qt.Key_*`: es el carácter tal cual lo entrega el
+                    // teclado, sin tener que enumerar cada tecla de
+                    // puntuación por nombre.
+                    if (event.text.length === 1
+                            && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                            && "()[]{}\"'`".indexOf(event.text) >= 0) {
+                        if (pane._handleAutoPair(event.text)) {
+                            event.accepted = true;
+                            return;
+                        }
+                    }
+                    if (event.matches(StandardKey.Save)) {
+                        pane.saveRequested();
+                        event.accepted = true;
+                        return;
+                    }
+                    // Ctrl+Z / Ctrl+Y explícitos: no depender de qué
+                    // combinación traiga StandardKey.Undo/Redo en este Qt
+                    // en concreto —pedido tal cual, letra a letra—.
+                    if (event.key === Qt.Key_Z && (event.modifiers & Qt.ControlModifier)
+                            && !(event.modifiers & Qt.ShiftModifier)) {
+                        editor.undo();
+                        event.accepted = true;
+                        return;
+                    }
+                    if (event.key === Qt.Key_Y && (event.modifiers & Qt.ControlModifier)) {
+                        editor.redo();
+                        event.accepted = true;
+                        return;
+                    }
+                }
+
+                CodeHighlighter {
+                    id: highlighter
+                    textDocument: editor.textDocument
+                    language: pane.language
+                    conditionalColor: pane.conditionalColor
+                    keywordColor: pane.keywordColorValue
+                    commentColor: pane.commentColorValue
+                    stringColor: pane.stringColorValue
+                    numberColor: pane.numberColorValue
+                    functionColor: pane.functionColorValue
+                    decoratorColor: pane.decoratorColorValue
+                    indentRainbow: pane.indentRainbow
+                }
+
+                // El menú de las tres acciones, con el botón derecho.
+                // `acceptedButtons: Qt.RightButton` a propósito, y nada de
+                // botón izquierdo aquí: el `TextEdit` de debajo ya sabe
+                // colocar el cursor y arrastrar una selección con el
+                // izquierdo por su cuenta (`selectByMouse: true`), y no vale
+                // la pena competir con eso por encima —un Ctrl+clic para «ir
+                // a definición» se probó y se quitó: no hay manera de
+                // comprobar en caliente, sin abrir la ventana, que no le
+                // rompe el clic normal a nadie, así que se deja F12 —mismo
+                // resultado, sin ese riesgo— como la vía de teclado y el
+                // menú de aquí abajo como la de ratón.
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    onPressed: function(mouse) {
+                        editor.cursorPosition = editor.positionAt(mouse.x, mouse.y);
+                        contextMenu.popup();
+                    }
+                }
+
+                ThemedMenu {
+                    id: contextMenu
+                    menuWidth: 260
+                    MenuItem {
+                        text: "Ir a definición   (F12)"
+                        onTriggered: pane.goToDefinition()
+                    }
+                    MenuItem {
+                        text: "Buscar referencias   (Mayús+F12)"
+                        onTriggered: pane.findReferences()
+                    }
+                    MenuItem {
+                        text: "Posibles usos (heurística)   (Ctrl+F12)"
+                        onTriggered: pane.possibleUses()
+                    }
+                    MenuItem {
+                        text: "Renombrar símbolo…   (F2)"
+                        onTriggered: pane.renameSymbol()
+                    }
+                }
+            }
+
+            // la llave que hace pareja con la que está junto al cursor
+            Rectangle {
+                visible: pane.cursorBracket >= 0 && pane.matchedBracket >= 0
+                color: Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b, 0.30)
+                radius: 2
+                x: editor.x + (visible ? editor.positionToRectangle(pane.cursorBracket).x : 0)
+                y: editor.y + (visible ? editor.positionToRectangle(pane.cursorBracket).y : 0)
+                width: monoMetrics.advanceWidth("0")
+                height: monoMetrics.height
+            }
+            Rectangle {
+                visible: pane.cursorBracket >= 0 && pane.matchedBracket >= 0
+                color: Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b, 0.30)
+                radius: 2
+                x: editor.x + (visible ? editor.positionToRectangle(pane.matchedBracket).x : 0)
+                y: editor.y + (visible ? editor.positionToRectangle(pane.matchedBracket).y : 0)
+                width: monoMetrics.advanceWidth("0")
+                height: monoMetrics.height
+            }
+
+            // ── el caret: se desliza en vez de saltar, parpadea con un
+            // desvanecido en vez de encenderse/apagarse de golpe, y lleva
+            // un resplandor sutil detrás — pedido tal cual. Encima de
+            // TODO lo demás de `body` a propósito: es lo primero que hay
+            // que ver, no algo que una selección o un aviso puedan tapar.
+            //
+            // 70 ms y no los 90 de antes: tecleando rápido, cada letra
+            // reinicia el deslizamiento antes de que el anterior termine
+            // —las letras llegan más seguido que eso—, así que el caret se
+            // queda siempre un poco por detrás de dónde ya está escribiendo
+            // de verdad. Por debajo de unos 60-70 ms deja de notarse ese
+            // arrastre sin que el movimiento se sienta como un salto.
+            // `OutQuad` en vez de `OutCubic`: frena menos al final, así que
+            // el primer tramo del movimiento —el que más se nota— sale más
+            // rápido todavía.
+            Rectangle {
+                id: caretGlow
+                visible: pane.path !== "" && editor.activeFocus
+                x: editor.x + editor.cursorRectangle.x - width / 2 + 1
+                y: editor.y + editor.cursorRectangle.y
+                width: 8
+                height: editor.cursorRectangle.height
+                radius: width / 2
+                color: pane.accentColor
+                opacity: 0.30 * caret.opacity
+                Behavior on x { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+                Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+            }
+            Rectangle {
+                id: caret
+                visible: pane.path !== "" && editor.activeFocus
+                x: editor.x + editor.cursorRectangle.x
+                y: editor.y + editor.cursorRectangle.y
+                width: 2
+                height: editor.cursorRectangle.height
+                color: pane.accentColor
+
+                Behavior on x { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+                Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+
+                SequentialAnimation {
+                    id: blink
+                    running: caret.visible
+                    loops: Animation.Infinite
+                    PauseAnimation { duration: 500 }
+                    NumberAnimation { target: caret; property: "opacity"
+                                      from: 1.0; to: 0.15; duration: 400
+                                      easing.type: Easing.InOutSine }
+                    NumberAnimation { target: caret; property: "opacity"
+                                      from: 0.15; to: 1.0; duration: 400
+                                      easing.type: Easing.InOutSine }
+                }
+
+                // Un caret que se apaga a media palabra molesta más de lo
+                // que ayuda: cada movimiento —tecleando o con las
+                // flechas— lo deja opaco y reinicia el parpadeo desde
+                // cero, igual que hace cualquier editor de verdad.
+                Connections {
+                    target: editor
+                    function onCursorPositionChanged() {
+                        caret.opacity = 1.0;
+                        blink.restart();
+                    }
+                    function onTextChanged() {
+                        caret.opacity = 1.0;
+                        blink.restart();
+                    }
+                }
+            }
+
+            // El puntero de texto («I») en TODA la zona de código.
+            //
+            // `TextEdit` con `selectByMouse` ya pone el suyo —medido con la
+            // API de cursor de Windows sobre un montaje aparte, no
+            // supuesto—, pero sólo dentro de sus propios límites: el hueco
+            // por debajo de la última línea y el de la derecha de una línea
+            // corta son del `Flickable`, no del `TextEdit`, y ahí volvía la
+            // flecha. Justo la mitad del panel en un archivo de veinte
+            // líneas.
+            //
+            // De ahí que esto no se ancle al padre sino al TROZO VISIBLE de
+            // `body`: el contenido del `Flickable` mide lo que mide el
+            // texto, así que `anchors.fill: parent` se quedaba corto por
+            // abajo exactamente en el hueco que hacía falta cubrir.
+            // `contentX/contentY` porque estas coordenadas son las del
+            // contenido, no las de la ventana —el mismo motivo por el que
+            // la franja de la línea activa, más arriba, sigue a `contentX`—.
+            //
+            // `acceptedButtons: Qt.NoButton`: sólo se ocupa del puntero. El
+            // clic y el arrastre de selección atraviesan y llegan a
+            // `editor`, que sigue debajo, tal cual antes de que esto
+            // existiera.
+            MouseArea {
+                x: body.contentX
+                y: body.contentY
+                width: body.width
+                height: body.height
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+                cursorShape: Qt.IBeamCursor
+            }
+        }
+
+        Rectangle {
+            visible: pane.minimapVisible
+            Layout.preferredWidth: 1
+            Layout.fillHeight: true
+            color: theme.border
+        }
+
+        Minimap {
+            id: minimap
+            visible: pane.minimapVisible
+            Layout.preferredWidth: 100
+            Layout.fillHeight: true
+            sourceText: pane._minimapText
+            totalLines: editor.lineCount
+            language: pane.language
+            fontFamily: pane.fontFamily
+            viewportColor: theme.raised
+            borderColor: theme.border_strong
+            conditionalColor: pane.conditionalColor
+            keywordColorValue: pane.keywordColorValue
+            commentColorValue: pane.commentColorValue
+            stringColorValue: pane.stringColorValue
+            numberColorValue: pane.numberColorValue
+            functionColorValue: pane.functionColorValue
+            decoratorColorValue: pane.decoratorColorValue
+            editorContentY: body.contentY
+            editorContentHeight: body.contentHeight
+            editorViewportHeight: body.height
+            onJumpToFraction: function(fraction) {
+                body.contentY = Math.max(0, Math.min(body.contentHeight - body.height,
+                                                      fraction * body.contentHeight - body.height / 2));
+            }
+        }
+    }
+
+    // Hermano del `RowLayout`, no hijo de `body`: `body` recorta
+    // (`clip: true`) todo lo que se salga de su borde, y una sugerencia
+    // pedida cerca del final de una línea larga —o de la última línea
+    // visible— se cortaría a la mitad ahí dentro. Aquí, en las
+    // coordenadas de `pane` directamente, no la recorta nadie.
+    Rectangle {
+        id: completionPopup
+        visible: false
+        z: 1000
+        width: 280
+        height: Math.min(200, candidates.length * 26 + 8)
+        radius: theme.radius
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+        clip: true
+
+        property var candidates: []
+        property int selectedIndex: 0
+
+        ListView {
+            anchors.fill: parent
+            anchors.margins: 4
+            model: completionPopup.candidates
+            clip: true
+            currentIndex: completionPopup.selectedIndex
+            highlightMoveDuration: 60
+
+            delegate: Rectangle {
+                width: ListView.view.width
+                height: 26
+                radius: theme.radius_small
+                color: index === completionPopup.selectedIndex ? theme.raised : "transparent"
+
+                Row {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 7
+
+                    Text {
+                        text: modelData.kind === "snippet" ? "▤"
+                            : modelData.kind === "symbol" ? "◆"
+                            : modelData.kind === "keyword" ? "◈" : "·"
+                        color: theme.accent
+                        font.pixelSize: theme.small
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: modelData.label
+                        color: theme.ink
+                        font.pixelSize: theme.small
+                        font.family: theme.mono
+                        elide: Text.ElideRight
+                        width: 240
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: completionPopup.selectedIndex = index
+                    onClicked: pane._acceptCompletion()
+                }
+            }
+        }
+    }
+
+    // ── buscar / reemplazar en este archivo (Ctrl+F) ────────────────────
+    // Hermana del `RowLayout`, como `completionPopup`: flota encima del
+    // editor sin que nadie la recorte.
+    Rectangle {
+        id: findBar
+        visible: pane.findVisible
+        z: 1000
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: 10
+        width: 360
+        height: findColumn.implicitHeight + 12
+        radius: theme.radius
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+
+        onVisibleChanged: if (visible) findField.forceActiveFocus()
+
+        ColumnLayout {
+            id: findColumn
+            anchors.fill: parent
+            anchors.margins: 6
+            spacing: 4
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                TextField {
+                    id: findField
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    Layout.fillWidth: true
+                    text: pane.findQuery
+                    placeholderText: "Buscar en el archivo…"
+                    font.family: theme.mono
+                    font.pixelSize: theme.small
+                    color: theme.ink
+                    selectByMouse: true
+                    background: Rectangle {
+                        color: theme.surface
+                        radius: theme.radius_small
+                        border.width: 1
+                        border.color: findField.activeFocus ? theme.accent : theme.border
+                    }
+                    onTextChanged: { pane.findQuery = text; pane._recomputeFindMatches(); }
+                    Keys.onPressed: function(event) {
+                        if (event.key === Qt.Key_Escape) {
+                            pane.closeFind();
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            if (event.modifiers & Qt.ShiftModifier) pane.findPrevious();
+                            else pane.findNext();
+                            event.accepted = true;
+                        }
+                    }
+                }
+                Text {
+                    text: pane.findQuery.length === 0 ? ""
+                        : pane._findPositions.length > 0
+                            ? (pane.findCurrent + 1) + "/" + pane._findPositions.length
+                            : "0/0"
+                    color: theme.ink_faint
+                    font.pixelSize: theme.small
+                    font.family: theme.mono
+                }
+                //: Distinguir mayúsculas. Con texto en vez de icono a
+                //: propósito: «Aa» es lo que enseña este interruptor en
+                //: todos los editores, y un icono nuevo aquí habría que
+                //: aprenderlo.
+                IconButton {
+                    text: "Aa"
+                    active: pane.findCaseSensitive
+                    tip: pane.findCaseSensitive
+                         ? "Distinguiendo mayúsculas y minúsculas"
+                         : "Sin distinguir mayúsculas y minúsculas"
+                    onClicked: {
+                        pane.findCaseSensitive = !pane.findCaseSensitive;
+                        pane._recomputeFindMatches();
+                    }
+                }
+                IconButton {
+                    iconName: "back"
+                    iconSize: 12
+                    tip: "Anterior  (Mayús+Intro)"
+                    enabled: pane._findPositions.length > 0
+                    onClicked: pane.findPrevious()
+                }
+                IconButton {
+                    iconName: "forward"
+                    iconSize: 12
+                    tip: "Siguiente  (Intro)"
+                    enabled: pane._findPositions.length > 0
+                    onClicked: pane.findNext()
+                }
+                IconButton {
+                    iconName: "close"
+                    iconSize: 12
+                    tip: "Cerrar  (Esc)"
+                    onClicked: pane.closeFind()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                TextField {
+                    id: replaceField
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    Layout.fillWidth: true
+                    placeholderText: "Reemplazar por…"
+                    font.family: theme.mono
+                    font.pixelSize: theme.small
+                    color: theme.ink
+                    selectByMouse: true
+                    background: Rectangle {
+                        color: theme.surface
+                        radius: theme.radius_small
+                        border.width: 1
+                        border.color: replaceField.activeFocus ? theme.accent : theme.border
+                    }
+                    Keys.onPressed: function(event) {
+                        if (event.key === Qt.Key_Escape) {
+                            pane.closeFind();
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            pane.replaceCurrent(replaceField.text);
+                            event.accepted = true;
+                        }
+                    }
+                }
+                IconButton {
+                    text: "Uno"
+                    tip: "Reemplazar la coincidencia actual"
+                    enabled: pane._findPositions.length > 0
+                    onClicked: pane.replaceCurrent(replaceField.text)
+                }
+                IconButton {
+                    text: "Todo"
+                    tip: "Reemplazar todas las coincidencias"
+                    enabled: pane._findPositions.length > 0
+                    onClicked: pane.replaceAll(replaceField.text)
+                }
+            }
+        }
+    }
+}

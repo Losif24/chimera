@@ -1,0 +1,162 @@
+"""
+test_ipc_actualizador.py — los tres .exe hablándose y el actualizador.
+
+El canal (`ui/ipc.py`) se prueba de verdad, con una tubería con nombre de
+esta misma sesión; el actualizador, con releases de GitHub escritas a mano:
+la red no entra en las pruebas.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QCoreApplication                 # noqa: E402
+from PySide6.QtGui import QGuiApplication                   # noqa: E402
+
+_app = QGuiApplication.instance() or QGuiApplication([])
+
+from chimera.ui import ipc, updater                        # noqa: E402
+
+
+def _esperar(condicion, segundos=3.0) -> bool:
+    limite = time.monotonic() + segundos
+    while time.monotonic() < limite:
+        QCoreApplication.processEvents()
+        if condicion():
+            return True
+        time.sleep(0.01)
+    return condicion()
+
+
+class Canal(unittest.TestCase):
+    def setUp(self):
+        # Un CHIMERA_HOME propio da nombres de tubería propios: nada de
+        # hablar con un Chimera de verdad abierto en esta máquina.
+        self._home = tempfile.mkdtemp(prefix="rq_ipc_")
+        self._env = mock.patch.dict(os.environ, {"CHIMERA_HOME": self._home})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        shutil.rmtree(self._home, ignore_errors=True)
+
+    def test_nombre_por_rol_y_por_carpeta_de_datos(self):
+        self.assertNotEqual(ipc.server_name("code"), ipc.server_name("analysis"))
+        with mock.patch.dict(os.environ, {"CHIMERA_HOME": self._home + "_otro"}):
+            otro = ipc.server_name("code")
+        self.assertNotEqual(ipc.server_name("code"), otro)
+
+    def test_mensaje_en_la_linea_de_ordenes(self):
+        args, mensaje = ipc.split_message(["demo", "--mensaje", '{"cmd": "openFile", "line": 3}'])
+        self.assertEqual(args, ["demo"])
+        self.assertEqual(mensaje, {"cmd": "openFile", "line": 3})
+        self.assertEqual(ipc.split_message(["demo"]), (["demo"], None))
+        self.assertEqual(ipc.split_message(["--mensaje", "no es json"]), ([], None))
+
+    def test_arranque_en_desarrollo_lleva_comando_y_mensaje(self):
+        programa, args = ipc.launch_command("analysis", {"cmd": "focus"})
+        self.assertTrue(args[0].endswith("chimera.py"))
+        self.assertEqual(args[1:3], ["analisis", ipc.MESSAGE_FLAG])
+        self.assertIn('"focus"', args[3])
+        self.assertIn(Path(programa).name.lower(), ("python.exe", "pythonw.exe", "python", "pythonw"))
+
+    def test_mensajes_de_ida_y_candado_por_rol(self):
+        hub = ipc.Hub("code")
+        recibidos = []
+        hub.messageReceived.connect(recibidos.append)
+        self.assertTrue(hub.listen())
+        try:
+            self.assertTrue(ipc.is_running("code"))
+            self.assertFalse(ipc.is_running("analysis"))
+            # Otro proceso: no consigue el candado y entrega dos mensajes, que
+            # sólo cuentan como entregados cuando este contesta «ok».
+            codigo = ("import json, os; os.environ['QT_QPA_PLATFORM'] = 'offscreen';"
+                      "from chimera.ui import ipc;"
+                      "print(ipc.Hub('code').listen(), ipc.is_running('code'),"
+                      " ipc.deliver('code', json.loads(os.environ['RQ_MSG'])),"
+                      " ipc.deliver('code', {'cmd': 'focus'}))")
+            otra = subprocess.Popen(
+                [sys.executable, "-c", codigo], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                cwd=str(Path(__file__).resolve().parents[2]),
+                env={**os.environ, "RQ_MSG": '{"cmd": "openFile", "path": "ñandú/á.py", "line": 7}',
+                     "PYTHONIOENCODING": "utf-8"})
+            self.assertTrue(_esperar(lambda: otra.poll() is not None, 60))
+            salida, errores = otra.communicate()
+            self.assertEqual(salida.split(), ["False", "True", "True", "True"], errores)
+            self.assertTrue(_esperar(lambda: len(recibidos) == 2))
+            self.assertEqual(recibidos[0], {"cmd": "openFile", "path": "ñandú/á.py", "line": 7})
+            self.assertEqual(recibidos[1]["cmd"], "focus")
+        finally:
+            hub.close()
+        self.assertFalse(ipc.is_running("code"))
+        self.assertFalse(ipc.deliver("code", {"cmd": "focus"}))
+
+
+def _release(tag, *, nombre=None, digest="", size=10):
+    assets = [] if nombre is None else [{
+        "name": nombre, "size": size, "digest": digest,
+        "browser_download_url": f"https://example.invalid/{nombre}",
+    }]
+    return {"tag_name": tag, "body": "- Arreglos", "published_at": "2026-09-13T10:00:00Z", "assets": assets}
+
+
+class Actualizador(unittest.TestCase):
+    def setUp(self):
+        self._dir = Path(tempfile.mkdtemp(prefix="rq_upd_"))
+        self._patch = mock.patch.object(updater, "download_dir", lambda: self._dir)
+        self._patch.start()
+
+    def tearDown(self):
+        self._patch.stop()
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def test_versiones(self):
+        self.assertEqual(updater.parse_version("v3.10.2"), (3, 10, 2))
+        self.assertTrue(updater.is_newer("3.1.0", "3.0.9"))
+        self.assertTrue(updater.is_newer("v3.0.0.1", "3.0.0"))
+        self.assertFalse(updater.is_newer("3.0", "3.0.0"))
+        self.assertFalse(updater.is_newer("2.9.9", "3.0.0"))
+
+    def test_elige_el_instalador_y_su_huella(self):
+        release = _release("v9.0.0", nombre="ChimeraSetup-9.0.0.exe", digest="sha256:ABC")
+        release["assets"].insert(0, {"name": "notas.txt", "size": 1})
+        asset = updater.pick_asset(release)
+        self.assertEqual(asset["name"], "ChimeraSetup-9.0.0.exe")
+        self.assertEqual(asset["sha256"], "abc")
+        self.assertIsNone(updater.pick_asset(_release("v9.0.0")))
+
+    def test_estados(self):
+        u = updater.Updater()
+        u.apply_release(_release("v0.0.1", nombre="ChimeraSetup-0.0.1.exe"))
+        self.assertEqual(u.state, "uptodate")
+        u.apply_release(_release("v99.0.0"))
+        self.assertEqual(u.state, "error")
+        u.apply_release(_release("v99.0.0", nombre="ChimeraSetup-99.0.0.exe"))
+        self.assertEqual((u.state, u.latestVersion), ("available", "99.0.0"))
+
+    def test_descarga_previa_valida_queda_lista(self):
+        datos = b"instalador de mentira"
+        (self._dir / "ChimeraSetup-99.0.0.exe").write_bytes(datos)
+        huella = "sha256:" + hashlib.sha256(datos).hexdigest()
+        u = updater.Updater()
+        u.apply_release(_release("v99.0.0", nombre="ChimeraSetup-99.0.0.exe", digest=huella, size=len(datos)))
+        self.assertEqual(u.state, "ready")
+        # Con otra huella el archivo no vale: hay que volver a bajarlo.
+        u2 = updater.Updater()
+        u2.apply_release(_release("v99.0.0", nombre="ChimeraSetup-99.0.0.exe",
+                                  digest="sha256:" + "0" * 64, size=len(datos)))
+        self.assertEqual(u2.state, "available")
+
+
+if __name__ == "__main__":
+    unittest.main()

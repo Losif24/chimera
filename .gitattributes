@@ -1,0 +1,15 @@
+# Estadísticas de lenguajes de GitHub: sólo Python y QML.
+# TerminalCore.js es JavaScript de QML (`.pragma library`), no una web.
+*.js    linguist-language=QML
+# Guiones de construcción e instalador: herramientas, no el programa.
+*.bat   linguist-vendored
+*.iss   linguist-vendored
+*.spec  linguist-language=Python
+*.frag  linguist-vendored
+
+# Binarios: sin conversión de fin de línea.
+*.ico   binary
+*.png   binary
+*.jpg   binary
+*.mp4   binary
+*.qsb   binary

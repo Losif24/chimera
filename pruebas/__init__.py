@@ -1,0 +1,23 @@
+"""
+pruebas — comprobar el mapa sin abrir una ventana.
+
+El reparto de este proyecto está pensado para que esto sea posible: `core`,
+`report` y casi todo `render` no importan Qt, así que indexar un proyecto,
+analizarlo y sacar cualquier informe se puede comprobar con una aserción en vez
+de con una captura de pantalla.  Estas pruebas son el cobro de esa promesa.
+
+Se ejecutan con:
+
+    python chimera.py pruebas
+
+que es `python -m unittest discover pruebas` con el camino ya puesto.  No hay
+dependencias: sólo `unittest`, que viene con Python, porque una herramienta que
+presume de no necesitar nada instalado no puede necesitar algo instalado para
+comprobarse a sí misma.
+
+Cada prueba construye su proyecto de mentira en una carpeta temporal y lo
+indexa de verdad.  Es más lento que fabricar los datos a mano y es a propósito:
+lo que se rompe no suele ser una función, es el acuerdo entre dos — el escáner
+guarda `.model` y el que resuelve espera `model.py`, y cada uno por separado
+está perfecto.
+"""

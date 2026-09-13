@@ -1,0 +1,2109 @@
+"""
+bridge.py — lo que la ventana puede pedirle al programa.
+
+Qt Quick describe la ventana; esto decide qué pasa.  La frontera se mantiene a
+propósito estrecha: el QML no sabe qué es un `Repository`, ni un `ProjectView`,
+ni una `Scene`.  Pide «selecciona este archivo» y recibe «se ha seleccionado»;
+todo lo demás pasa de este lado.
+
+Está partido en tres porque son tres trabajos distintos y no se estorban:
+
+  `ProjectsBridge`  qué proyectos hay, cuál está abierto y cómo se indexa uno.
+  `GraphBridge`     qué vista se dibuja, qué está seleccionado y qué anclado.
+  `ReportsBridge`   qué texto se enseña en el panel de la derecha.
+
+La ventana anterior era una sola clase de setecientas líneas que hacía las tres
+cosas, más el portapapeles, más los diálogos de archivo.  Tocar el filtro de la
+lista obligaba a leer el método que también reindexaba proyectos.
+
+**Indexar no bloquea la ventana.**  Un proyecto grande son varios segundos, y
+una ventana congelada varios segundos parece una ventana rota.  El trabajo se va
+a un hilo y la ventana sigue viva, informando de por dónde va.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+from PySide6.QtCore import (Property, QObject, QPoint, QThread, QTimer, QUrl,
+                            Signal, Slot)
+from PySide6.QtGui import QFontDatabase, QGuiApplication
+
+from ..core.analysis import ProjectView
+from ..core.build import BuildReport, build
+from ..core.langs import of as language_of
+from ..core.model import EdgeKind, Role
+from ..core.scan.scanner import scan as scan_file
+from ..core.scan.walker import walk
+from ..core.store import Repository, registry
+from ..render import ColorScheme
+from ..render.layout import LAYOUTS, concept_map, layers, neighbourhood
+from ..render.painter import LANG_ICONS, _LANG_ICON_DIR, render_to_image
+from ..render.theme import ROLE_COLORS, THEME, with_alpha
+from ..report import as_markdown, as_text, reports
+from .models import FileListModel, role_options
+
+#: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
+#: las parte en dos familias —las que dibujan CONEXIONES y las que dibujan
+#: MEDIDAS— y no es decoración: con siete, la barra ya no cabe en una fila
+#: dentro de la columna del grafo, y las dos últimas se quedaban debajo del
+#: panel de informes, invisibles y sin manera de llegar a ellas con el ratón.
+#: La barra pone una fila por familia (ver `GraphCanvas.qml`), así que el
+#: reparto de aquí es también el que decide que no se desborde.
+def _lang_icon_url(lang: str) -> str:
+    """La dirección del logo de un lenguaje, o `""` si no hay.
+
+    Sale de la MISMA tabla que usa el pintor del grafo (`LANG_ICONS`), no de
+    una segunda lista en QML: si se añade un lenguaje, el árbol y el grafo se
+    enteran a la vez o no se entera ninguno.  Devolver la ruta ya resuelta
+    —y no el nombre del lenguaje para que QML la componga— es lo que hace que
+    esto siga funcionando dentro del `.exe`, donde `resources/icons` cuelga de
+    la carpeta del paquete y no del directorio de trabajo.
+    """
+    name = LANG_ICONS.get(lang) or _DOC_ICONS.get(lang)
+    if not name:
+        return ""
+    path = _LANG_ICON_DIR / f"{name}.png"
+    return QUrl.fromLocalFile(str(path)).toString() if path.is_file() else ""
+
+
+#: Documentos que CODE enseña y abre aunque el indexador no los lea: fuera de
+#: `langs` a propósito, para que un README no entre en el grafo ni en los
+#: informes del análisis.
+_DOC_LANGS = {".md": "Markdown", ".markdown": "Markdown"}
+_DOC_EXTS = frozenset(_DOC_LANGS)
+_DOC_ICONS = {"Markdown": "markdown"}
+
+
+def _language_for_ext(ext: str) -> str:
+    spec = language_of(ext)
+    return spec.name if spec is not None else _DOC_LANGS.get(ext.lower(), "")
+
+
+def _lang_icon_url_for_ext(ext: str) -> str:
+    """Lo mismo a partir de la extensión.  Una extensión desconocida —un
+    `.txt`, un `.bat`— se queda sin logo y con su rayita de papel."""
+    return _lang_icon_url(_language_for_ext(ext))
+
+
+MODES = [
+    {"id": "rama", "label": "Rama completa", "icon": "graph", "group": "grafo",
+     "hint": "Todo el proyecto en un dibujo. Pasa el ratón por encima de un "
+             "archivo para encender sólo sus conexiones."},
+    {"id": "capas", "label": "Capas", "icon": "layers", "group": "grafo",
+     "hint": "Una columna por carpeta, de cimiento a cúspide. Lo rojo va "
+             "contra la arquitectura."},
+    {"id": "vecindario", "label": "Vecindario", "icon": "target", "group": "grafo",
+     "hint": "Un archivo en el centro y lo que le rodea. La vista de «¿qué "
+             "toco si cambio esto?»."},
+    {"id": "peso", "label": "Mapa de peso", "icon": "weight", "group": "grafo",
+     "hint": "Dónde está el volumen del proyecto, por carpetas anidadas."},
+    {"id": "calor", "label": "Mapa de calor", "icon": "scatter", "group": "grafica",
+     "hint": "Cada archivo, un punto: cuánto cambia contra cuánto mide. "
+             "Arriba a la derecha está lo que duele tocar."},
+    {"id": "reparto", "label": "Reparto", "icon": "share", "group": "grafica",
+     "hint": "En qué se ha gastado el proyecto: por zona y por papel, con la "
+             "proporción dibujada en vez de escrita."},
+    {"id": "lineas", "label": "Tamaños", "icon": "histogram", "group": "grafica",
+     "hint": "Cuántos archivos hay de cada tamaño, y de qué zona son. La "
+             "última columna son los que ya no se leen de una vez."},
+]
+
+TABS = [
+    {"id": "resumen", "label": "Resumen", "icon": "info"},
+    {"id": "pila", "label": "Stack", "icon": "map"},
+    {"id": "archivo", "label": "Archivo", "icon": "file"},
+    {"id": "dentro", "label": "Dentro", "icon": "search"},
+    {"id": "impacto", "label": "Impacto", "icon": "target"},
+    {"id": "flujo", "label": "Flujo", "icon": "cycle"},
+    {"id": "crear", "label": "Crear", "icon": "plus"},
+    {"id": "borrar", "label": "Borrar", "icon": "trash"},
+    {"id": "convenciones", "label": "Convenciones", "icon": "filter"},
+    {"id": "riesgo", "label": "Riesgo", "icon": "warning"},
+    {"id": "ciclos", "label": "Ciclos", "icon": "refresh"},
+    {"id": "capas", "label": "Capas", "icon": "layers"},
+    {"id": "estructura", "label": "Estructura", "icon": "tree"},
+    {"id": "readme", "label": "README", "icon": "book"},
+]
+
+NEEDS_FILE = frozenset({"archivo", "dentro", "impacto", "flujo", "crear",
+                        "borrar"})
+
+
+# ── indexar sin congelar la ventana ─────────────────────────────────────────
+class _IndexWorker(QObject):
+    """El trabajo de indexar, en su propio hilo."""
+
+    progress = Signal(str)
+    finished = Signal(str, object)
+    failed = Signal(str)
+    #: El árbol se miró y no hacía falta indexar nada — sólo lo emite el
+    #: reindexado silencioso, que comprueba antes de decidir si trabaja.
+    unchanged = Signal()
+
+    def __init__(self, root: Path, name: str | None, *, check_first: bool = False):
+        super().__init__()
+        self.root = root
+        self.name = name
+        self.check_first = check_first
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            if self.check_first:
+                project = registry.get(self.name or registry.slug(self.root))
+                # `deep_stale()` recorre el árbol entero, y por eso vive aquí
+                # y no en el hilo de la ventana: es la comprobación que hace
+                # posible preguntar cada pocos segundos sin que se note.
+                if project is not None and not project.deep_stale():
+                    self.unchanged.emit()
+                    return
+            db = registry.db_path_for(self.name or registry.slug(self.root))
+            self.progress.emit(f"Leyendo {self.root} …")
+            report: BuildReport = build(self.root, db,
+                                        log=lambda message: self.progress.emit(message))
+            project = registry.register(
+                self.root, self.name, files=report.files,
+                lines=report.lines, languages=report.languages,
+                scanned=report.scanned)
+            self.finished.emit(project.name, report)
+        except Exception as error:            # el hilo no puede dejar escapar nada
+            self.failed.emit(f"{type(error).__name__}: {error}")
+
+
+# ── el estado compartido ────────────────────────────────────────────────────
+#: Cuántos proyectos se quedan abiertos a la vez.  Tres cubre el ir y venir
+#: de verdad —el que se está tocando, aquel de donde se copia una idea y el que
+#: sirve de ejemplo— sin dejar media docena de índices agarrados.
+OPEN_PROJECTS = 3
+
+
+class Session(QObject):
+    """El proyecto abierto ahora mismo, y los últimos que lo estuvieron.
+
+    **Cambiar de proyecto no puede costar lo mismo la primera vez que la
+    quinta.**  Un `ProjectView` calcula el grafo, las capas, los ciclos, las
+    convenciones y el árbol la primera vez que se los piden, y se los queda.
+    Cerrarlo al cambiar de proyecto tiraba todo eso, así que ir y volver entre
+    dos proyectos pagaba el cálculo entero cada vez — y en el grande son cinco
+    centésimas por vuelta, que en un desplegable se notan como un tirón.
+
+    Aquí los últimos se quedan abiertos, con todo lo que llevaban calculado.
+    Volver a uno es ponerlo delante: ni una consulta, ni un ciclo recalculado.
+    """
+
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self._open: dict[str, tuple[Repository, ProjectView]] = {}
+        self._order: list[str] = []
+        self._name = ""
+
+    @property
+    def view(self) -> ProjectView | None:
+        entry = self._open.get(self._name)
+        return entry[1] if entry else None
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def open(self, name: str) -> bool:
+        project = registry.get(name)
+        if project is None or not project.indexed_ok:
+            return False
+        if project.name not in self._open:
+            repo = Repository(project.db_path)
+            self._open[project.name] = (repo, ProjectView(repo, project.name))
+        self._touch(project.name)
+        self._name = project.name
+        self._trim()
+        self.changed.emit()
+        return True
+
+    def drop(self, name: str) -> None:
+        """Suelta un proyecto concreto: su índice acaba de dejar de valer.
+
+        Hace falta de verdad en Windows, donde un archivo con una conexión viva
+        no se puede reemplazar: sin soltarlo, reindexar el proyecto abierto
+        fallaría por un archivo en uso.
+        """
+        entry = self._open.pop(name, None)
+        if entry is not None:
+            entry[0].close()
+        if name in self._order:
+            self._order.remove(name)
+        if self._name == name:
+            self._name = ""
+
+    def close(self) -> None:
+        for name in list(self._open):
+            self.drop(name)
+        self._name = ""
+
+    def _touch(self, name: str) -> None:
+        if name in self._order:
+            self._order.remove(name)
+        self._order.append(name)
+
+    def _trim(self) -> None:
+        while len(self._order) > OPEN_PROJECTS:
+            self.drop(self._order[0])
+
+
+#: Cada cuánto se mira si el proyecto abierto ha cambiado en disco. Quince
+#: segundos es «se nota antes de que a nadie le dé tiempo a preguntarse por
+#: qué el grafo no se ha enterado» sin convertirlo en un recorrido constante
+#: del árbol para un proyecto que nadie está tocando.
+WATCH_INTERVAL_MS = 15_000
+
+
+# ── proyectos ───────────────────────────────────────────────────────────────
+class ProjectsBridge(QObject):
+    """Qué proyectos hay, cuál está abierto y cómo se indexa uno nuevo."""
+
+    listChanged = Signal()
+    busyChanged = Signal()
+    statusChanged = Signal()
+    opened = Signal(str)
+    indexed = Signal(str, str)
+    #: El proyecto que se estaba mirando se ha reindexado solo, sin que nadie
+    #: lo pidiera. A diferencia de `indexed`, esto NO reabre la sesión desde
+    #: cero: quien escuche esto conserva selección, ancla y encuadre.
+    silentlyReindexed = Signal(str, str)
+
+    def __init__(self, session: Session):
+        super().__init__()
+        self._session = session
+        self._busy = False
+        self._silent = False
+        self._status = ""
+        self._thread: QThread | None = None
+        self._worker: _IndexWorker | None = None
+
+        # El reindexado automático sólo vigila el proyecto que se está
+        # mirando ahora mismo — los otros dos que `Session` mantiene en
+        # memoria se ponen al día solos en cuanto se vuelve a abrir uno.
+        self._watch = QTimer(self)
+        self._watch.setInterval(WATCH_INTERVAL_MS)
+        self._watch.timeout.connect(self._watch_tick)
+        self._watch.start()
+
+    # ── propiedades ─────────────────────────────────────────────────────────
+    def _get_names(self) -> list[str]:
+        return [p.name for p in registry.all_projects()]
+
+    names = Property("QVariantList", _get_names, notify=listChanged)
+
+    def _get_details(self) -> list:
+        out = []
+        for project in registry.all_projects():
+            out.append({
+                "name": project.name,
+                "root": project.root,
+                "files": project.files,
+                "lines": project.lines,
+                "when": project.when,
+                "languages": ", ".join(project.languages),
+                "ok": project.indexed_ok,
+                "stale": project.stale,
+            })
+        return out
+
+    details = Property("QVariantList", _get_details, notify=listChanged)
+
+    def _get_current(self) -> str:
+        return self._session.name
+
+    current = Property(str, _get_current, notify=opened)
+
+    def _get_busy(self) -> bool:
+        return self._busy
+
+    busy = Property(bool, _get_busy, notify=busyChanged)
+
+    def _get_status(self) -> str:
+        return self._status
+
+    status = Property(str, _get_status, notify=statusChanged)
+
+    def _set_status(self, text: str) -> None:
+        self._status = text
+        self.statusChanged.emit()
+
+    # ── acciones ────────────────────────────────────────────────────────────
+    @Slot(str, result=bool)
+    def open(self, name: str) -> bool:
+        if not name or name == self._session.name:
+            return False
+        if not self._session.open(name):
+            self._set_status(f"«{name}» no tiene índice. Reindexa el proyecto.")
+            return False
+        self.opened.emit(name)
+        return True
+
+    @Slot(str)
+    def add(self, folder: str) -> None:
+        path = _local_path(folder)
+        if path is None or not path.is_dir():
+            self._set_status("Esa carpeta no existe.")
+            return
+        self._start(path, None)
+
+    @Slot()
+    def reindex(self) -> None:
+        project = registry.get(self._session.name)
+        if project is None:
+            return
+        # El proyecto se queda ABIERTO mientras se indexa, y se suelta al
+        # final, justo antes de volver a abrirlo.  Soltarlo aquí dejaba la
+        # ventana sin proyecto durante los segundos que dura el trabajo: el
+        # informe pasaba a decir «ningún proyecto abierto» y la vista se
+        # vaciaba, que es exactamente lo que uno no quiere ver después de
+        # pulsar «reindexar» sobre el proyecto que está mirando.
+        self._start(project.root_path, project.name)
+
+    @Slot(str)
+    def forget(self, name: str) -> None:
+        if not name:
+            return
+        was_current = name == self._session.name
+        registry.forget(name)
+        self._session.drop(name)
+        self.listChanged.emit()
+        if was_current:
+            remaining = registry.all_projects()
+            if remaining:
+                self.open(remaining[0].name)
+            else:
+                self._set_status("No queda ningún proyecto indexado.")
+
+    def _start(self, root: Path, name: str | None, *, silent: bool = False) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self._silent = silent
+        self.busyChanged.emit()
+        if not silent:
+            self._set_status(f"Indexando {root} …")
+
+        thread = QThread()
+        worker = _IndexWorker(root, name, check_first=silent)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        if not silent:
+            worker.progress.connect(self._set_status)
+        worker.finished.connect(self._done)
+        worker.failed.connect(self._error)
+        worker.unchanged.connect(self._nothing_changed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.unchanged.connect(thread.quit)
+        thread.finished.connect(self._cleanup)
+        self._thread, self._worker = thread, worker
+        thread.start()
+
+    @Slot()
+    def _watch_tick(self) -> None:
+        """Cada `WATCH_INTERVAL_MS`: ¿el proyecto abierto ha cambiado solo?
+
+        No mira nada él mismo — sólo decide si vale la pena preguntar, y la
+        pregunta (`deep_stale`, un recorrido del árbol) se hace en el hilo
+        del worker, igual que el indexado. Si ya hay algo corriendo —un
+        reindexado a mano, u otra vuelta de este mismo timer que aún no ha
+        terminado—, esta vuelta no hace nada: la siguiente lo intentará.
+        """
+        if self._busy or not self._session.name:
+            return
+        project = registry.get(self._session.name)
+        if project is None or not project.indexed_ok:
+            return
+        self._start(project.root_path, project.name, silent=True)
+
+    @Slot(str, object)
+    def _done(self, name: str, report: BuildReport) -> None:
+        self.listChanged.emit()
+        stages = " · ".join(f"{k} {v:.1f} s" for k, v in report.seconds.items())
+        summary = (f"{name}: {report.files} archivos, "
+                   f"{report.lines:,} líneas, {report.total_edges} dependencias "
+                   f"en {report.total_seconds:.1f} s   ({stages})"
+                   ).replace(",", ".")
+        if self._silent:
+            # Sólo se toca la sesión si el proyecto reindexado sigue siendo
+            # el que se está mirando: si mientras tanto se cambió de
+            # proyecto, esto no debe interrumpir nada ahí — sólo se suelta
+            # la conexión vieja para que, al volver, se lea de la base
+            # nueva y no de una que apunta a los datos de antes.
+            still_current = name == self._session.name
+            self._session.drop(name)
+            if still_current:
+                self._session.open(name)
+                self.silentlyReindexed.emit(name, summary)
+            return
+        self._set_status(summary)
+        self.indexed.emit(name, summary)
+        # Se vuelve a abrir aunque ya estuviera abierto: el índice es otro
+        # archivo y el que había en memoria apunta a los datos de antes.
+        self._session.drop(name)
+        if self._session.open(name):
+            self.opened.emit(name)
+
+    @Slot()
+    def _nothing_changed(self) -> None:
+        pass          # el árbol seguía igual: nada que anunciar
+
+    @Slot(str)
+    def _error(self, message: str) -> None:
+        if self._silent:
+            return    # un fallo del vigilante no interrumpe con un error
+        self._set_status(f"No se ha podido indexar — {message}")
+
+    @Slot()
+    def _cleanup(self) -> None:
+        self._busy = False
+        self._silent = False
+        self.busyChanged.emit()
+        self._thread = None
+        self._worker = None
+
+
+# ── el grafo ────────────────────────────────────────────────────────────────
+class GraphBridge(QObject):
+    """Qué se dibuja y qué está señalado."""
+
+    sceneChanged = Signal()
+    selectionChanged = Signal(str)
+    anchorChanged = Signal(str)
+    modeChanged = Signal()
+    historyChanged = Signal()
+    statusChanged = Signal()
+
+    def __init__(self, session: Session):
+        super().__init__()
+        self._session = session
+        self._item = None                 # el GraphItem, puesto desde QML
+        self._mode = "rama"
+        self._by_role = True
+        self._only_backward = False
+        self._role_focus = ""
+        self._hops = 1
+        self._selected = ""
+        self._anchor = ""
+        self._hovered = ""
+        self._history: list[str] = []
+        self._position = -1
+        self._navigating = False
+        self._cache: dict[tuple, object] = {}
+
+    # ── enganche con el lienzo ──────────────────────────────────────────────
+    @Slot(QObject)
+    def attach(self, item) -> None:
+        self._item = item
+        self.rebuild()
+
+    def reset(self) -> None:
+        self._cache.clear()
+        self._selected = self._anchor = self._hovered = ""
+        self._history.clear()
+        self._position = -1
+        # keep_view=False a propósito: esto sólo lo llama un cambio de
+        # PROYECTO, no de vista dentro del mismo. Conservar el encuadre
+        # del proyecto anterior en uno nuevo —con su propio tamaño, a
+        # veces muy distinto— dejaba la cámara mirando un rincón vacío o
+        # metida dentro del centro, según cuál fuera más grande.
+        self.rebuild(keep_view=False)
+        self.selectionChanged.emit("")
+        self.anchorChanged.emit("")
+        self.historyChanged.emit()
+
+    def refresh_after_reindex(self) -> None:
+        """Como `reset()`, pero para cuando el índice se ha renovado SOLO,
+        debajo de los pies de quien está mirando —no para un cambio de
+        proyecto—.  `reset()` empieza de cero a propósito; esto hace lo
+        contrario a propósito: conserva selección, ancla, modo y encuadre,
+        y sólo suelta lo que ya no existe en el árbol nuevo.
+        """
+        view = self._session.view
+        if view is None or self._item is None:
+            return
+        self._cache.clear()
+        if self._selected and self._selected not in view.by_path:
+            self._selected = ""
+            self.selectionChanged.emit("")
+        if self._anchor and self._anchor not in view.by_path:
+            self._anchor = ""
+            self.anchorChanged.emit("")
+        self.rebuild(keep_view=True)
+        self.statusChanged.emit()
+
+    # ── propiedades ─────────────────────────────────────────────────────────
+    def _get_mode(self) -> str:
+        return self._mode
+
+    mode = Property(str, _get_mode, notify=modeChanged)
+
+    def _get_by_role(self) -> bool:
+        return self._by_role
+
+    byRole = Property(bool, _get_by_role, notify=modeChanged)
+
+    def _get_only_backward(self) -> bool:
+        return self._only_backward
+
+    onlyBackward = Property(bool, _get_only_backward, notify=modeChanged)
+
+    def _get_hops(self) -> int:
+        return self._hops
+
+    hops = Property(int, _get_hops, notify=modeChanged)
+
+    def _get_selected(self) -> str:
+        return self._selected
+
+    selected = Property(str, _get_selected, notify=selectionChanged)
+
+    def _get_anchor(self) -> str:
+        return self._anchor
+
+    anchor = Property(str, _get_anchor, notify=anchorChanged)
+
+    def _get_can_back(self) -> bool:
+        return self._position > 0
+
+    canGoBack = Property(bool, _get_can_back, notify=historyChanged)
+
+    def _get_can_forward(self) -> bool:
+        return self._position < len(self._history) - 1
+
+    canGoForward = Property(bool, _get_can_forward, notify=historyChanged)
+
+    def _get_history_label(self) -> str:
+        if self._position < 0:
+            return ""
+        return f"{self._position + 1} / {len(self._history)}"
+
+    historyLabel = Property(str, _get_history_label, notify=historyChanged)
+
+    def _get_status(self) -> str:
+        return self._status_text()
+
+    status = Property(str, _get_status, notify=statusChanged)
+
+    # ── mandos ──────────────────────────────────────────────────────────────
+    @Slot(str)
+    def setMode(self, mode: str) -> None:
+        if mode == self._mode:
+            return
+        self._mode = mode
+        self.modeChanged.emit()
+        # Cambiar de vista SÍ recoloca el encuadre.  Conservarlo dejaba el
+        # dibujo nuevo con el zoom del anterior, y como cada vista tiene un
+        # tamaño distinto —el mapa es redondo, la de capas es una torre— el
+        # resultado era un rincón del grafo en una esquina de la pantalla.
+        self.rebuild(keep_view=False)
+
+    @Slot(bool)
+    def setByRole(self, value: bool) -> None:
+        if value == self._by_role:
+            return
+        self._by_role = value
+        self._cache.clear()
+        self.modeChanged.emit()
+        self.rebuild()
+
+    @Slot(bool)
+    def setOnlyBackward(self, value: bool) -> None:
+        self._only_backward = value
+        self._cache.pop(("capas", self._by_role, not value), None)
+        self.modeChanged.emit()
+        self.rebuild()
+
+    @Slot(int)
+    def setHops(self, value: int) -> None:
+        value = max(1, min(4, value))
+        if value == self._hops:
+            return
+        self._hops = value
+        self.modeChanged.emit()
+        self.rebuild()
+
+    # ── selección ───────────────────────────────────────────────────────────
+    @Slot(str)
+    def select(self, path: str) -> None:
+        if path == self._selected:
+            return
+        self._selected = path
+        if path and not self._navigating:
+            self._push(path)
+        if self._item is not None:
+            self._item.select(path)
+        if self._mode == "vecindario":
+            self.rebuild(keep_view=False)
+        self.selectionChanged.emit(path)
+        self.statusChanged.emit()
+
+    @Slot(str)
+    def activate(self, path: str) -> None:
+        """Doble clic: centrar el grafo en ese archivo."""
+        self.select(path)
+        if self._item is not None:
+            self._item.centre_on(path)
+
+    @Slot()
+    def clearSelection(self) -> None:
+        self._selected = ""
+        if self._item is not None:
+            self._item.select("")
+        if self._mode == "vecindario":
+            self.rebuild()
+        self.selectionChanged.emit("")
+        self.statusChanged.emit()
+
+    @Slot(str)
+    def hover(self, path: str) -> None:
+        self._hovered = path
+        self.statusChanged.emit()
+
+    @Slot()
+    def toggleAnchor(self) -> None:
+        """Fija las conexiones del archivo elegido para poder soltar el ratón.
+
+        Sin esto, mirar las dependencias de un archivo y a la vez leer su ficha
+        es imposible: en cuanto el ratón sale del nodo se apaga todo.
+        """
+        target = self._selected
+        self._anchor = "" if self._anchor == target else target
+        if self._item is not None:
+            self._item.set_anchor(self._anchor)
+        self.anchorChanged.emit(self._anchor)
+        self.statusChanged.emit()
+
+    # ── historial ───────────────────────────────────────────────────────────
+    def _push(self, path: str) -> None:
+        if self._position < len(self._history) - 1:
+            del self._history[self._position + 1:]
+        if not self._history or self._history[-1] != path:
+            self._history.append(path)
+            if len(self._history) > 40:
+                self._history.pop(0)
+        self._position = len(self._history) - 1
+        self.historyChanged.emit()
+
+    @Slot()
+    def back(self) -> None:
+        if self._position <= 0:
+            return
+        self._position -= 1
+        self._go(self._history[self._position])
+
+    @Slot()
+    def forward(self) -> None:
+        if self._position >= len(self._history) - 1:
+            return
+        self._position += 1
+        self._go(self._history[self._position])
+
+    def _go(self, path: str) -> None:
+        self._navigating = True
+        self.select(path)
+        self._navigating = False
+        self.historyChanged.emit()
+        if self._item is not None:
+            self._item.centre_on(path)
+
+    # ── dibujar ─────────────────────────────────────────────────────────────
+    @Slot()
+    def rebuild(self, keep_view: bool = True) -> None:
+        view = self._session.view
+        if view is None or self._item is None:
+            return
+        scene = self._scene_for(view)
+        self._item.set_scene(scene, keep_view=keep_view and
+                             self._mode != "vecindario")
+        self._item.select(self._selected)
+        self._item.set_anchor(self._anchor)
+        self.sceneChanged.emit()
+
+    def _scene_for(self, view: ProjectView):
+        """La escena de la vista actual, reutilizando la anterior si vale.
+
+        Recolocar doscientos nodos cuesta veinte milisegundos; volver a
+        hacerlo al pulsar dos veces la misma pestaña es regalarlos.  El
+        vecindario no se guarda porque depende del archivo elegido y cambiaría
+        en cada clic.
+        """
+        scheme = ColorScheme(view, self._by_role)
+        if self._mode == "vecindario":
+            return neighbourhood(view, scheme, self._selected, self._hops)
+
+        key = (self._mode, self._by_role, self._only_backward, view.name)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        # `capas` aparte porque es la única que lleva un ajuste propio (el
+        # interruptor de «sólo hacia atrás»); las demás salen de la tabla de
+        # `layout.py`, así que añadir una vista no obliga a tocar esto. El
+        # `concept_map` de reserva es para un modo guardado de una versión
+        # anterior que ya no exista: mejor la rama que una ventana en blanco.
+        if self._mode == "capas":
+            scene = layers(view, scheme, self._only_backward)
+        else:
+            scene = LAYOUTS.get(self._mode, concept_map)(view, scheme)
+        self._cache[key] = scene
+        return scene
+
+    # ── la barra de estado ──────────────────────────────────────────────────
+    def _status_text(self) -> str:
+        view = self._session.view
+        if view is None:
+            return "Sin proyecto abierto."
+        path = self._hovered or self._selected
+        if not path:
+            summary = view.overview
+            entry = view.entry
+            return (f"{summary.files} archivos · {view.graph.edge_count} "
+                    f"dependencias · {summary.cycles} ciclos · arranque en "
+                    f"{entry.name if entry else '—'}")
+        row = view.by_path.get(path)
+        if row is None:
+            return ""
+        pieces = [row.name, row.role.value, row.layer,
+                  f"usado por {len(view.graph.used_by(path))}",
+                  f"depende de {len(view.graph.depends_on(path))}",
+                  f"{row.lines} líneas"]
+        if self._anchor:
+            pieces.append(f"anclado: {self._anchor.rsplit('/', 1)[-1]}")
+        if self._history:
+            pieces.append(self._get_history_label())
+        return "   ·   ".join(pieces)
+
+    # ── exportar ────────────────────────────────────────────────────────────
+    @Slot(result=bool)
+    def copyImage(self) -> bool:
+        scene = self._item.scene if self._item is not None else None
+        if scene is None:
+            return False
+        QGuiApplication.clipboard().setImage(render_to_image(scene, alpha=False))
+        return True
+
+    @Slot(str, result=str)
+    def savePng(self, folder: str) -> str:
+        scene = self._item.scene if self._item is not None else None
+        if scene is None:
+            return ""
+        target = _local_path(folder)
+        if target is None:
+            return ""
+        if target.is_dir():
+            target = target / f"{self._session.name}_{self._mode}.png"
+        image = render_to_image(scene)
+        return str(target) if image.save(str(target)) else ""
+
+
+# ── los informes ────────────────────────────────────────────────────────────
+class ReportsBridge(QObject):
+    """El panel de texto: qué informe se enseña y en qué formato."""
+
+    textChanged = Signal()
+    tabChanged = Signal()
+
+    #: Los informes se maquetan a un ancho fijo de caracteres.  Se redondea a
+    #: saltos para que arrastrar el separador no rehaga el informe entero en
+    #: cada píxel: entre 72 y 80 columnas la tabla se ve igual.
+    COLUMN_STEP = 8
+    MIN_COLUMNS = 56
+    MAX_COLUMNS = 132
+
+    def __init__(self, session: Session, graph: GraphBridge):
+        super().__init__()
+        self._session = session
+        self._graph = graph
+        self._tab = "resumen"
+        self._columns = 96
+        self._cache: dict[tuple[str, str, int], str] = {}
+        graph.selectionChanged.connect(self._invalidate_file_tabs)
+        session.changed.connect(self._invalidate_all)
+
+    def _get_tab(self) -> str:
+        return self._tab
+
+    tab = Property(str, _get_tab, notify=tabChanged)
+
+    def _get_text(self) -> str:
+        return self._render(self._tab)
+
+    text = Property(str, _get_text, notify=textChanged)
+
+    @Slot(str)
+    def setTab(self, tab: str) -> None:
+        if tab == self._tab:
+            return
+        self._tab = tab
+        self.tabChanged.emit()
+        self.textChanged.emit()
+
+    @Slot(int)
+    def setColumns(self, columns: int) -> None:
+        """Cuántos caracteres caben de ancho en el panel.
+
+        El informe se maqueta al ancho que hay, no a uno fijo: una tabla más
+        ancha que el panel obliga a desplazarse en horizontal para leer una fila,
+        que es la manera más segura de que nadie la lea.
+        """
+        columns = max(self.MIN_COLUMNS,
+                      min(self.MAX_COLUMNS,
+                          round(columns / self.COLUMN_STEP) * self.COLUMN_STEP))
+        if columns == self._columns:
+            return
+        self._columns = columns
+        self._cache.clear()
+        self.textChanged.emit()
+
+    @Slot(str)
+    def _invalidate_file_tabs(self, _path: str) -> None:
+        for key in list(self._cache):
+            if key[0] in NEEDS_FILE:
+                del self._cache[key]
+        self.textChanged.emit()
+
+    @Slot()
+    def _invalidate_all(self) -> None:
+        self._cache.clear()
+        self.textChanged.emit()
+
+    def _render(self, tab: str) -> str:
+        view = self._session.view
+        if view is None:
+            return "Ningún proyecto abierto.\n\nAñade uno con el botón de arriba."
+        path = self._graph.selected
+        if tab in NEEDS_FILE and not path:
+            return _placeholder(tab)
+        key = (tab, path if tab in NEEDS_FILE else "", self._columns)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        text = as_text(self._build(view, tab, path), width=self._columns)
+        self._cache[key] = text
+        return text
+
+    def _build(self, view: ProjectView, tab: str, path: str):
+        if tab == "resumen":
+            return reports.overview_report(view)
+        if tab == "pila":
+            return reports.stack_report(view)
+        if tab == "archivo":
+            return reports.file_report(view, path)
+        if tab == "dentro":
+            return reports.inside_report(view, path)
+        if tab == "impacto":
+            return reports.impact_report(view, path)
+        if tab == "flujo":
+            return reports.flow_report(view, path)
+        if tab == "borrar":
+            return reports.delete_report(view, path)
+        if tab == "crear":
+            row = view.by_path.get(path)
+            if row is None:
+                return reports.overview_report(view)
+            return reports.new_report(view, row.layer, row.ext, row.q_object)
+        if tab == "convenciones":
+            return reports.conventions_report(view)
+        if tab == "riesgo":
+            return reports.risk_report(view)
+        if tab == "ciclos":
+            return reports.cycles_report(view)
+        if tab == "capas":
+            return reports.layers_report(view)
+        if tab == "estructura":
+            return reports.structure_report(view)
+        return reports.readme(view)
+
+    # ── acciones ────────────────────────────────────────────────────────────
+    @Slot(result=bool)
+    def copy(self) -> bool:
+        QGuiApplication.clipboard().setText(self._render(self._tab))
+        return True
+
+    @Slot(result=bool)
+    def copyFlow(self) -> bool:
+        view = self._session.view
+        path = self._graph.selected
+        if view is None:
+            return False
+        if not path and view.entry is not None:
+            path = view.entry.path
+        if not path:
+            return False
+        QGuiApplication.clipboard().setText(
+            as_text(reports.flow_report(view, path)))
+        return True
+
+    @Slot(str, result=str)
+    def saveReadme(self, folder: str) -> str:
+        view = self._session.view
+        if view is None:
+            return ""
+        target = _local_path(folder)
+        if target is None:
+            return ""
+        if target.is_dir():
+            target = target / "MAPA.md"
+        markdown = as_markdown(reports.readme(view))
+        with open(target, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(markdown)
+        return str(target)
+
+
+# ── el aspecto del editor, personalizable y guardado ────────────────────────
+#: Colores, familia de letra y zoom —todo lo que cambia cómo SE VE el
+#: editor, en un solo archivo—. Mismos valores por defecto que ya traía
+#: `CodeHighlighter` de fábrica: si el archivo de preferencias no existe
+#: todavía, lo que se ve es justo lo que ya se veía antes de que esto
+#: existiera, nada cambia solo.
+_EDITOR_THEME_FILE = registry.HOME / "editor_theme.json"
+_EDITOR_PREFS_DEFAULTS: dict[str, str] = {
+    "conditional": THEME.palette.accent,
+    "keyword": THEME.palette.info,
+    "comment": THEME.palette.positive,
+    "string": THEME.palette.warning,
+    "number": THEME.palette.danger,
+    "function": "#B388FF",
+    "decorator": "#E04A9B",
+    "fontFamily": "Cascadia Mono",
+    "fontScale": "1.0",
+    #: Como el resto de este diccionario, se guarda como texto —"true"/
+    #: "false"—, nunca como booleano de verdad: `_save_editor_prefs` fuerza
+    #: `str(v)` a todo lo que llega. QML lo compara contra la cadena "true"
+    #: en vez de fiarse de su verdad JS: la cadena "false" también es
+    #: verdadera para JavaScript.
+    "autosave": "false",
+    #: Cargar el perfil de PowerShell en las terminales nuevas.
+    "terminalProfile": "true",
+}
+
+
+def _load_editor_prefs() -> dict[str, str]:
+    prefs = dict(_EDITOR_PREFS_DEFAULTS)
+    if _EDITOR_THEME_FILE.exists():
+        try:
+            saved = json.loads(_EDITOR_THEME_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        if isinstance(saved, dict):
+            prefs.update({k: v for k, v in saved.items() if k in prefs})
+    return prefs
+
+
+def _save_editor_prefs(prefs: dict[str, str]) -> None:
+    # Al lado y renombrado: igual que `registry._save`, para que un fallo a
+    # mitad de escritura no deje el archivo de preferencias a medias.
+    _EDITOR_THEME_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _EDITOR_THEME_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(prefs, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _EDITOR_THEME_FILE)
+
+
+# ── qué eligió la última vez en la pestaña ANÁLISIS/CODE ────────────────────
+#: Archivo aparte y no una clave más de `_EDITOR_THEME_FILE`: ese otro
+#: archivo se sobrescribe ENTERO cada vez que se guarda —`setEditorPrefs`
+#: asume que QML manda el diccionario completo, porque el panel de
+#: personalización siempre lo hace así—, y esto se guarda desde un sitio
+#: distinto (`CodeEditor.openStandalone`) que no tiene por qué conocer ni
+#: repetir los siete colores del resaltado.
+_LAUNCHER_PREFS_FILE = registry.HOME / "launcher_prefs.json"
+#: Cuántas entradas guarda «Archivo → Abrir reciente».
+_RECENT_MAX = 10
+
+
+def _load_launcher_prefs() -> dict[str, str]:
+    if not _LAUNCHER_PREFS_FILE.exists():
+        return {}
+    try:
+        data = json.loads(_LAUNCHER_PREFS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_launcher_prefs(prefs: dict[str, str]) -> None:
+    _LAUNCHER_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _LAUNCHER_PREFS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(prefs, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _LAUNCHER_PREFS_FILE)
+
+
+# ── comandos rápidos de la terminal, los del usuario ─────────────────────────
+#: Los de fábrica (`git status`, `git diff`...) viven escritos a mano en
+#: `CodeEditor.qml` —son universales, no dependen de qué proyecto esté
+#: abierto—. Los del USUARIO son distintos: puede querer uno concreto para
+#: ESTE proyecto o para su forma de trabajar, así que se guardan aparte y
+#: se suman a la lista, nunca la reemplazan.
+_TERMINAL_COMMANDS_FILE = registry.HOME / "terminal_commands.json"
+
+
+def _load_terminal_commands() -> list[dict[str, str]]:
+    if not _TERMINAL_COMMANDS_FILE.exists():
+        return []
+    try:
+        data = json.loads(_TERMINAL_COMMANDS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for item in data:
+        if isinstance(item, dict) and item.get("label") and item.get("command"):
+            out.append({"label": str(item["label"]), "command": str(item["command"])})
+    return out
+
+
+def _save_terminal_commands(commands: list[dict[str, str]]) -> None:
+    _TERMINAL_COMMANDS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _TERMINAL_COMMANDS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(commands, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _TERMINAL_COMMANDS_FILE)
+
+
+# ── presets de color de la interfaz, guardados por el usuario ───────────────
+#: Sólo los colores de «significado» de `Palette` son elegibles —`accent`,
+#: `accent_alt`, `positive`, `info`, `danger`, `warning`, `muted`—. La
+#: escala neutra (fondo, superficies, bordes, tinta) no es un campo de
+#: preset: se queda negra/blanca siempre, pedido tal cual, «todo debe
+#: estar en negro». `accent_soft` tampoco se pide: se deriva de `accent`
+#: con transparencia (`with_alpha`, más abajo), así que ningún preset deja
+#: el halo de un ámbar viejo detrás de un acento nuevo.
+_PRESET_FIELDS = ("accent", "accent_alt", "positive", "info", "danger", "warning", "muted")
+_THEME_PRESETS_FILE = registry.HOME / "theme_presets.json"
+_HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+#: El de fábrica no vive en el archivo —no hay nada que borrar ni
+#: sobrescribir por accidente—; es la fila cero, siempre disponible,
+#: siempre la primera de la lista.
+DEFAULT_PRESET_NAME = "Chimera (de fábrica)"
+
+
+def _default_preset_colors() -> dict[str, str]:
+    return {field: getattr(THEME.palette, field) for field in _PRESET_FIELDS}
+
+
+def _load_theme_state() -> dict:
+    empty = {"active": "", "presets": {}}
+    if not _THEME_PRESETS_FILE.exists():
+        return empty
+    try:
+        data = json.loads(_THEME_PRESETS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    raw_presets = data.get("presets")
+    presets: dict[str, dict[str, str]] = {}
+    if isinstance(raw_presets, dict):
+        for name, colors in raw_presets.items():
+            if not isinstance(name, str) or not isinstance(colors, dict):
+                continue
+            clean = {f: colors[f] for f in _PRESET_FIELDS
+                     if isinstance(colors.get(f), str) and _HEX.match(colors[f])}
+            if len(clean) == len(_PRESET_FIELDS):
+                presets[name] = clean
+    active = data.get("active")
+    return {"active": active if isinstance(active, str) and active in presets else "",
+            "presets": presets}
+
+
+def _save_theme_state(state: dict) -> None:
+    _THEME_PRESETS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _THEME_PRESETS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _THEME_PRESETS_FILE)
+
+
+# ── la fachada que ve el QML ────────────────────────────────────────────────
+class Bridge(QObject):
+    """Un solo objeto expuesto a la ventana, con los tres puentes dentro."""
+
+    def __init__(self):
+        super().__init__()
+        self.session = Session()
+        self._projects = ProjectsBridge(self.session)
+        self._graph = GraphBridge(self.session)
+        self._reports = ReportsBridge(self.session, self._graph)
+        self._files = FileListModel()
+        #: El contexto de QML, para poder re-escribir la propiedad `theme`
+        #: cuando se aplica un preset — ver `attach_context`/`_apply_theme_dict`.
+        #: `None` hasta que `app.py` lo entrega, justo después de crear el
+        #: motor y antes de cargar `Main.qml`.
+        self._qml_context = None
+        #: Lo escaneado del disco para el panel ESQUEMA — ver
+        #: `_scanned_symbols`.
+        self._symbol_scans: dict[tuple, list] = {}
+
+        self._projects.opened.connect(self._on_opened)
+        self._projects.silentlyReindexed.connect(self._on_silently_reindexed)
+        self.session.changed.connect(self._reload_files)
+
+    # ── acceso desde QML ────────────────────────────────────────────────────
+    projects = Property(QObject, lambda self: self._projects, constant=True)
+    graph = Property(QObject, lambda self: self._graph, constant=True)
+    reportsPane = Property(QObject, lambda self: self._reports, constant=True)
+    files = Property(QObject, lambda self: self._files, constant=True)
+    theme = Property("QVariantMap", lambda self: THEME.as_dict(), constant=True)
+    modes = Property("QVariantList", lambda self: MODES, constant=True)
+    tabs = Property("QVariantList", lambda self: TABS, constant=True)
+    roles = Property("QVariantList", lambda self: role_options(), constant=True)
+    defaultThemePresetName = Property(str, lambda self: DEFAULT_PRESET_NAME, constant=True)
+
+    def _get_legend(self) -> list:
+        view = self.session.view
+        used = {row.role for row in view.files} if view else set(Role)
+        return [{"label": role.value, "color": ROLE_COLORS[role]}
+                for role in Role if role in used]
+
+    legendChanged = Signal()
+    legend = Property("QVariantList", _get_legend, notify=legendChanged)
+
+    # ── arranque ────────────────────────────────────────────────────────────
+    def set_auto_reindex(self, enabled: bool) -> None:
+        """Encender o apagar la vigilancia del proyecto abierto (ver
+        `ProjectsBridge._watch_tick`). CODE la apaga: la lleva ANÁLISIS."""
+        if enabled:
+            self._projects._watch.start()
+        else:
+            self._projects._watch.stop()
+
+    def start(self, name: str | None = None) -> bool:
+        project = registry.get(name) if name else registry.last()
+        if project is None:
+            return False
+        return self._projects.open(project.name)
+
+    @Slot(str)
+    def _on_opened(self, _name: str) -> None:
+        self._graph.reset()
+        self.legendChanged.emit()
+
+    @Slot(str, str)
+    def _on_silently_reindexed(self, _name: str, _summary: str) -> None:
+        # `session.changed` (disparado por `Session.open()` un poco antes)
+        # ya recargó la lista de archivos — aquí sólo falta lo que
+        # `_on_opened` no debe hacer en este caso: `refresh_after_reindex()`
+        # en vez de `reset()`, para no tirar lo que se estaba mirando.
+        self._graph.refresh_after_reindex()
+        self.legendChanged.emit()
+
+    @Slot()
+    def _reload_files(self) -> None:
+        view = self.session.view
+        if view is None:
+            self._files.load([], {})
+            return
+        self._files.load(view.files, view.graph.fan_in)
+
+    # ── utilidades sueltas ──────────────────────────────────────────────────
+    @Slot(int, int, result="QVariantMap")
+    def screenWorkArea(self, x: int, y: int) -> dict:
+        """El área útil (sin barra de tareas) de la pantalla que contiene el
+        punto: el editor, sin marco, maximiza a mano (ver `CodeEditor.qml`) y
+        QML sólo sabe el tamaño entero de cada pantalla, no el útil."""
+        screen = QGuiApplication.screenAt(QPoint(x, y)) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry()
+        return {"x": area.x(), "y": area.y(), "width": area.width(), "height": area.height()}
+
+    @Slot(str)
+    def copyText(self, text: str) -> None:
+        QGuiApplication.clipboard().setText(text)
+
+    @Slot(str)
+    def revealInExplorer(self, path: str) -> None:
+        """Abre el archivo en el explorador del sistema."""
+        import subprocess
+        import sys
+
+        view = self.session.view
+        if view is None or not path:
+            return
+        absolute = view.root / path
+        try:
+            if sys.platform == "win32":
+                subprocess.Popen(["explorer", "/select,", str(absolute)])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", str(absolute)])
+            else:
+                subprocess.Popen(["xdg-open", str(absolute.parent)])
+        except OSError:
+            pass
+
+    def _resolve_editable_path(self, path: str) -> Path | None:
+        """La ruta absoluta de un archivo para el editor —de un proyecto
+        abierto, o de una carpeta cualquiera abierta con el botón CODE, sin
+        pasar por ningún proyecto—. Una ruta absoluta (el modo CODE siempre
+        manda una: `Bridge.browseFolder` las entrega así) se usa tal cual;
+        una relativa exige tener un proyecto para saber contra qué raíz
+        resolverla."""
+        if not path:
+            return None
+        candidate = Path(path)
+        if candidate.is_absolute():
+            return candidate
+        view = self.session.view
+        return (view.root / path) if view is not None else None
+
+    @Slot(str, result="QVariantMap")
+    def readFile(self, path: str) -> dict:
+        """El texto de un archivo, para el editor.
+
+        A diferencia del escáner —que lee con `errors="replace"` porque sólo
+        mira símbolos y un carácter roto no le cambia nada—, aquí un archivo
+        que no es UTF-8 de verdad se rechaza en vez de abrirse: guardarlo
+        después escribiría el reemplazo en el sitio del byte original, y
+        eso es corromper un archivo que no tenía nada malo, sólo otra
+        codificación.
+
+        Devuelve además `newline`, que es la convención de saltos que el
+        archivo trae de casa.  Dentro el editor trabaja siempre con `\n`
+        —es lo que espera el documento de Qt—, y `writeFile` deshace la
+        traducción al guardar: ver `_dominant_newline`.
+        """
+        absolute = self._resolve_editable_path(path)
+        if absolute is None:
+            return {"ok": False, "text": "", "error": "Sin proyecto abierto.",
+                    "newline": "LF", "stamp": ""}
+        # La huella ANTES de leer, no después: si el archivo cambia entre
+        # las dos cosas, quedarse con la de antes hace que la próxima
+        # comprobación lo note. Con la de después, el texto sería el viejo
+        # y la huella la nueva, y el cambio no se vería nunca.
+        stamp = _file_stamp(absolute)
+        try:
+            raw = absolute.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            return {"ok": False, "text": "", "newline": "LF", "stamp": stamp,
+                   "error": "No es texto UTF-8: abrirlo aquí podría "
+                            "cambiarle la codificación al guardar."}
+        except OSError as error:
+            return {"ok": False, "text": "", "error": str(error),
+                    "newline": "LF", "stamp": ""}
+        newline = _dominant_newline(raw)
+        text = raw.replace("\r\n", "\n").replace("\r", "\n")
+        return {"ok": True, "text": text, "error": "", "newline": newline,
+                "stamp": stamp}
+
+    @Slot(str, str, result="QVariantMap")
+    @Slot(str, str, str, result="QVariantMap")
+    def writeFile(self, path: str, text: str, newline: str = "LF") -> dict:
+        """Guarda el texto editado, con los saltos de línea que el archivo
+        tenía —no con los que el editor usa por dentro.
+
+        **Esto se hacía mal y se comía archivos enteros.**  `readFile` leía
+        con traducción automática (`read_text`), así que un archivo Windows
+        llegaba al editor ya sin sus `\r`; y aquí se escribía con
+        `newline=""`, o sea «tal cual», o sea sin devolverlos.  Abrir
+        `MainWindow.cpp` y pulsar Ctrl+S convertía sus 17.247 finales de
+        línea de CRLF a LF: el archivo perdía 17 KB y git lo daba entero por
+        cambiado sin que nadie hubiera tocado una letra.
+
+        `newline=""` sigue estando, y ahora sí quiere decir lo que parece:
+        la traducción la hace esta función a propósito, con la convención
+        que `readFile` leyó del archivo, y Python no vuelve a meter mano.
+        """
+        absolute = self._resolve_editable_path(path)
+        if absolute is None:
+            return {"ok": False, "error": "Sin proyecto abierto."}
+        salto = _NEWLINES.get(newline, "\n")
+        if salto != "\n":
+            text = text.replace("\n", salto)
+        try:
+            with open(absolute, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+        except OSError as error:
+            return {"ok": False, "error": str(error)}
+        # La huella de lo que acaba de quedar escrito: sin esto, el propio
+        # guardado se vería como «alguien tocó el archivo por fuera».
+        return {"ok": True, "error": "", "stamp": _file_stamp(absolute)}
+
+    @Slot(str, result=str)
+    def fileStamp(self, path: str) -> str:
+        """Una huella de `path` tal y como está AHORA en disco.
+
+        Fecha de modificación y tamaño: dos cosas que un editor ajeno, un
+        `git checkout` o un renombrado cambian, y que leerlo no toca.  Cadena
+        vacía si el archivo ya no está —tampoco eso es «sin cambios», pero
+        recargar algo que no existe no lleva a ninguna parte, así que quien
+        pregunta lo trata como «no se sabe» y no hace nada.
+        """
+        absolute = self._resolve_editable_path(path)
+        return _file_stamp(absolute) if absolute is not None else ""
+
+    @Slot(str, result="QVariantMap")
+    def createFile(self, path: str) -> dict:
+        """Un archivo nuevo, vacío —el árbol del editor, «nuevo archivo»—.
+        Se niega si ya hay algo con ese nombre: «nuevo» no es «machacar»."""
+        absolute = self._resolve_editable_path(path)
+        if absolute is None:
+            return {"ok": False, "error": "Sin proyecto abierto."}
+        if absolute.exists():
+            return {"ok": False, "error": "Ya existe algo con ese nombre."}
+        try:
+            absolute.parent.mkdir(parents=True, exist_ok=True)
+            absolute.touch()
+        except OSError as error:
+            return {"ok": False, "error": str(error)}
+        return {"ok": True, "error": ""}
+
+    @Slot(str, result="QVariantMap")
+    def createFolder(self, path: str) -> dict:
+        """Una carpeta nueva y vacía."""
+        absolute = self._resolve_editable_path(path)
+        if absolute is None:
+            return {"ok": False, "error": "Sin proyecto abierto."}
+        if absolute.exists():
+            return {"ok": False, "error": "Ya existe algo con ese nombre."}
+        try:
+            absolute.mkdir(parents=True)
+        except OSError as error:
+            return {"ok": False, "error": str(error)}
+        return {"ok": True, "error": ""}
+
+    @Slot(str, result=str)
+    def languageForPath(self, path: str) -> str:
+        """El lenguaje de un archivo por su extensión, sin que haga falta
+        tenerlo indexado —para abrirlo desde el modo CODE, que no pasa por
+        ningún proyecto—."""
+        return _language_for_ext(Path(path).suffix)
+
+    @Slot(str, result=str)
+    def localPath(self, url: str) -> str:
+        """`FolderDialog.selectedFolder` entrega `file:///C:/…`; esto lo
+        deja en una ruta normal —la que de verdad hace falta para
+        `browseFolder`, y sobre todo para el directorio de arranque de la
+        terminal, que no entiende una URL como `cwd`—."""
+        path = _local_path(url)
+        return str(path) if path is not None else ""
+
+    @Slot(str, result=bool)
+    def folderExists(self, path: str) -> bool:
+        """Si sigue siendo una carpeta de verdad —para la pestaña ANÁLISIS/
+        CODE: la última carpeta usada en modo CODE se recuerda entre
+        sesiones, y puede haberse movido o borrado desde la última vez."""
+        return bool(path) and Path(path).is_dir()
+
+    @Slot(result="QVariantMap")
+    def lastCodeSession(self) -> dict:
+        """Con qué se entró a CODE la última vez: `{kind, value}`, con `kind`
+        «project» (nombre registrado), «folder» (ruta) o `""`. Antes sólo se
+        guardaba la carpeta (`lastCodeFolder`), y un proyecto elegido desde
+        CODE no se recordaba."""
+        prefs = _load_launcher_prefs()
+        kind, value = prefs.get("lastCodeKind", ""), prefs.get("lastCodeValue", "")
+        if not kind and prefs.get("lastCodeFolder"):
+            kind, value = "folder", prefs["lastCodeFolder"]
+        return {"kind": kind, "value": value}
+
+    @Slot(str, str)
+    def setLastCodeSession(self, kind: str, value: str) -> None:
+        """Guarda la sesión y la sube al principio de «Abrir reciente»
+        (máximo `_RECENT_MAX`, sin repetidos). `kind` vacío = cerrar carpeta:
+        se olvida la última sesión, no la lista de recientes."""
+        prefs = _load_launcher_prefs()
+        recent_top = (prefs.get("recentCode") or [{}])[0]
+        if (prefs.get("lastCodeKind") == kind and prefs.get("lastCodeValue") == value
+                and (not kind or recent_top == {"kind": kind, "value": value})):
+            return
+        prefs["lastCodeKind"], prefs["lastCodeValue"] = kind, value
+        if kind == "folder":
+            prefs["lastCodeFolder"] = value
+        if kind:
+            recent = [r for r in prefs.get("recentCode", [])
+                      if isinstance(r, dict) and (r.get("kind"), r.get("value")) != (kind, value)]
+            prefs["recentCode"] = [{"kind": kind, "value": value}] + recent[:_RECENT_MAX - 1]
+        try:
+            _save_launcher_prefs(prefs)
+        except OSError:
+            pass
+
+    @Slot(result="QVariantList")
+    def recentCodeSessions(self) -> list:
+        """Los últimos proyectos y carpetas abiertos en CODE, el más reciente
+        primero. `exists` dice si todavía se pueden abrir: un proyecto que ya
+        no está registrado o una carpeta borrada salen, pero apagados."""
+        names = {p.name for p in registry.all_projects()}
+        out = []
+        for entry in _load_launcher_prefs().get("recentCode", []):
+            if not isinstance(entry, dict):
+                continue
+            kind, value = entry.get("kind", ""), entry.get("value", "")
+            if kind == "project":
+                out.append({"kind": kind, "value": value, "label": f"{value}  —  proyecto",
+                            "exists": value in names})
+            elif kind == "folder":
+                out.append({"kind": kind, "value": value, "label": value,
+                            "exists": Path(value).is_dir()})
+        return out
+
+    @Slot()
+    def clearRecentCodeSessions(self) -> None:
+        prefs = _load_launcher_prefs()
+        prefs.pop("recentCode", None)
+        try:
+            _save_launcher_prefs(prefs)
+        except OSError:
+            pass
+
+    @Slot()
+    def newWindow(self) -> None:
+        """Otra ventana de CODE, vacía e independiente (Archivo → Nueva
+        ventana). Es un segundo proceso que no toma el candado de `ipc`: los
+        mensajes de ANÁLISIS siguen yendo a la primera."""
+        from PySide6.QtCore import QProcess
+
+        from . import ipc
+        program, args = ipc.launch_command("code", {"cmd": "newWindow"})
+        QProcess.startDetached(program, args)
+
+    @Slot()
+    def openDataFolder(self) -> None:
+        """Abre `%APPDATA%\\Chimera` —proyectos, índices y preferencias— en
+        el explorador (Archivo → Preferencias)."""
+        import subprocess
+        import sys
+
+        try:
+            registry.HOME.mkdir(parents=True, exist_ok=True)
+            if sys.platform == "win32":
+                subprocess.Popen(["explorer", str(registry.HOME)])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(registry.HOME)])
+            else:
+                subprocess.Popen(["xdg-open", str(registry.HOME)])
+        except OSError:
+            pass
+
+    @Slot(str, result="QVariantList")
+    def browseFolder(self, root_path: str) -> list:
+        """Los archivos de una carpeta cualquiera, para el botón CODE —abrir
+        el editor sin elegir proyecto—. Mismo recorrido que ya usa el
+        indexador de verdad (`core.scan.walker.walk`): la misma poda de
+        node_modules/.git/build y compañía, sin inventar una segunda lista
+        de descartes que se puede desalinear de la primera."""
+        root = _local_path(root_path)
+        if root is None or not root.is_dir():
+            return []
+        out = []
+        for file_path in walk(root, extra_exts=_DOC_EXTS):
+            rel = file_path.relative_to(root)
+            folder = rel.parent.as_posix() if str(rel.parent) != "." else "(raíz)"
+            # Sin índice detrás no hay `FileRow`, así que el lenguaje se
+            # deduce de la extensión con el mismo `langs.of()` que usa el
+            # escáner: en modo CODE se abre una carpeta cualquiera y ahí es
+            # donde más falta hace reconocer los archivos de un vistazo.
+            out.append({"path": file_path.as_posix(), "name": file_path.name,
+                        "folder": folder, "roleColor": "#5E5E66",
+                        "langIcon": _lang_icon_url_for_ext(
+                            file_path.suffix.lower())})
+        return out
+
+    @Slot(result="QVariantMap")
+    def editorPrefs(self) -> dict:
+        """Cómo se ve el editor —colores del resaltado, familia de letra,
+        zoom—, guardado o de fábrica."""
+        return _load_editor_prefs()
+
+    @Slot("QVariantMap", result=bool)
+    def setEditorPrefs(self, prefs: dict) -> bool:
+        """Guarda las preferencias tal cual las mande QML: ya llegan
+        completas —el panel de personalización siempre las manda todas—,
+        así que aquí no hace falta fundirlas con nada."""
+        try:
+            _save_editor_prefs({k: str(v) for k, v in prefs.items()})
+        except OSError:
+            return False
+        return True
+
+    @Slot(result="QVariantList")
+    def terminalCommands(self) -> list:
+        """Los comandos rápidos que el usuario se ha añadido —los de
+        fábrica (`git status`...) los trae `CodeEditor.qml` ya escritos,
+        universales; éstos son sólo los suyos."""
+        return _load_terminal_commands()
+
+    # ── terminal: sugerencias, shells, fuente, portapapeles ─────────────────
+    @Slot(str, str, result="QVariantList")
+    def terminalSuggestions(self, root: str, shell: str) -> list:
+        """Los comandos probables de esa carpeta (ver `terminal_suggest.py`):
+        los propios más usados, los scripts y lo que se deduce del proyecto."""
+        from . import terminal_suggest
+        return terminal_suggest.suggestions(root, shell)
+
+    @Slot(str, str)
+    def recordTerminalCommand(self, root: str, command: str) -> None:
+        from . import terminal_suggest
+        terminal_suggest.record(root, command)
+
+    @Slot(result="QVariantList")
+    def terminalShells(self) -> list:
+        from .terminal import available_shells
+        return available_shells()
+
+    @Slot(result=str)
+    def terminalFontFamily(self) -> str:
+        from .terminal import terminal_font_family
+        return terminal_font_family()
+
+    @Slot(result=str)
+    def clipboardText(self) -> str:
+        return QGuiApplication.clipboard().text()
+
+    @Slot(str, str, result=bool)
+    def addTerminalCommand(self, label: str, command: str) -> bool:
+        label, command = label.strip(), command.strip()
+        if not label or not command:
+            return False
+        commands = _load_terminal_commands()
+        commands.append({"label": label, "command": command})
+        try:
+            _save_terminal_commands(commands)
+        except OSError:
+            return False
+        return True
+
+    @Slot(int, result=bool)
+    def removeTerminalCommand(self, index: int) -> bool:
+        commands = _load_terminal_commands()
+        if not 0 <= index < len(commands):
+            return False
+        commands.pop(index)
+        try:
+            _save_terminal_commands(commands)
+        except OSError:
+            return False
+        return True
+
+    # ── presets de tema: sólo la interfaz, la escala negra no se toca ──────
+    def attach_context(self, context) -> None:
+        """Guarda el contexto de QML — lo entrega `app.py` una vez, nada
+        más crear el motor. Sin esto, aplicar un preset cambiaría el
+        archivo guardado pero la ventana ya abierta no se enteraría hasta
+        reiniciar: `theme` es una propiedad de contexto, no una señal Qt, y
+        volver a asignarla es la única manera de que QML la vuelva a leer."""
+        self._qml_context = context
+
+    def _apply_theme_dict(self, colors: dict[str, str]) -> None:
+        merged = THEME.as_dict()
+        merged.update(colors)
+        merged["accent_soft"] = with_alpha(colors.get("accent", THEME.palette.accent), 0.18)
+        if self._qml_context is not None:
+            self._qml_context.setContextProperty("theme", merged)
+
+    def apply_saved_theme(self) -> None:
+        """Al arrancar: si la última vez se dejó un preset puesto, se
+        aplica ANTES de cargar `Main.qml` — así el primer fotograma ya sale
+        con esos colores, sin un parpadeo del ámbar de fábrica al de
+        verdad."""
+        state = _load_theme_state()
+        colors = state["presets"].get(state["active"]) if state["active"] else None
+        if colors:
+            self._apply_theme_dict(colors)
+
+    @Slot(result="QVariantList")
+    def themePresetNames(self) -> list:
+        state = _load_theme_state()
+        return [DEFAULT_PRESET_NAME] + sorted(state["presets"])
+
+    @Slot(result=str)
+    def currentThemePresetName(self) -> str:
+        state = _load_theme_state()
+        return state["active"] or DEFAULT_PRESET_NAME
+
+    @Slot(str, result="QVariantMap")
+    def themePresetColors(self, name: str) -> dict:
+        if name and name != DEFAULT_PRESET_NAME:
+            colors = _load_theme_state()["presets"].get(name)
+            if colors:
+                return dict(colors)
+        return _default_preset_colors()
+
+    @Slot(str, result=bool)
+    def applyThemePreset(self, name: str) -> bool:
+        """Cambia el preset activo —de verdad, al instante, en toda la
+        ventana— y lo recuerda para la próxima vez que se abra el programa."""
+        state = _load_theme_state()
+        if name != DEFAULT_PRESET_NAME and name not in state["presets"]:
+            return False
+        self._apply_theme_dict(self.themePresetColors(name))
+        state["active"] = "" if name == DEFAULT_PRESET_NAME else name
+        try:
+            _save_theme_state(state)
+        except OSError:
+            return False
+        return True
+
+    @Slot("QVariantMap")
+    def previewThemeColors(self, colors: dict) -> None:
+        """Enseña estos colores al instante SIN guardar nada — lo que se ve
+        mientras se mueve un swatch encima del preset de fábrica, antes de
+        decidir si merece un nombre propio."""
+        clean = {f: colors[f] for f in _PRESET_FIELDS
+                 if isinstance(colors.get(f), str) and _HEX.match(colors[f])}
+        self._apply_theme_dict({**_default_preset_colors(), **clean})
+
+    @Slot(str, "QVariantMap", result=bool)
+    def saveThemePreset(self, name: str, colors: dict) -> bool:
+        """Guarda (o actualiza, si el nombre ya existía) un preset propio,
+        lo aplica y lo deja como activo."""
+        name = name.strip()
+        if not name or name == DEFAULT_PRESET_NAME:
+            return False
+        clean = {f: colors[f] for f in _PRESET_FIELDS
+                 if isinstance(colors.get(f), str) and _HEX.match(colors[f])}
+        if len(clean) != len(_PRESET_FIELDS):
+            return False
+        state = _load_theme_state()
+        state["presets"][name] = clean
+        state["active"] = name
+        try:
+            _save_theme_state(state)
+        except OSError:
+            return False
+        self._apply_theme_dict(clean)
+        return True
+
+    @Slot(str, result=bool)
+    def deleteThemePreset(self, name: str) -> bool:
+        state = _load_theme_state()
+        if name not in state["presets"]:
+            return False
+        del state["presets"][name]
+        was_active = state["active"] == name
+        if was_active:
+            state["active"] = ""
+        try:
+            _save_theme_state(state)
+        except OSError:
+            return False
+        if was_active:
+            self._apply_theme_dict(_default_preset_colors())
+        return True
+
+    @Slot(result="QVariantList")
+    def monospaceFonts(self) -> list:
+        """Las fuentes de paso fijo que de verdad hay instaladas en esta
+        máquina —no una lista escrita a mano que puede no existir en la
+        del usuario—, para el desplegable de personalizar la fuente."""
+        return sorted(f for f in QFontDatabase.families() if QFontDatabase.isFixedPitch(f))
+
+    @Slot(str, result="QVariantList")
+    def fileSymbols(self, path: str) -> list:
+        """Lo que declara ESTE archivo, en orden de aparición —el esquema
+        del panel del editor. Mismo dato que ya usa `findSymbols` para
+        buscar por nombre en todo el proyecto; aquí en cambio ya se sabe el
+        archivo, así que no hace falta buscar, sólo listar.
+
+        **Y si el archivo no está en el índice, se lee del disco.**  Antes
+        esto sólo miraba el índice, y en modo CODE eso deja el panel VACÍO
+        casi siempre: se abre una carpeta cualquiera (`openLastSession`),
+        no hay índice de ella —o el que hay es el de otro proyecto—, y
+        `repo.symbols()` devuelve una lista vacía para una ruta que no
+        conoce.  El panel decía «Sin símbolos que enseñar aquí» sobre un
+        archivo lleno de clases y funciones: no es que no tuviera, es que no
+        se le había preguntado a nadie.
+
+        Se escanea con el MISMO `scan()` del indexador, no con una segunda
+        forma de reconocer una función: si las dos difirieran, el esquema
+        diría una cosa y «ir a definición» otra sobre el mismo archivo.
+        """
+        if path and Path(path).suffix.lower() in _DOC_EXTS:
+            return self._markdown_headings(path)
+        view = self.session.view
+        if view is not None and path:
+            indexed = view.repo.symbols(path)
+            if indexed:
+                return [{"name": s.name, "kind": s.kind, "line": s.line,
+                         "sig": s.sig} for s in indexed]
+        return self._scanned_symbols(path)
+
+    _MD_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+    _MD_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+
+    def _markdown_headings(self, path: str) -> list:
+        """El esquema de un Markdown: sus títulos, sangrados por nivel. Lo
+        que va dentro de un bloque de código (```) no cuenta aunque empiece
+        por «#» —en un README es un comentario de shell, no un título—."""
+        absolute = self._resolve_editable_path(path)
+        try:
+            lines = absolute.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, AttributeError):
+            return []
+        out, in_fence = [], False
+        for number, line in enumerate(lines, start=1):
+            if self._MD_FENCE.match(line):
+                in_fence = not in_fence
+                continue
+            match = None if in_fence else self._MD_HEADING.match(line)
+            if match:
+                level = len(match.group(1))
+                out.append({"name": "  " * (level - 1) + match.group(2),
+                            "kind": f"título {level}", "line": number, "sig": ""})
+        return out
+
+    #: Lo escaneado del disco, por (ruta, cuándo se tocó por última vez).  El
+    #: modelo del panel se vuelve a pedir en cada cambio de pestaña, y volver
+    #: a leer y analizar el archivo cada vez que se va y se vuelve es trabajo
+    #: repetido; la fecha en la clave hace que guardar el archivo invalide la
+    #: entrada sola, sin tener que avisar desde ningún sitio.
+    _SCAN_CACHE_MAX = 40
+
+    def _scanned_symbols(self, path: str) -> list:
+        if not path:
+            return []
+        target = Path(path)
+        try:
+            if not target.is_file():
+                return []
+            key = (path, target.stat().st_mtime_ns)
+        except OSError:
+            return []
+        hit = self._symbol_scans.get(key)
+        if hit is not None:
+            return hit
+        # `target.parent` como raíz: `scan()` la usa sólo para calcular la
+        # ruta relativa del archivo, y aquí de todo lo que devuelve sólo
+        # interesan los símbolos.
+        facts = scan_file(target, target.parent)
+        found = [] if facts is None else [
+            {"name": s.name, "kind": s.kind, "line": s.line, "sig": s.sig}
+            for s in facts.symbols]
+        if len(self._symbol_scans) >= self._SCAN_CACHE_MAX:
+            self._symbol_scans.clear()
+        self._symbol_scans[key] = found
+        return found
+
+    @Slot(str, result="QVariantList")
+    def findSymbols(self, query: str) -> list:
+        """Funciones, clases y demás cuyo nombre encaja con `query`.
+
+        Aparte de `app.files`, que sólo busca por ruta: esto busca por lo que
+        un archivo DECLARA por dentro, que es lo que se recuerda de verdad
+        —«¿dónde estaba `ImportResolver`?»— y no en qué archivo vive.
+        """
+        view = self.session.view
+        if view is None or len(query.strip()) < 2:
+            return []
+        return [{"path": path, "name": symbol.name, "kind": symbol.kind,
+                 "line": symbol.line}
+                for path, symbol in view.find_symbols(query)]
+
+    @Slot(str, str, result="QVariantList")
+    def definitionsOf(self, path: str, word: str) -> list:
+        """Dónde puede estar declarado `word` —F12 del editor—,
+        con lo que ya vive en `path` primero si hay más de una posibilidad.
+        Puede salir más de una: dos clases sin relación con un método del
+        mismo nombre son dos definiciones reales, no algo que adivinar."""
+        view = self.session.view
+        if view is None or not word:
+            return []
+        return [{"path": p, "name": s.name, "kind": s.kind, "line": s.line,
+                 "sig": s.sig} for p, s in view.definitions_of(word, path)]
+
+    @Slot(str, str, result="QVariantList")
+    def referencesOf(self, path: str, word: str) -> list:
+        """Cada mención real de `word`, línea a línea —Mayús+F12—, dentro
+        del mismo conjunto de archivos que ya considera seguro `donde`.
+        `path` es desde dónde se pregunta: decide a cuál definidor
+        referirse si `word` se define en más de un sitio sin relación."""
+        view = self.session.view
+        if view is None or not word:
+            return []
+        return [{"path": r.path, "line": r.line, "text": r.text,
+                 "isDefinition": r.is_definition}
+                for r in view.find_references(word, path)]
+
+    @Slot(str, str, str, result="QVariantMap")
+    def renamePreview(self, path: str, name: str, newName: str) -> dict:
+        """Lo que cambiaría al renombrar, sin tocar ningún archivo todavía."""
+        view = self.session.view
+        if view is None:
+            return {"ok": False, "error": "Sin proyecto abierto.",
+                    "warning": "", "total": 0, "files": []}
+        plan = view.rename_plan(name, newName, path)
+        return {"ok": plan.ok, "error": plan.error, "warning": plan.warning,
+                "total": plan.total,
+                "files": [{"path": f.path, "count": f.count} for f in plan.files]}
+
+    @Slot(str, str, str, result="QVariantMap")
+    def applyRename(self, path: str, name: str, newName: str) -> dict:
+        """Escribe el renombrado de verdad. Se recalcula el plan aquí mismo
+        —no se fía del último que vio QML— por si algo cambió entre medias."""
+        view = self.session.view
+        if view is None:
+            return {"ok": False, "error": "Sin proyecto abierto.", "files": []}
+        result = view.apply_rename(name, newName, path)
+        return {"ok": result.ok, "error": result.error,
+                "files": list(result.changed_paths)}
+
+    @Slot(str, result="QVariantList")
+    def keywordsForLanguage(self, language: str) -> list:
+        """Las palabras clave de este lenguaje, para el autocompletado del
+        editor —las mismas listas que ya usa el resaltado de sintaxis
+        (`ui.highlighter`), no una segunda tabla escrita a mano que se
+        puede desalinear de la primera."""
+        from .highlighter import _KEYWORDS
+        return list(_KEYWORDS.get(language, ()))
+
+    @Slot(str, result=str)
+    def lineCommentFor(self, language: str) -> str:
+        """El token de comentario de línea de este lenguaje —"//", "#"...—
+        para Ctrl+/ en el editor. Sale del mismo `LanguageSpec` que ya
+        decide el resto (imports, definiciones, herencia): no una tabla
+        nueva en QML que se puede desalinear de la de verdad."""
+        from ..core.langs import REGISTRY
+        for spec in REGISTRY:
+            if spec.name == language:
+                return spec.line_comment or ""
+        return ""
+
+    @Slot(result="QVariantList")
+    def projectFiles(self) -> list:
+        """Todos los archivos, sin filtrar y de una sentada —para el árbol
+        del editor, que filtra por su cuenta en QML.
+
+        A propósito NO es `app.files` (el modelo de la barra lateral): ESE
+        modelo guarda el filtro escrito como estado compartido, y una
+        segunda lista filtrando por su cuenta sobre el mismo modelo
+        cambiaría lo que ve la ventana principal cada vez que se escribe
+        aquí. Esto es una foto aparte, independiente."""
+        view = self.session.view
+        if view is None:
+            return []
+        rows = [{"path": row.path, "name": row.name, "folder": row.folder,
+                 "roleColor": ROLE_COLORS.get(row.role, "#5E5E66"),
+                 "langIcon": _lang_icon_url(row.lang)}
+                for row in view.files]
+        # Los .md no están en el índice (ver `_DOC_LANGS`): se buscan en disco
+        # con la misma poda, y van con ruta relativa como las filas del índice.
+        for file_path in walk(view.root, extra_exts=_DOC_EXTS):
+            if file_path.suffix.lower() not in _DOC_EXTS:
+                continue
+            rel = file_path.relative_to(view.root)
+            rows.append({"path": rel.as_posix(), "name": file_path.name,
+                         "folder": rel.parent.as_posix() if str(rel.parent) != "." else "(raíz)",
+                         "roleColor": "#5E5E66",
+                         "langIcon": _lang_icon_url_for_ext(file_path.suffix)})
+        return rows
+
+    @Slot(str, result=str)
+    def languageIcon(self, lang: str) -> str:
+        """El logo de un lenguaje, para quien tenga el nombre y no la fila.
+
+        El árbol lo recibe ya metido en cada fila (`projectFiles`); el pie del
+        editor, en cambio, sólo sabe cómo se llama el lenguaje del archivo
+        abierto, así que lo pide aquí.
+        """
+        return _lang_icon_url(lang)
+
+    @Slot(str, result="QVariantMap")
+    def fileInfo(self, path: str) -> dict:
+        """La ficha corta de un archivo, para la tarjeta flotante."""
+        view = self.session.view
+        row = view.by_path.get(path) if view else None
+        if row is None:
+            return {}
+        return {
+            "path": row.path,
+            "name": row.name,
+            "folder": row.folder,
+            "role": row.role.value,
+            "roleColor": ROLE_COLORS.get(row.role, "#5E5E66"),
+            "lang": row.lang,
+            "proof": row.proof,
+            "lines": row.lines,
+            "doc": row.doc[:220],
+            "usedBy": len(view.graph.used_by(path)),
+            "dependsOn": len(view.graph.depends_on(path)),
+            "depth": view.depths.get(path, -1),
+            "inCycle": path in view.graph.cyclic_nodes,
+        }
+
+    @Slot(result="QVariantList")
+    def cyclesData(self) -> list:
+        """Los grupos enredados, con sus conexiones en el orden estable de
+        siempre, para recorrerlas paso a paso sin que el orden cambie de
+        una vuelta a otra a otra."""
+        view = self.session.view
+        if view is None:
+            return []
+        out = []
+        for cycle in view.graph.cycles:
+            edges = []
+            for (src, dst), kinds in zip(cycle.edges, cycle.kinds):
+                src_row, dst_row = view.by_path.get(src), view.by_path.get(dst)
+                edges.append({
+                    "src": src, "srcName": src_row.name if src_row else src,
+                    "dst": dst, "dstName": dst_row.name if dst_row else dst,
+                    "srcColor": ROLE_COLORS.get(src_row.role, "#5E5E66") if src_row else "#5E5E66",
+                    "dstColor": ROLE_COLORS.get(dst_row.role, "#5E5E66") if dst_row else "#5E5E66",
+                    "byInclude": EdgeKind.INCLUDE in kinds,
+                    "bySymbol": EdgeKind.SYMBOL in kinds,
+                })
+            out.append({"size": cycle.size, "members": list(cycle.members),
+                        "edges": edges, "category": cycle.category})
+        return out
+
+    #: Un anillo puede traer cientos de archivos —el primero de un cimiento
+    #: real, siempre—. Enseñarlos todos como pastillas es ruido, no
+    #: información, así que se recorta iguel que en `Bullets`: se dice
+    #: cuántos se dejan fuera en vez de esconderlo.
+    IMPACT_RING_LIMIT = 24
+
+    @Slot(str, result="QVariantList")
+    def impactSteps(self, path: str) -> list:
+        """El impacto de tocar `path`, anillo a anillo —quién se entera
+        primero, quién después—, con cuántos commits lleva cada archivo
+        según git: un anillo grande de archivos que casi nunca cambian
+        pesa menos que uno pequeño de archivos que cambian cada semana.
+        """
+        view = self.session.view
+        if view is None or path not in view.by_path:
+            return []
+        churn = view.churn
+        rings = view.graph.rings(path, depth=3)
+        out = []
+        for distance in sorted(rings):
+            members = sorted(rings[distance],
+                             key=lambda p: (-churn.get(p, 0), p))
+            files = []
+            for member in members[:self.IMPACT_RING_LIMIT]:
+                row = view.by_path.get(member)
+                if row is None:
+                    continue
+                files.append({
+                    "path": member, "name": row.name, "role": row.role.value,
+                    "roleColor": ROLE_COLORS.get(row.role, "#5E5E66"),
+                    "commits": churn.get(member, 0),
+                })
+            out.append({
+                "distance": distance, "files": files,
+                "hidden": max(0, len(members) - self.IMPACT_RING_LIMIT),
+            })
+        return out
+
+    @Slot(str, result="QVariantList")
+    def fileDiagnostics(self, path: str) -> list:
+        """Violaciones de capas y ciclos que salen de `path`, con su línea
+        —el margen del editor, para no tener que abrir Capas/Ciclos aparte
+        a mirar si lo que se acaba de escribir rompe algo—."""
+        view = self.session.view
+        if view is None or not path:
+            return []
+        return [{"line": d.line, "kinds": list(d.kinds), "message": d.message}
+                for d in view.file_diagnostics(path)]
+
+    @Slot(str, result="QVariantList")
+    def projectDiagnostics(self) -> list:
+        """Cada violación de capas y cada ciclo de TODO el proyecto, no
+        sólo del archivo abierto —el panel de «problemas»—."""
+        view = self.session.view
+        if view is None:
+            return []
+        return [{"path": d.path, "line": d.line, "kinds": list(d.kinds),
+                 "message": d.message} for d in view.project_diagnostics()]
+
+    @Slot(str, str, result="QVariantList")
+    def possibleMethodUses(self, classPath: str, methodName: str) -> list:
+        """Usos PROBABLES de un método fuera de su archivo — una
+        conjetura, nunca un hecho: ver `references.possible_method_uses`.
+        Nunca se ofrece para renombrar, sólo para leer."""
+        view = self.session.view
+        if view is None or not classPath or not methodName:
+            return []
+        return [{"path": r.path, "line": r.line, "text": r.text,
+                 "isDefinition": r.is_definition}
+                for r in view.possible_method_uses(classPath, methodName)]
+
+    @Slot(str, bool, result="QVariantMap")
+    def searchText(self, query: str, caseSensitive: bool) -> dict:
+        """Búsqueda de texto completo en el proyecto —Mayús+Ctrl+F—. Lee
+        todos los archivos del disco, así que se pide con Intro, no en
+        cada tecla."""
+        view = self.session.view
+        if view is None:
+            return {"hits": [], "total": 0}
+        hits, total = view.search_text(query, case_sensitive=caseSensitive)
+        return {"hits": [{"path": h.path, "line": h.line, "text": h.text}
+                         for h in hits], "total": total}
+
+    @Slot(str, str, result="QVariantMap")
+    def movePlan(self, path: str, newLayer: str) -> dict:
+        """Lo que cambiaría al mover `path` a la capa `newLayer`, sin
+        tocar nada todavía."""
+        view = self.session.view
+        if view is None:
+            return {"ok": False, "error": "Sin proyecto abierto.",
+                    "newPath": "", "rewrites": [], "manual": []}
+        plan = view.move_plan(path, newLayer)
+        return {"ok": plan.ok, "error": plan.error, "newPath": plan.new_path,
+                "rewrites": [{"path": r.path, "line": r.line,
+                             "before": r.before, "after": r.after}
+                            for r in plan.rewrites],
+                "manual": list(plan.manual)}
+
+    @Slot(str, str, result="QVariantMap")
+    def applyMove(self, path: str, newLayer: str) -> dict:
+        """Mueve el archivo de verdad y reescribe lo que se pueda
+        reescribir con confianza. Se recalcula el plan aquí mismo, igual
+        que `applyRename` — no se fía del último que vio QML."""
+        view = self.session.view
+        if view is None:
+            return {"ok": False, "error": "Sin proyecto abierto."}
+        result = view.apply_move(path, newLayer)
+        return {"ok": result.ok, "error": result.error,
+                "oldPath": result.old_path, "newPath": result.new_path,
+                "changedPaths": list(result.changed_paths),
+                "manual": list(result.manual)}
+
+
+def _file_stamp(path: Path) -> str:
+    """Fecha de modificación y tamaño, juntos, como una sola cadena."""
+    try:
+        info = path.stat()
+    except OSError:
+        return ""
+    return f"{info.st_mtime_ns}:{info.st_size}"
+
+
+#: El nombre que se enseña en el pie del editor, y lo que escribe al guardar.
+_NEWLINES = {"CRLF": "\r\n", "CR": "\r", "LF": "\n"}
+
+
+def _dominant_newline(raw: str) -> str:
+    """Qué convención de salto de línea usa este archivo.
+
+    La MAYORITARIA, no «la primera que aparezca»: un archivo con mezcla no
+    tiene una respuesta correcta, y todos los editores resuelven igual —se
+    quedan con la que manda y normalizan a ella al guardar—.  Uno sin ningún
+    salto (una línea suelta, o vacío) no dice nada, y entonces vale LF, que
+    es lo que el editor usa por dentro y no cambia nada al guardarlo.
+    """
+    crlf = raw.count("\r\n")
+    cr = raw.count("\r") - crlf
+    lf = raw.count("\n") - crlf
+    if crlf and crlf >= cr and crlf >= lf:
+        return "CRLF"
+    if cr > lf:
+        return "CR"
+    return "LF"
+
+
+def _local_path(url: str) -> Path | None:
+    """QML entrega rutas como `file:///C:/…`; el resto del programa usa rutas."""
+    if not url:
+        return None
+    if url.startswith("file:"):
+        return Path(QUrl(url).toLocalFile())
+    return Path(url)
+
+
+def _placeholder(tab: str) -> str:
+    labels = {t["id"]: t["label"] for t in TABS}
+    return (f"{labels.get(tab, tab).upper()}\n\n"
+            "Elige un archivo en la lista o en el grafo para ver este informe.")

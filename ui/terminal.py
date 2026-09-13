@@ -1,0 +1,238 @@
+"""
+terminal.py — una consola real, dentro del editor.
+
+`pywinpty` habla con ConPTY —el pseudo-terminal de Windows de verdad, el
+mismo que usa Windows Terminal—, así que lo que corre aquí dentro es una
+PowerShell (con el perfil del usuario: oh-my-posh, Terminal-Icons…), un
+`cmd.exe` o un Git Bash de verdad. El otro lado, el que entiende las
+secuencias VT y pinta, es `TerminalPanel.qml`.
+
+**Por qué un hilo aparte.**  `PtyProcess.read()` bloquea hasta que hay algo
+que leer; bloquear el hilo de la ventana sería congelarla mientras la shell
+no diga nada.
+
+**Por qué la salida se junta.**  Un `build.bat` de PyInstaller escupe miles
+de líneas en ráfagas de 4 KB: una señal por trozo eran cientos de viajes al
+intérprete de QML por segundo y la ventana dejaba de responder. El hilo lector
+acumula y el hilo de la ventana recoge lo que haya como mucho cada 15 ms.
+
+**Por qué el `import winpty` va dentro de `start()`.**  Si faltara en el .exe,
+un fallo al importar arriba se llevaría por delante el registro del tipo en
+QML y con él la ventana entera; aquí dentro sólo falla la terminal.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtQml import QmlElement
+
+QML_IMPORT_NAME = "chimera"
+QML_IMPORT_MAJOR_VERSION = 1
+
+#: Las fuentes con los glifos de oh-my-posh / Terminal-Icons (Nerd Fonts), en
+#: orden de preferencia. Sin ninguna, el prompt sale con cuadraditos.
+_NERD_FONTS = ("Hack Nerd Font Mono", "CaskaydiaMono Nerd Font Mono",
+               "CaskaydiaCove Nerd Font Mono", "JetBrainsMono Nerd Font Mono",
+               "MesloLGS Nerd Font Mono", "MesloLGS NF", "FiraCode Nerd Font Mono",
+               "Hack Nerd Font", "CaskaydiaCove Nerd Font")
+_PLAIN_FONTS = ("Cascadia Mono", "Consolas", "Courier New")
+
+
+def terminal_font_family() -> str:
+    families = set(QFontDatabase.families())
+    for name in _NERD_FONTS + _PLAIN_FONTS:
+        if name in families:
+            return name
+    return "Consolas"
+
+
+def _git_bash() -> str | None:
+    for candidate in (shutil.which("bash.exe"),
+                      r"C:\Program Files\Git\bin\bash.exe",
+                      r"C:\Program Files (x86)\Git\bin\bash.exe"):
+        # El `bash.exe` de System32 es el de WSL, no Git Bash.
+        if candidate and Path(candidate).is_file() and "system32" not in candidate.lower():
+            return candidate
+    return None
+
+
+def available_shells() -> list[dict]:
+    """Las shells que hay en esta máquina, para el desplegable de «+»."""
+    out = []
+    pwsh = shutil.which("pwsh.exe")
+    if pwsh:
+        out.append({"id": "pwsh", "label": "PowerShell 7"})
+    if shutil.which("powershell.exe"):
+        out.append({"id": "powershell", "label": "Windows PowerShell"})
+    out.append({"id": "cmd", "label": "Símbolo del sistema"})
+    if _git_bash():
+        out.append({"id": "bash", "label": "Git Bash"})
+    return out
+
+
+def _shell_command(shell: str, load_profile: bool) -> tuple[list[str], str]:
+    """El argv de la shell y su nombre legible. PowerShell carga el perfil del
+    usuario salvo que se pida lo contrario: el emulador ya entiende colores de
+    24 bits y glifos Nerd Font, así que el prompt de oh-my-posh se ve igual
+    que en Windows Terminal."""
+    if shell in ("pwsh", "powershell", ""):
+        for exe, label in (("pwsh.exe", "PowerShell 7"), ("powershell.exe", "Windows PowerShell")):
+            if shell == "powershell" and exe == "pwsh.exe":
+                continue
+            found = shutil.which(exe)
+            if found:
+                args = [found, "-NoLogo"]
+                if not load_profile:
+                    args.append("-NoProfile")
+                return args, label
+    if shell == "bash":
+        bash = _git_bash()
+        if bash:
+            return [bash, "--login", "-i"], "Git Bash"
+    return [os.environ.get("COMSPEC", "cmd.exe")], "Símbolo del sistema"
+
+
+@QmlElement
+class TerminalSession(QObject):
+    """Una consola.  `start()` la abre, `write()` le manda teclas,
+    `output` trae lo que responde.  Una instancia por terminal: el editor
+    puede tener varias abiertas a la vez (ver `TerminalDock.qml`)."""
+
+    output = Signal(str)
+    finished = Signal()
+    _pending = Signal()
+    shellNameChanged = Signal()
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+        self._pty = None
+        self._alive = False
+        self._lock = threading.Lock()
+        self._buffer: list[str] = []
+        self._flush_armed = False
+        self._shell_name = ""
+        self._exit_code = -1
+        self._pending.connect(self._arm_flush)
+
+    def _get_shell_name(self) -> str:
+        return self._shell_name
+
+    shellName = Property(str, _get_shell_name, notify=shellNameChanged)
+
+    @Slot(result=int)
+    def exitCode(self) -> int:
+        return self._exit_code
+
+    @Slot(str, int, int)
+    @Slot(str, int, int, str)
+    @Slot(str, int, int, str, bool)
+    def start(self, cwd: str, cols: int, rows: int, shell: str = "",
+              load_profile: bool = True) -> None:
+        if self._alive:
+            return
+        try:
+            import winpty
+        except ImportError:
+            self.output.emit("No se encuentra pywinpty: la terminal no puede abrirse.\r\n")
+            self.finished.emit()
+            return
+
+        argv, label = _shell_command(shell, load_profile)
+        env = dict(os.environ)
+        env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor",
+                    "TERM_PROGRAM": "Chimera"})
+        try:
+            self._pty = winpty.PtyProcess.spawn(
+                argv, cwd=cwd or None, env=env,
+                dimensions=(max(4, rows), max(10, cols)))
+        except (OSError, ValueError) as error:
+            self.output.emit(f"No se ha podido abrir la terminal: {error}\r\n")
+            self.finished.emit()
+            return
+
+        self._shell_name = label
+        self.shellNameChanged.emit()
+        self._exit_code = -1
+        self._alive = True
+        threading.Thread(target=self._read_loop, args=(self._pty,), daemon=True).start()
+
+    def _read_loop(self, pty) -> None:
+        # `self._pty is pty`: tras `stop()` —o un stop+start seguido— este hilo
+        # sigue leyendo la consola VIEJA; sin la guarda apagaba `_alive` de la
+        # nueva y le soltaba «[proceso terminado]» encima.
+        try:
+            while True:
+                try:
+                    chunk = pty.read(8192)
+                except (EOFError, OSError):
+                    break
+                if not chunk or self._pty is not pty:
+                    break
+                with self._lock:
+                    self._buffer.append(chunk)
+                    arm = not self._flush_armed
+                    self._flush_armed = True
+                if arm:
+                    self._pending.emit()
+            if self._pty is pty:
+                try:
+                    self._exit_code = int(pty.exitstatus) if pty.exitstatus is not None else -1
+                except (TypeError, ValueError):
+                    self._exit_code = -1
+                self._alive = False
+                self._pending.emit()
+        except RuntimeError:
+            # Se cerró la pestaña de esta terminal y QML ya destruyó el objeto.
+            pass
+
+    @Slot()
+    def _arm_flush(self) -> None:
+        QTimer.singleShot(15, self._flush)
+
+    def _flush(self) -> None:
+        with self._lock:
+            data = "".join(self._buffer)
+            self._buffer.clear()
+            self._flush_armed = False
+        if data:
+            self.output.emit(data)
+        if not self._alive and self._pty is not None:
+            self._pty = None
+            self.finished.emit()
+
+    @Slot(str)
+    def write(self, data: str) -> None:
+        if self._alive and self._pty is not None:
+            try:
+                self._pty.write(data)
+            except (OSError, ValueError, EOFError):
+                pass
+
+    @Slot(int, int)
+    def resize(self, cols: int, rows: int) -> None:
+        if self._alive and self._pty is not None:
+            try:
+                self._pty.setwinsize(max(4, rows), max(10, cols))
+            except OSError:
+                pass
+
+    @Slot()
+    def stop(self) -> None:
+        pty, self._pty = self._pty, None
+        self._alive = False
+        if pty is not None:
+            # En otro hilo: `terminate()` duerme 0,1-0,2 s esperando al
+            # proceso, y cerrar varias terminales congelaba la ventana.
+            threading.Thread(target=_terminate, args=(pty,), daemon=True).start()
+
+
+def _terminate(pty) -> None:
+    try:
+        pty.terminate(force=True)
+    except OSError:
+        pass

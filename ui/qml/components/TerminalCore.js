@@ -1,0 +1,633 @@
+// TerminalCore.js — el intérprete VT de la terminal, sin nada de interfaz.
+//
+// Recibe el texto que manda ConPTY y mantiene la pantalla (celdas con color y
+// atributos), el historial, el cursor y los modos. `TerminalPanel.qml` sólo lo
+// pinta y le pasa teclas. Aparte, y sin Qt, para poder probarlo con QJSEngine.
+//
+// Cubre lo que usan de verdad PowerShell con oh-my-posh, cmd, Git Bash,
+// PyInstaller, git, npm, pytest y programas de pantalla completa: colores de
+// 16/256/24 bits, cursivas, subrayado, inverso, región de scroll, insertar y
+// borrar líneas y caracteres, pantalla alternativa, ajuste diferido de línea,
+// guardar/restaurar cursor, pegado entre corchetes y las preguntas que la
+// shell espera que se contesten (DA1, posición del cursor).
+.pragma library
+
+var ANSI = [
+    "#1E1E26", "#EF5350", "#4ADE9B", "#F2A63B", "#4C9AFF", "#E04A9B", "#2EC5C5", "#D4D4DC",
+    "#6B6B76", "#FF6E6A", "#6EE8B5", "#FFC266", "#7CB3FF", "#F27CC0", "#6FE0E0", "#FFFFFF"
+];
+
+var ATTR_BOLD = 1, ATTR_DIM = 2, ATTR_ITALIC = 4, ATTR_UNDERLINE = 8,
+    ATTR_INVERSE = 16, ATTR_STRIKE = 32, ATTR_HIDDEN = 64;
+
+function hex2(n) { var s = (n & 255).toString(16); return s.length < 2 ? "0" + s : s; }
+function rgb(r, g, b) { return "#" + hex2(r) + hex2(g) + hex2(b); }
+
+function color256(n) {
+    if (n < 16) return ANSI[n];
+    if (n < 232) {
+        n -= 16;
+        var steps = [0, 95, 135, 175, 215, 255];
+        return rgb(steps[Math.floor(n / 36) % 6], steps[Math.floor(n / 6) % 6], steps[n % 6]);
+    }
+    var v = 8 + (n - 232) * 10;
+    return rgb(v, v, v);
+}
+
+// Ancho en celdas: 0 para marcas que se combinan con la anterior, 2 para CJK y
+// emoji, 1 para el resto —incluidos los glifos de uso privado de Nerd Fonts,
+// que ConPTY también cuenta como uno—.
+function cpWidth(cp) {
+    if (cp < 0x300) return 1;
+    if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0x200b && cp <= 0x200f) || cp === 0x20e3
+            || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0x1f3fb && cp <= 0x1f3ff)
+            || (cp >= 0xe0100 && cp <= 0xe01ef))
+        return 0;
+    if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0x303e)
+            || (cp >= 0x3041 && cp <= 0x33ff) || (cp >= 0x3400 && cp <= 0x4dbf)
+            || (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0xa000 && cp <= 0xa4cf)
+            || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff)
+            || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60)
+            || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1f64f)
+            || (cp >= 0x1f680 && cp <= 0x1f6ff) || (cp >= 0x1f900 && cp <= 0x1f9ff)
+            || (cp >= 0x1fa70 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd))
+        return 2;
+    return 1;
+}
+
+function Emulator(cols, rows) {
+    this.cols = Math.max(2, cols);
+    this.rows = Math.max(2, rows);
+    this.maxScrollback = 5000;
+    this.scrollback = [];
+    this.trimmed = 0;
+    this.fg = ""; this.bg = ""; this.attr = 0;
+    this.primary = this._blankScreen();
+    this.screen = this.primary;
+    this.altActive = false;
+    this.savedPrimary = null;
+    this.cx = 0; this.cy = 0; this.wrapPending = false;
+    this.top = 0; this.bottom = this.rows - 1;
+    this.saved = null;
+    this.autowrap = true;
+    this.cursorVisible = true;
+    this.appCursor = false;
+    this.bracketedPaste = false;
+    this.focusEvents = false;
+    this.pending = "";
+    this.title = "";
+    this.cwdReport = "";
+    this.replies = [];
+}
+
+Emulator.prototype._blankCell = function (bg) {
+    return { c: " ", f: "", b: bg || "", a: 0, w: 1 };
+};
+Emulator.prototype._blankRow = function (bg) {
+    var row = new Array(this.cols);
+    for (var i = 0; i < this.cols; i++) row[i] = this._blankCell(bg);
+    row.wrapped = false;
+    return row;
+};
+Emulator.prototype._blankScreen = function () {
+    var s = [];
+    for (var r = 0; r < this.rows; r++) s.push(this._blankRow(""));
+    return s;
+};
+
+// ── la entrada ──────────────────────────────────────────────────────────────
+Emulator.prototype.feed = function (text) {
+    var s = this.pending + text;
+    this.pending = "";
+    var n = s.length, i = 0;
+    while (i < n) {
+        var ch = s.charCodeAt(i);
+        if (ch === 0x1b) {
+            if (i + 1 >= n) { this.pending = s.slice(i); break; }
+            var nx = s.charAt(i + 1);
+            if (nx === "[") {
+                var j = i + 2;
+                while (j < n) {
+                    var cc = s.charCodeAt(j);
+                    if (cc >= 0x40 && cc <= 0x7e) break;
+                    j++;
+                }
+                if (j >= n) {
+                    // Una CSI partida entre dos trozos: se guarda y se sigue
+                    // cuando llegue el resto (antes salía como basura).
+                    if (n - i < 256) this.pending = s.slice(i);
+                    break;
+                }
+                this._csi(s.slice(i + 2, j), s.charAt(j));
+                i = j + 1;
+            } else if (nx === "]") {
+                var k = i + 2, end = -1, stLen = 1;
+                while (k < n) {
+                    var c2 = s.charCodeAt(k);
+                    if (c2 === 7) { end = k; stLen = 1; break; }
+                    if (c2 === 0x1b) {
+                        if (k + 1 >= n) break;
+                        if (s.charAt(k + 1) === "\\") { end = k; stLen = 2; break; }
+                    }
+                    k++;
+                }
+                if (end < 0) {
+                    if (n - i < 8192) this.pending = s.slice(i);
+                    break;
+                }
+                this._osc(s.slice(i + 2, end));
+                i = end + stLen;
+            } else if (nx === "P" || nx === "_" || nx === "^" || nx === "X") {
+                var st = s.indexOf("\x1b\\", i + 2);
+                if (st < 0) { if (n - i < 8192) this.pending = s.slice(i); break; }
+                i = st + 2;
+            } else if (nx === "(" || nx === ")" || nx === "*" || nx === "+" || nx === "#" || nx === "%") {
+                if (i + 2 >= n) { this.pending = s.slice(i); break; }
+                i += 3;
+            } else {
+                this._esc(nx);
+                i += 2;
+            }
+            continue;
+        }
+        if (ch < 0x20 || ch === 0x7f) {
+            this._control(ch);
+            i++;
+            continue;
+        }
+        var cp = ch, len = 1;
+        if (ch >= 0xd800 && ch <= 0xdbff) {
+            if (i + 1 >= n) { this.pending = s.slice(i); break; }
+            var lo = s.charCodeAt(i + 1);
+            if (lo >= 0xdc00 && lo <= 0xdfff) {
+                cp = (ch - 0xd800) * 0x400 + (lo - 0xdc00) + 0x10000;
+                len = 2;
+            }
+        }
+        this._print(len === 1 ? s.charAt(i) : s.substr(i, 2), cp);
+        i += len;
+    }
+};
+
+Emulator.prototype.takeReplies = function () {
+    var r = this.replies.join("");
+    this.replies = [];
+    return r;
+};
+
+Emulator.prototype._control = function (ch) {
+    switch (ch) {
+    case 13: this.cx = 0; this.wrapPending = false; break;
+    case 10: case 11: case 12: this._index(); this.wrapPending = false; break;
+    case 8:
+        if (this.wrapPending) this.wrapPending = false;
+        else if (this.cx > 0) this.cx--;
+        break;
+    case 9:
+        this.cx = Math.min(this.cols - 1, (Math.floor(this.cx / 8) + 1) * 8);
+        this.wrapPending = false;
+        break;
+    default: break;   // BEL y el resto: nada que dibujar
+    }
+};
+
+Emulator.prototype._esc = function (c) {
+    switch (c) {
+    case "7": this._saveCursor(); break;
+    case "8": this._restoreCursor(); break;
+    case "D": this._index(); break;
+    case "E": this.cx = 0; this._index(); break;
+    case "M": this._reverseIndex(); break;
+    case "c": this.reset(); break;
+    default: break;
+    }
+};
+
+Emulator.prototype.reset = function () {
+    this.fg = ""; this.bg = ""; this.attr = 0;
+    this.primary = this._blankScreen();
+    this.screen = this.primary;
+    this.altActive = false;
+    this.scrollback = [];
+    this.cx = 0; this.cy = 0; this.wrapPending = false;
+    this.top = 0; this.bottom = this.rows - 1;
+    this.autowrap = true; this.cursorVisible = true; this.appCursor = false;
+    this.bracketedPaste = false;
+};
+
+Emulator.prototype._print = function (text, cp) {
+    var w = cpWidth(cp);
+    if (w === 0) {
+        // Se pega a la celda anterior (acentos combinados, selectores de emoji).
+        var px = this.wrapPending ? this.cx : Math.max(0, this.cx - 1);
+        var prev = this.screen[this.cy][px];
+        if (prev.w === 0 && px > 0) prev = this.screen[this.cy][px - 1];
+        prev.c += text;
+        return;
+    }
+    if (this.wrapPending && this.autowrap) {
+        this.screen[this.cy].wrapped = true;
+        this.cx = 0;
+        this._index();
+    }
+    this.wrapPending = false;
+    if (this.cx + w > this.cols) {
+        if (this.autowrap) {
+            this.screen[this.cy].wrapped = true;
+            this.cx = 0;
+            this._index();
+        } else {
+            this.cx = this.cols - w;
+        }
+    }
+    var row = this.screen[this.cy];
+    row[this.cx] = { c: text, f: this.fg, b: this.bg, a: this.attr, w: w };
+    if (w === 2 && this.cx + 1 < this.cols)
+        row[this.cx + 1] = { c: "", f: this.fg, b: this.bg, a: this.attr, w: 0 };
+    this.cx += w;
+    if (this.cx >= this.cols) {
+        this.cx = this.cols - 1;
+        this.wrapPending = this.autowrap;
+    }
+};
+
+// ── desplazamiento ──────────────────────────────────────────────────────────
+Emulator.prototype._index = function () {
+    if (this.cy === this.bottom) this._scrollUp(1);
+    else if (this.cy < this.rows - 1) this.cy++;
+};
+Emulator.prototype._reverseIndex = function () {
+    if (this.cy === this.top) this._scrollDown(1);
+    else if (this.cy > 0) this.cy--;
+};
+Emulator.prototype._scrollUp = function (n) {
+    n = Math.min(n, this.bottom - this.top + 1);
+    for (var k = 0; k < n; k++) {
+        var gone = this.screen.splice(this.top, 1)[0];
+        if (!this.altActive && this.top === 0) this._pushScrollback(gone);
+        this.screen.splice(this.bottom, 0, this._blankRow(this.bg));
+    }
+};
+Emulator.prototype._scrollDown = function (n) {
+    n = Math.min(n, this.bottom - this.top + 1);
+    for (var k = 0; k < n; k++) {
+        this.screen.splice(this.bottom, 1);
+        this.screen.splice(this.top, 0, this._blankRow(this.bg));
+    }
+};
+Emulator.prototype._pushScrollback = function (row) {
+    // Sin las celdas vacías del final: con cinco mil líneas de historial la
+    // memoria se iba en espacios en blanco.
+    var last = row.length - 1;
+    while (last >= 0 && row[last].c === " " && row[last].b === "" && row[last].a === 0) last--;
+    var compact = row.slice(0, last + 1);
+    compact.wrapped = row.wrapped;
+    this.scrollback.push(compact);
+    if (this.scrollback.length > this.maxScrollback) {
+        this.scrollback.shift();
+        this.trimmed++;
+    }
+};
+
+// ── cursor ──────────────────────────────────────────────────────────────────
+Emulator.prototype._saveCursor = function () {
+    this.saved = { cx: this.cx, cy: this.cy, fg: this.fg, bg: this.bg, attr: this.attr,
+                   wrap: this.wrapPending };
+};
+Emulator.prototype._restoreCursor = function () {
+    if (!this.saved) { this.cx = 0; this.cy = 0; return; }
+    this.cx = Math.min(this.saved.cx, this.cols - 1);
+    this.cy = Math.min(this.saved.cy, this.rows - 1);
+    this.fg = this.saved.fg; this.bg = this.saved.bg; this.attr = this.saved.attr;
+    this.wrapPending = this.saved.wrap;
+};
+Emulator.prototype._moveTo = function (row, col) {
+    this.cy = Math.max(0, Math.min(this.rows - 1, row));
+    this.cx = Math.max(0, Math.min(this.cols - 1, col));
+    this.wrapPending = false;
+};
+
+// ── borrar ──────────────────────────────────────────────────────────────────
+Emulator.prototype._eraseCells = function (row, from, to) {
+    var line = this.screen[row];
+    if (!line) return;
+    for (var c = Math.max(0, from); c <= Math.min(this.cols - 1, to); c++)
+        line[c] = this._blankCell(this.bg);
+    if (to >= this.cols - 1) line.wrapped = false;
+};
+
+// ── CSI ─────────────────────────────────────────────────────────────────────
+Emulator.prototype._csi = function (raw, final) {
+    var priv = "";
+    if (raw.length && "?>=<".indexOf(raw.charAt(0)) >= 0) { priv = raw.charAt(0); raw = raw.slice(1); }
+    var inter = "";
+    while (raw.length && raw.charCodeAt(raw.length - 1) >= 0x20 && raw.charCodeAt(raw.length - 1) <= 0x2f) {
+        inter = raw.charAt(raw.length - 1) + inter;
+        raw = raw.slice(0, -1);
+    }
+    var parts = raw.length ? raw.replace(/:/g, ";").split(";") : [];
+    var p = [];
+    for (var i = 0; i < parts.length; i++) p.push(parts[i] === "" ? NaN : parseInt(parts[i], 10));
+    var n = (p.length && !isNaN(p[0]) && p[0] > 0) ? p[0] : 1;
+
+    if (inter !== "") return;   // DECSCUSR y demás: sin efecto visible aquí
+    if (priv === "?") { this._decPrivate(p, final); return; }
+    if (priv === ">") {
+        if (final === "c") this.replies.push("\x1b[>0;10;1c");
+        return;
+    }
+    if (priv !== "") return;
+
+    switch (final) {
+    case "m": this._sgr(p); break;
+    case "A": this._moveTo(this.cy - n, this.cx); break;
+    case "B": case "e": this._moveTo(this.cy + n, this.cx); break;
+    case "C": case "a": this._moveTo(this.cy, this.cx + n); break;
+    case "D": this._moveTo(this.cy, this.cx - n); break;
+    case "E": this._moveTo(this.cy + n, 0); break;
+    case "F": this._moveTo(this.cy - n, 0); break;
+    case "G": case "`": this._moveTo(this.cy, n - 1); break;
+    case "d": this._moveTo(n - 1, this.cx); break;
+    case "H": case "f":
+        this._moveTo((p.length > 0 && !isNaN(p[0]) ? p[0] : 1) - 1,
+                     (p.length > 1 && !isNaN(p[1]) ? p[1] : 1) - 1);
+        break;
+    case "J": {
+        var mode = (p.length && !isNaN(p[0])) ? p[0] : 0;
+        if (mode === 0) {
+            this._eraseCells(this.cy, this.cx, this.cols - 1);
+            for (var r = this.cy + 1; r < this.rows; r++) this._eraseCells(r, 0, this.cols - 1);
+        } else if (mode === 1) {
+            for (var r1 = 0; r1 < this.cy; r1++) this._eraseCells(r1, 0, this.cols - 1);
+            this._eraseCells(this.cy, 0, this.cx);
+        } else {
+            for (var r2 = 0; r2 < this.rows; r2++) this._eraseCells(r2, 0, this.cols - 1);
+            if (mode === 3 && !this.altActive) { this.scrollback = []; }
+        }
+        break;
+    }
+    case "K": {
+        var m = (p.length && !isNaN(p[0])) ? p[0] : 0;
+        if (m === 0) this._eraseCells(this.cy, this.cx, this.cols - 1);
+        else if (m === 1) this._eraseCells(this.cy, 0, this.cx);
+        else this._eraseCells(this.cy, 0, this.cols - 1);
+        break;
+    }
+    case "X": this._eraseCells(this.cy, this.cx, this.cx + n - 1); break;
+    case "@": {
+        var row = this.screen[this.cy];
+        for (var a = 0; a < n; a++) { row.splice(this.cx, 0, this._blankCell(this.bg)); row.pop(); }
+        break;
+    }
+    case "P": {
+        var row2 = this.screen[this.cy];
+        for (var d = 0; d < n; d++) { row2.splice(this.cx, 1); row2.push(this._blankCell(this.bg)); }
+        break;
+    }
+    case "L":
+        if (this.cy >= this.top && this.cy <= this.bottom) {
+            var saveTop = this.top; this.top = this.cy;
+            this._scrollDown(n);
+            this.top = saveTop;
+            this.cx = 0;
+        }
+        break;
+    case "M":
+        if (this.cy >= this.top && this.cy <= this.bottom) {
+            var saveTop2 = this.top; this.top = this.cy;
+            var alt = this.altActive; this.altActive = true;   // lo borrado no va al historial
+            this._scrollUp(n);
+            this.altActive = alt;
+            this.top = saveTop2;
+            this.cx = 0;
+        }
+        break;
+    case "S": { var alt2 = this.altActive; if (this.top !== 0) this.altActive = true; this._scrollUp(n); this.altActive = alt2; break; }
+    case "T": this._scrollDown(n); break;
+    case "r": {
+        var t = (p.length > 0 && !isNaN(p[0]) ? p[0] : 1) - 1;
+        var b = (p.length > 1 && !isNaN(p[1]) ? p[1] : this.rows) - 1;
+        if (t < b && b < this.rows) { this.top = t; this.bottom = b; }
+        else { this.top = 0; this.bottom = this.rows - 1; }
+        this._moveTo(0, 0);
+        break;
+    }
+    case "s": this._saveCursor(); break;
+    case "u": this._restoreCursor(); break;
+    case "c":
+        if (!p.length || p[0] === 0 || isNaN(p[0])) this.replies.push("\x1b[?1;2c");
+        break;
+    case "n":
+        if (p[0] === 5) this.replies.push("\x1b[0n");
+        else if (p[0] === 6) this.replies.push("\x1b[" + (this.cy + 1) + ";" + (this.cx + 1) + "R");
+        break;
+    case "t":
+        if (p[0] === 18) this.replies.push("\x1b[8;" + this.rows + ";" + this.cols + "t");
+        break;
+    default: break;
+    }
+};
+
+Emulator.prototype._decPrivate = function (p, final) {
+    if (final === "n" && p[0] === 6) {
+        this.replies.push("\x1b[?" + (this.cy + 1) + ";" + (this.cx + 1) + "R");
+        return;
+    }
+    if (final !== "h" && final !== "l") return;
+    var on = final === "h";
+    for (var i = 0; i < p.length; i++) {
+        switch (p[i]) {
+        case 1: this.appCursor = on; break;
+        case 7: this.autowrap = on; if (!on) this.wrapPending = false; break;
+        case 25: this.cursorVisible = on; break;
+        case 1004: this.focusEvents = on; break;
+        case 2004: this.bracketedPaste = on; break;
+        case 47: case 1047: case 1049:
+            if (on && !this.altActive) {
+                if (p[i] === 1049) this._saveCursor();
+                this.savedPrimary = this.primary;
+                this.screen = this._blankScreen();
+                this.altActive = true;
+            } else if (!on && this.altActive) {
+                this.screen = this.primary;
+                this.altActive = false;
+                if (p[i] === 1049) this._restoreCursor();
+            }
+            this.top = 0; this.bottom = this.rows - 1;
+            break;
+        default: break;
+        }
+    }
+};
+
+Emulator.prototype._sgr = function (p) {
+    if (p.length === 0) p = [0];
+    for (var i = 0; i < p.length; i++) {
+        var v = isNaN(p[i]) ? 0 : p[i];
+        if (v === 0) { this.fg = ""; this.bg = ""; this.attr = 0; }
+        else if (v === 1) this.attr |= ATTR_BOLD;
+        else if (v === 2) this.attr |= ATTR_DIM;
+        else if (v === 3) this.attr |= ATTR_ITALIC;
+        else if (v === 4 || v === 21) this.attr |= ATTR_UNDERLINE;
+        else if (v === 7) this.attr |= ATTR_INVERSE;
+        else if (v === 8) this.attr |= ATTR_HIDDEN;
+        else if (v === 9) this.attr |= ATTR_STRIKE;
+        else if (v === 22) this.attr &= ~(ATTR_BOLD | ATTR_DIM);
+        else if (v === 23) this.attr &= ~ATTR_ITALIC;
+        else if (v === 24) this.attr &= ~ATTR_UNDERLINE;
+        else if (v === 27) this.attr &= ~ATTR_INVERSE;
+        else if (v === 28) this.attr &= ~ATTR_HIDDEN;
+        else if (v === 29) this.attr &= ~ATTR_STRIKE;
+        else if (v >= 30 && v <= 37) this.fg = ANSI[v - 30];
+        else if (v === 39) this.fg = "";
+        else if (v >= 40 && v <= 47) this.bg = ANSI[v - 40];
+        else if (v === 49) this.bg = "";
+        else if (v >= 90 && v <= 97) this.fg = ANSI[8 + v - 90];
+        else if (v >= 100 && v <= 107) this.bg = ANSI[8 + v - 100];
+        else if (v === 38 || v === 48 || v === 58) {
+            var mode = p[i + 1], color = "";
+            if (mode === 5) { color = color256((p[i + 2] | 0) & 255); i += 2; }
+            else if (mode === 2) {
+                // «38;2;r;g;b» o, con espacio de color, «38:2::r:g:b».
+                var off = (p.length >= i + 6 && isNaN(p[i + 2])) ? 1 : 0;
+                color = rgb(p[i + 2 + off] | 0, p[i + 3 + off] | 0, p[i + 4 + off] | 0);
+                i += 4 + off;
+            }
+            if (v === 38) this.fg = color;
+            else if (v === 48) this.bg = color;
+        }
+    }
+};
+
+Emulator.prototype._osc = function (body) {
+    var semi = body.indexOf(";");
+    var code = semi < 0 ? body : body.slice(0, semi);
+    var arg = semi < 0 ? "" : body.slice(semi + 1);
+    if (code === "0" || code === "2") this.title = arg;
+    else if (code === "7") {
+        var m = arg.match(/^file:\/\/[^\/]*\/(.*)$/);
+        if (m) this.cwdReport = decodeURIComponent(m[1]).replace(/^([A-Za-z]:)/, "$1");
+    } else if (code === "9" && arg.indexOf("9;") === 0) {
+        this.cwdReport = arg.slice(2).replace(/^"|"$/g, "");
+    }
+};
+
+// ── tamaño ──────────────────────────────────────────────────────────────────
+Emulator.prototype.resize = function (cols, rows) {
+    cols = Math.max(2, cols); rows = Math.max(2, rows);
+    if (cols === this.cols && rows === this.rows) return;
+    var screens = this.altActive ? [this.screen, this.primary] : [this.screen];
+    for (var si = 0; si < screens.length; si++) {
+        var scr = screens[si];
+        var isCurrent = si === 0;
+        while (scr.length > rows) {
+            // Sobran filas: primero las vacías de debajo del cursor; luego las
+            // de arriba, que van al historial.
+            if (isCurrent && this.cy < scr.length - 1) { scr.pop(); continue; }
+            var gone = scr.shift();
+            if (!this.altActive || !isCurrent) this._pushScrollback(gone);
+            if (isCurrent) this.cy = Math.max(0, this.cy - 1);
+        }
+        for (var r = 0; r < scr.length; r++) {
+            var row = scr[r];
+            if (row.length > cols) row.length = cols;
+            while (row.length < cols) row.push(this._blankCell(""));
+        }
+    }
+    this.cols = cols;
+    this.rows = rows;
+    for (var sj = 0; sj < screens.length; sj++)
+        while (screens[sj].length < rows) screens[sj].push(this._blankRow(""));
+    this.top = 0; this.bottom = rows - 1;
+    this.cx = Math.min(this.cx, cols - 1);
+    this.cy = Math.min(this.cy, rows - 1);
+    this.wrapPending = false;
+};
+
+// ── lectura: líneas, selección, enlaces ─────────────────────────────────────
+Emulator.prototype.lineCount = function () {
+    return this.altActive ? this.rows : this.scrollback.length + this.rows;
+};
+Emulator.prototype.rowAt = function (abs) {
+    if (this.altActive) return this.screen[abs] || null;
+    if (abs < this.scrollback.length) return this.scrollback[abs] || null;
+    return this.screen[abs - this.scrollback.length] || null;
+};
+Emulator.prototype.cursorLine = function () {
+    return (this.altActive ? 0 : this.scrollback.length) + this.cy;
+};
+Emulator.prototype.lineText = function (abs, from, to) {
+    var row = this.rowAt(abs);
+    if (!row) return "";
+    var out = "";
+    var end = (to === undefined) ? row.length - 1 : Math.min(to, row.length - 1);
+    for (var c = Math.max(0, from || 0); c <= end; c++) {
+        if (row[c].w === 0) continue;
+        out += row[c].c;
+    }
+    return out;
+};
+Emulator.prototype.selectionText = function (a, b) {
+    var start = a, end = b;
+    if (b.line < a.line || (b.line === a.line && b.col < a.col)) { start = b; end = a; }
+    var out = "";
+    for (var l = start.line; l <= end.line; l++) {
+        var from = l === start.line ? start.col : 0;
+        var to = l === end.line ? end.col : 100000;
+        var text = this.lineText(l, from, to);
+        var row = this.rowAt(l);
+        var wrapped = row && row.wrapped && l !== end.line;
+        out += wrapped ? text : text.replace(/\s+$/, "");
+        if (l !== end.line && !wrapped) out += "\r\n";
+    }
+    return out;
+};
+Emulator.prototype.wordAt = function (abs, col) {
+    var row = this.rowAt(abs);
+    if (!row || col >= row.length) return null;
+    var isWord = function (cell) { return cell && cell.c !== " " && cell.c !== ""; };
+    if (!isWord(row[col])) return null;
+    var s = col, e = col;
+    while (s > 0 && isWord(row[s - 1])) s--;
+    while (e < row.length - 1 && (isWord(row[e + 1]) || (row[e + 1] && row[e + 1].w === 0))) e++;
+    return { from: s, to: e };
+};
+
+// Una ruta con línea opcional bajo la columna `col`: la de un error de
+// compilación, un traceback de Python o un `archivo:línea` de grep.
+Emulator.prototype.linkAt = function (abs, col) {
+    if (!this.rowAt(abs)) return null;
+    // Con las filas que el ajuste de línea partió: una ruta larga ocupa varias.
+    var first = abs, last = abs;
+    while (first > 0 && this.rowAt(first - 1) && this.rowAt(first - 1).wrapped) first--;
+    while (this.rowAt(last) && this.rowAt(last).wrapped && this.rowAt(last + 1)) last++;
+    var text = "", map = [], target = -1;
+    for (var l = first; l <= last; l++) {
+        var row = this.rowAt(l);
+        for (var c = 0; c < row.length; c++) {
+            if (row[c].w === 0) continue;
+            if (l === abs && c === col) target = map.length;
+            for (var k = 0; k < row[c].c.length; k++) { text += row[c].c.charAt(k); map.push(l === abs ? c : -1); }
+        }
+    }
+    if (target < 0) return null;
+    var patterns = [
+        /File "([^"]+)", line (\d+)/g,
+        /((?:[A-Za-z]:[\\\/]|\.{1,2}[\\\/])?[\w\-. \\\/]*[\w\-]\.[A-Za-z0-9]{1,8})(?:[:(](\d+)(?::\d+)?\)?)?/g
+    ];
+    for (var pi = 0; pi < patterns.length; pi++) {
+        var re = patterns[pi], m;
+        re.lastIndex = 0;
+        while ((m = re.exec(text)) !== null) {
+            if (target >= m.index && target < m.index + m[0].length) {
+                var path = m[1].replace(/^\s+|\s+$/g, "");
+                if (path.length < 3 || /^\d+(\.\d+)*$/.test(path)) return null;
+                return { path: path, line: m[2] ? parseInt(m[2], 10) : 0 };
+            }
+            if (m[0].length === 0) re.lastIndex++;
+        }
+    }
+    return null;
+};
+
+function create(cols, rows) { return new Emulator(cols, rows); }
