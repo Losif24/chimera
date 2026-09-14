@@ -412,7 +412,25 @@ Item {
     // garantiza que las marcas caen exactamente donde los números.
     function _yForLine(line) {
         pane._foldRevision;
-        return 8 + (pane._rowOf(line) - 1) * pane.lineHeight;
+        return pane._rowTop(pane._rowOf(line));
+    }
+
+    //: Cada renglón lleva el texto arriba y el interlineado debajo. Lo que
+    //: acompaña a una fila (número, bandas, guías, marcas) se centra en el
+    //: renglón VISUAL: el texto con la mitad del aire encima y la otra debajo.
+    //: Antes unos iban al renglón entero y otros al texto, y no casaban.
+    readonly property real _glyphHeight: editor.cursorRectangle.height > 0
+                                         ? editor.cursorRectangle.height : monoMetrics.height
+    readonly property real _lead: Math.max(0, (pane.lineHeight - pane._glyphHeight) / 2)
+    function _rowTop(row) {
+        return editor.topPadding + (row - 1) * pane.lineHeight - pane._lead;
+    }
+    //: La línea de una fila con decimales (para el minimapa): con lo plegado
+    //: en medio, la fila 6,5 puede ser la línea 40,5.
+    function _lineAtRow(row) {
+        var entera = Math.max(1, Math.floor(row));
+        var base = pane._hidden > 0 ? tools.lineOfRow(entera) : entera;
+        return base + (row - Math.floor(row));
     }
     //: La fila de una línea (la de su cabecera si está plegada).
     function _rowOf(line) {
@@ -1217,6 +1235,15 @@ Item {
         return tools.rows(pane._filasDesde, gutter._visibleLines + 3);
     }
 
+    //: La cabecera cuya flecha tiene el ratón encima: su bloque se ilumina
+    //: para ver qué se va a plegar antes de pulsar.
+    property int _hoverFold: 0
+    readonly property var _hoverRange: {
+        pane._foldRevision;
+        return pane._hoverFold > 0 ? tools.foldRange(pane._hoverFold) : [];
+    }
+    readonly property var _plegadas: pane._filas.filter(function(f) { return f.folded; })
+
     function _remaquetar() {
         // Cambiar el relleno obliga al TextEdit a maquetar de nuevo.
         editor._empuje = editor._empuje ? 0 : 1;
@@ -1249,6 +1276,44 @@ Item {
         pane._remaquetar();
     }
     function unfold() { if (tools.unfold(pane.currentLine)) pane._remaquetar(); }
+
+    //: Las cabeceras (por sangría) que contienen `line`, para la ruta de símbolos.
+    function enclosingLines(line) {
+        pane._guidesRevision;
+        return tools.enclosingHeaders(line);
+    }
+
+    //: Teclas que tocan el borde de algo plegado (un solo cursor). Las flechas
+    //: lo saltan sin abrirlo, Intro al final de la cabecera crea la línea
+    //: DESPUÉS del bloque, y borrar a través del borde lo despliega antes (si
+    //: no, el texto se uniría con una línea oculta y desaparecería).
+    function _teclaPliegue(event) {
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false;
+        var pos = editor.cursorPosition, destino = -1;
+        var hay = editor.selectionStart !== editor.selectionEnd;
+        var extender = (event.modifiers & Qt.ShiftModifier) !== 0;
+        var flechas = {};
+        flechas[Qt.Key_Right] = "right"; flechas[Qt.Key_Left] = "left";
+        flechas[Qt.Key_Up] = "up"; flechas[Qt.Key_Down] = "down";
+        if (flechas[event.key] !== undefined && (!hay || extender)) {
+            destino = tools.skipFold(pos, flechas[event.key]);
+            if (destino < 0) return false;
+            if (extender) editor.moveCursorSelection(destino, TextEdit.SelectCharacters);
+            else editor.cursorPosition = destino;
+            return true;
+        }
+        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !hay) {
+            destino = tools.newlineAfterFold(pos);
+            if (destino < 0) return false;
+            pane._remaquetar();
+            editor.cursorPosition = destino;
+            return true;
+        }
+        if (event.key === Qt.Key_Backspace && !hay && pos > 0 && tools.unfoldAt(pos - 1)) pane._remaquetar();
+        if (event.key === Qt.Key_Delete && !hay && tools.skipFold(pos, "right") >= 0
+                && tools.unfold(pane.currentLine)) pane._remaquetar();
+        return false;
+    }
     function foldAll() {
         tools.foldAll();
         pane._sacarCursor();
@@ -1425,6 +1490,14 @@ Item {
         editor.forceActiveFocus();
     }
 
+    //: Los botones de las barras flotantes (buscar, git): más bajos que los de un diálogo.
+    component BotonBarra: IconButton {
+        implicitHeight: 26
+        height: 26
+        leftPadding: text ? 9 : 6
+        rightPadding: text ? 9 : 6
+    }
+
     FontMetrics {
         id: monoMetrics
         font.family: pane.fontFamily
@@ -1546,9 +1619,9 @@ Item {
             Rectangle {
                 visible: pane.path !== ""
                 x: 0
-                y: editor.cursorRectangle.y + 8
+                y: editor.cursorRectangle.y - pane._lead
                 width: gutter.width
-                height: editor.cursorRectangle.height
+                height: pane.lineHeight
                 color: theme.raised
                 // Sigue a la MISMA velocidad que el caret (ver más abajo,
                 // junto a `caret`): sin esto la franja salta de golpe a la
@@ -1572,7 +1645,7 @@ Item {
                     x: 2
                     y: pane._yForLine(modelData.line)
                     width: 8
-                    height: monoMetrics.height
+                    height: pane.lineHeight
 
                     Text {
                         anchors.centerIn: parent
@@ -1624,7 +1697,7 @@ Item {
                     readonly property var info: pane._filas[row - pane._filasDesde]
                     readonly property int line: info ? info.line : row
                     visible: info !== undefined
-                    y: 8 + (row - 1) * pane.lineHeight
+                    y: pane._rowTop(row)
                     width: gutter.width
                     height: pane.lineHeight
 
@@ -1652,11 +1725,19 @@ Item {
                         x: gutter._foldX
                         width: gutter._foldWidth
                         height: parent.height
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 14
+                            height: 14
+                            radius: 3
+                            color: flechaMouse.containsMouse ? theme.overlay : "transparent"
+                        }
                         Icon {
                             anchors.centerIn: parent
                             name: flecha.plegada ? "chevron-right" : "chevron-down"
-                            size: 11
-                            tint: flechaMouse.containsMouse || flecha.plegada ? theme.ink : theme.ink_faint
+                            size: 10
+                            tint: flechaMouse.containsMouse ? theme.ink
+                                : flecha.plegada ? pane.accentColor : theme.ink_faint
                         }
                         MouseArea {
                             id: flechaMouse
@@ -1664,12 +1745,28 @@ Item {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: pane.toggleFold(filaMargen.line)
+                            onContainsMouseChanged: {
+                                if (containsMouse) pane._hoverFold = filaMargen.line;
+                                else if (pane._hoverFold === filaMargen.line) pane._hoverFold = 0;
+                            }
                         }
                         ToolTip.visible: flechaMouse.containsMouse
                         ToolTip.delay: 600
-                        ToolTip.text: flecha.plegada ? "Desplegar" : "Plegar"
+                        ToolTip.text: flecha.plegada
+                                      ? "Desplegar " + filaMargen.info.hidden + (filaMargen.info.hidden === 1 ? " línea" : " líneas")
+                                      : "Plegar el bloque"
                     }
                 }
+            }
+
+            Rectangle {
+                visible: pane._hoverRange.length === 2
+                x: gutter._foldX + gutter._foldWidth / 2
+                y: visible ? pane._rowTop(pane._rowOf(pane._hoverRange[0]) + 1) : 0
+                width: 1
+                height: visible ? (pane._rowOf(pane._hoverRange[1]) - pane._rowOf(pane._hoverRange[0])) * pane.lineHeight : 0
+                color: pane.accentColor
+                opacity: 0.55
             }
 
             // Git: verde lo nuevo, ámbar lo cambiado y un triángulo rojo donde
@@ -1688,10 +1785,11 @@ Item {
                     readonly property color tinta: modelData.kind === "added" ? theme.positive
                                                  : borrada ? theme.danger : theme.warning
                     x: gutter._gitX - (borrada ? 2 : 0)
-                    y: 8 + (filaIni - 1 + (borrada && modelData.atEnd ? 1 : 0)) * pane.lineHeight
-                       - (borrada ? 4 : 0)
+                    // Un píxel de aire arriba y abajo: dos trozos seguidos no se funden en uno.
+                    y: borrada ? pane._rowTop(filaIni + (modelData.atEnd ? 1 : 0)) - 4
+                               : pane._rowTop(filaIni) + 1
                     width: borrada ? 7 : 3
-                    height: borrada ? 8 : (filaFin - filaIni + 1) * pane.lineHeight
+                    height: borrada ? 8 : (filaFin - filaIni + 1) * pane.lineHeight - 2
 
                     Rectangle {
                         visible: !marcaGit.borrada
@@ -1763,9 +1861,9 @@ Item {
             Rectangle {
                 visible: pane.path !== ""
                 x: body.contentX
-                y: editor.cursorRectangle.y
+                y: editor.cursorRectangle.y - pane._lead
                 width: body.width
-                height: editor.cursorRectangle.height
+                height: pane.lineHeight
                 color: theme.raised
                 // Misma velocidad que el caret y que la franja del margen
                 // —ver los comentarios junto a `caret`—. `x` NO lleva
@@ -1773,6 +1871,28 @@ Item {
                 // un scroll que se retrasa detrás del dedo en el trackpad
                 // se nota mal, no bien.
                 Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+            }
+
+            // El bloque que plegaría la flecha bajo el ratón, y cada cabecera
+            // plegada con un tinte: se ve de lejos que ahí dentro hay más.
+            Rectangle {
+                visible: pane._hoverRange.length === 2
+                x: body.contentX
+                y: visible ? pane._rowTop(pane._rowOf(pane._hoverRange[0])) : 0
+                width: body.width
+                height: visible ? (pane._rowOf(pane._hoverRange[1]) - pane._rowOf(pane._hoverRange[0]) + 1) * pane.lineHeight : 0
+                color: Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b, 0.06)
+            }
+            Repeater {
+                model: pane._plegadas
+                delegate: Rectangle {
+                    required property var modelData
+                    x: body.contentX
+                    y: pane._rowTop(modelData.row)
+                    width: body.width
+                    height: pane.lineHeight
+                    color: Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b, 0.07)
+                }
             }
 
             // La selección de cada cursor extra, detrás del texto como la del principal.
@@ -1852,7 +1972,7 @@ Item {
                         Behavior on tinta { ColorAnimation { duration: 140 } }
                         readonly property real borde: Math.min(0.45, pane.lineHeight * 0.5 / Math.max(1, height))
                         x: editor.leftPadding + Math.round(modelData.x)
-                        y: editor.topPadding + (modelData.line - 1) * pane.lineHeight
+                        y: pane._rowTop(modelData.line)
                         width: 1
                         height: modelData.rows * pane.lineHeight
                         Rectangle {
@@ -1923,6 +2043,10 @@ Item {
                         return;
                     }
                     if (pane.extraCursors.length > 0 && !completionPopup.visible && pane._multiTecla(event)) {
+                        event.accepted = true;
+                        return;
+                    }
+                    if (pane._hidden > 0 && !completionPopup.visible && pane._teclaPliegue(event)) {
                         event.accepted = true;
                         return;
                     }
@@ -2247,30 +2371,31 @@ Item {
             // «··· N líneas» al final de cada cabecera plegada; un clic la despliega.
             // Después del puntero de texto para que el clic y la mano lleguen aquí.
             Repeater {
-                model: pane._filas.filter(function(f) { return f.folded; })
+                model: pane._plegadas
                 delegate: Rectangle {
                     id: insignia
                     required property var modelData
                     readonly property rect fin: { pane._foldRevision; pane.lineHeight; return editor.positionToRectangle(modelData.end); }
-                    x: editor.x + fin.x + 8
-                    y: editor.y + editor.topPadding + (modelData.row - 1) * pane.lineHeight
-                       + (pane.lineHeight - height) / 2
-                    height: Math.max(12, Math.round(pane.lineHeight * 0.8))
-                    width: etiquetaPliegue.implicitWidth + 14
-                    radius: height / 2
-                    color: insigniaMouse.containsMouse
-                           ? Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b, 0.22)
-                           : theme.raised
+                    x: editor.x + fin.x + 10
+                    y: editor.y + pane._rowTop(modelData.row) + Math.round((pane.lineHeight - height) / 2)
+                    height: Math.max(14, Math.round(pane._glyphHeight + 2))
+                    width: etiquetaPliegue.implicitWidth + 16
+                    radius: 4
+                    color: Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b,
+                                   insigniaMouse.containsMouse ? 0.24 : 0.12)
                     border.width: 1
-                    border.color: insigniaMouse.containsMouse ? pane.accentColor : theme.border_strong
+                    border.color: Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b,
+                                          insigniaMouse.containsMouse ? 0.9 : 0.35)
+                    Behavior on color { ColorAnimation { duration: 90 } }
                     Text {
                         id: etiquetaPliegue
                         anchors.centerIn: parent
-                        text: "···  " + insignia.modelData.hidden
+                        text: "⋯  " + insignia.modelData.hidden
                               + (insignia.modelData.hidden === 1 ? " línea" : " líneas")
-                        color: insigniaMouse.containsMouse ? theme.ink : theme.ink_faint
+                        color: insigniaMouse.containsMouse ? theme.ink : pane.accentColor
                         font.pixelSize: Math.max(10, pane.fontPx - 2)
                         font.family: theme.ui
+                        font.weight: Font.DemiBold
                     }
                     MouseArea {
                         id: insigniaMouse
@@ -2279,12 +2404,15 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: pane.toggleFold(insignia.modelData.line)
                     }
+                    ToolTip.visible: insigniaMouse.containsMouse
+                    ToolTip.delay: 500
+                    ToolTip.text: "Clic para desplegar"
                 }
             }
         }
 
         Rectangle {
-            visible: pane.minimapVisible
+            visible: minimap.visible
             Layout.preferredWidth: 1
             Layout.fillHeight: true
             color: theme.border
@@ -2292,11 +2420,11 @@ Item {
 
         Minimap {
             id: minimap
-            visible: pane.minimapVisible
-            Layout.preferredWidth: 100
+            visible: pane.minimapVisible && pane.width >= 520
+            Layout.preferredWidth: Math.round(Math.max(64, Math.min(104, pane.width * 0.075)))
             Layout.fillHeight: true
             sourceText: pane._minimapText
-            totalLines: editor.lineCount
+            totalLines: editor.lineCount + pane._hidden
             language: pane.language
             fontFamily: pane.fontFamily
             viewportColor: theme.raised
@@ -2308,12 +2436,11 @@ Item {
             numberColorValue: pane.numberColorValue
             functionColorValue: pane.functionColorValue
             decoratorColorValue: pane.decoratorColorValue
-            editorContentY: body.contentY
-            editorContentHeight: body.contentHeight
-            editorViewportHeight: body.height
-            onJumpToFraction: function(fraction) {
-                body.contentY = Math.max(0, Math.min(body.contentHeight - body.height,
-                                                      fraction * body.contentHeight - body.height / 2));
+            viewStartLine: { pane._foldRevision; return pane._lineAtRow(body.contentY / pane.lineHeight + 1); }
+            viewEndLine: { pane._foldRevision; return pane._lineAtRow((body.contentY + body.height) / pane.lineHeight); }
+            onJumpToLine: function(line) {
+                var y = (pane._rowOf(Math.max(1, Math.round(line))) - 1) * pane.lineHeight - body.height / 2;
+                body.contentY = Math.max(0, Math.min(body.contentHeight - body.height, y));
             }
         }
     }
@@ -2327,7 +2454,7 @@ Item {
         id: completionPopup
         visible: false
         z: 1000
-        width: 280
+        width: Math.max(200, Math.min(320, pane.width - 16))
         height: Math.min(200, candidates.length * 26 + 8)
         radius: theme.radius
         color: theme.overlay
@@ -2374,7 +2501,7 @@ Item {
                         font.pixelSize: theme.small
                         font.family: theme.mono
                         elide: Text.ElideRight
-                        width: 240
+                        width: completionPopup.width - 40
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -2396,7 +2523,7 @@ Item {
         readonly property int _filaIni: marca ? pane._rowOf(marca.line) : 1
         readonly property int _filaFin: marca && marca.kind !== "deleted"
                                         ? pane._rowOf(marca.line + marca.count - 1) : _filaIni
-        readonly property real _debajo: aviso.height + 8 + _filaFin * pane.lineHeight - body.contentY + 4
+        readonly property real _debajo: aviso.height + pane._rowTop(_filaFin + 1) - body.contentY + 4
         readonly property var _viejas: marca && marca.old !== "" ? marca.old.split("\n") : []
         visible: marca !== null
         z: 1000
@@ -2442,14 +2569,14 @@ Item {
                         return "Cambiado: " + n(m.oldCount) + " antes, " + n(m.count) + " ahora";
                     }
                 }
-                IconButton {
+                BotonBarra {
                     text: "Revertir"
                     iconName: "back"
                     iconSize: 11
                     tip: "Dejar este trozo como está en el último commit (se deshace con Ctrl+Z)"
                     onClicked: pane.revertGitChange(gitBubble.marca)
                 }
-                IconButton {
+                BotonBarra {
                     iconName: "close"
                     iconSize: 11
                     tip: "Cerrar  (Esc)"
@@ -2492,7 +2619,7 @@ Item {
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 10
-        width: 360
+        width: Math.max(260, Math.min(420, pane.width - 24))
         height: findColumn.implicitHeight + 12
         radius: theme.radius
         color: theme.overlay
@@ -2551,7 +2678,7 @@ Item {
                 //: propósito: «Aa» es lo que enseña este interruptor en
                 //: todos los editores, y un icono nuevo aquí habría que
                 //: aprenderlo.
-                IconButton {
+                BotonBarra {
                     text: "Aa"
                     active: pane.findCaseSensitive
                     tip: pane.findCaseSensitive
@@ -2562,21 +2689,21 @@ Item {
                         pane._recomputeFindMatches();
                     }
                 }
-                IconButton {
+                BotonBarra {
                     iconName: "back"
                     iconSize: 12
                     tip: "Anterior  (Mayús+Intro)"
                     enabled: pane._findPositions.length > 0
                     onClicked: pane.findPrevious()
                 }
-                IconButton {
+                BotonBarra {
                     iconName: "forward"
                     iconSize: 12
                     tip: "Siguiente  (Intro)"
                     enabled: pane._findPositions.length > 0
                     onClicked: pane.findNext()
                 }
-                IconButton {
+                BotonBarra {
                     iconName: "close"
                     iconSize: 12
                     tip: "Cerrar  (Esc)"
@@ -2611,13 +2738,13 @@ Item {
                         }
                     }
                 }
-                IconButton {
+                BotonBarra {
                     text: "Uno"
                     tip: "Reemplazar la coincidencia actual"
                     enabled: pane._findPositions.length > 0
                     onClicked: pane.replaceCurrent(replaceField.text)
                 }
-                IconButton {
+                BotonBarra {
                     text: "Todo"
                     tip: "Reemplazar todas las coincidencias"
                     enabled: pane._findPositions.length > 0

@@ -189,6 +189,99 @@ class EditorTools(QObject):
                            "end": bloque.position() + max(0, bloque.length() - 1)})
         return salida
 
+    @Slot(int, result="QVariantList")
+    def foldRange(self, linea: int) -> list:
+        """[cabecera, última] del bloque que abre `linea` (líneas desde 1), o []."""
+        rango = self.rango(linea - 1)
+        return [linea, rango[1] + 1] if rango else []
+
+    @Slot(int, result="QVariantList")
+    def enclosingHeaders(self, linea: int) -> list:
+        """Como `enclosing`, con el texto de cada cabecera: [{line, text}]."""
+        return [{"line": n, "text": self._doc.findBlockByNumber(n - 1).text().strip()} for n in self.enclosing(linea)]
+
+    @Slot(int, result="QVariantList")
+    def enclosing(self, linea: int) -> list:
+        """Las cabeceras que contienen `linea`, de fuera adentro (por sangría)."""
+        if self._doc is None:
+            return []
+        bloque = self._doc.findBlockByNumber(linea - 1)
+        propia = sangria(bloque.text()) if bloque.isValid() else None
+        salida, tope = [], propia
+        if propia is None:                        # en blanco: la de la línea con texto de encima
+            tope = None
+        anterior = bloque.previous()
+        while anterior.isValid():
+            s = sangria(anterior.text())
+            if s is not None and (tope is None or s < tope):
+                if self._plegable(anterior):
+                    salida.append(anterior.blockNumber() + 1)
+                tope = s
+                if s == 0:
+                    break
+            anterior = anterior.previous()
+        if propia is not None and self._plegable(bloque):
+            salida.insert(0, linea)                # la propia cabecera, si lo es
+        return list(reversed(salida))
+
+    @Slot(int, str, result=int)
+    def skipFold(self, posicion: int, tecla: str) -> int:
+        """Adónde va una flecha que entraría en algo plegado sin abrirlo, o -1.
+
+        Derecha al final de una cabecera plegada: al principio de lo que sigue.
+        Izquierda al principio de lo que sigue a un pliegue: al final de la
+        cabecera. Arriba/abajo: la misma columna saltando lo oculto."""
+        if self._doc is None or not self._hay_ocultos:
+            return -1
+        bloque = self._doc.findBlock(posicion)
+        if not bloque.isValid():
+            return -1
+        fin_texto = bloque.position() + len(bloque.text())
+        if tecla == "right" and posicion == fin_texto and bloque.next().isValid() and not bloque.next().isVisible():
+            siguiente = bloque.next()
+            while siguiente.isValid() and not siguiente.isVisible():
+                siguiente = siguiente.next()
+            return siguiente.position() if siguiente.isValid() else -1
+        if tecla == "left" and posicion == bloque.position() and bloque.previous().isValid() \
+                and not bloque.previous().isVisible():
+            anterior = bloque.previous()
+            while anterior.isValid() and not anterior.isVisible():
+                anterior = anterior.previous()
+            return anterior.position() + len(anterior.text()) if anterior.isValid() else -1
+        if tecla in ("up", "down"):
+            vecino = bloque.next() if tecla == "down" else bloque.previous()
+            if vecino.isValid() and not vecino.isVisible():
+                destino = self.vertical(posicion, 1 if tecla == "down" else -1)
+                return destino if destino != posicion else -1
+        return -1
+
+    @Slot(int, result=int)
+    def newlineAfterFold(self, posicion: int) -> int:
+        """Intro al final de una cabecera plegada: la línea nueva va DESPUÉS de
+        lo plegado, con la sangría de la cabecera. Devuelve el cursor, o -1."""
+        if self._doc is None or not self._hay_ocultos:
+            return -1
+        bloque = self._doc.findBlock(posicion)
+        if not bloque.isValid() or posicion != bloque.position() + len(bloque.text()):
+            return -1
+        ultimo = bloque.next()
+        if not ultimo.isValid() or ultimo.isVisible():
+            return -1
+        while ultimo.next().isValid() and not ultimo.next().isVisible():
+            ultimo = ultimo.next()
+        texto = bloque.text()
+        cursor = QTextCursor(self._doc)
+        cursor.setPosition(ultimo.position() + len(ultimo.text()))
+        cursor.beginEditBlock()
+        cursor.insertText("\n" + texto[:len(texto) - len(texto.lstrip(" \t"))])
+        cursor.endEditBlock()
+        nuevo = cursor.block()
+        if not nuevo.isVisible():                  # partir un bloque oculto no debe esconder el nuevo
+            nuevo.setVisible(True)
+            self._doc.markContentsDirty(nuevo.position(), nuevo.length())
+        self._sucio = True
+        return cursor.position()
+
     @Slot(int, result=int)
     def visibleAt(self, posicion: int) -> int:
         """`posicion`, o el final de la línea visible de encima si está oculta."""

@@ -41,26 +41,25 @@ Item {
     property string functionColorValue: ""
     property string decoratorColorValue: ""
 
-    // Lo que hace falta saber del editor grande para dibujar el marco del
-    // trozo visible: cuánto mide su contenido, cuánto se ve de una vez y
-    // por dónde va el scroll ahora mismo. Los tres en píxeles DEL EDITOR
-    // GRANDE —con su interlineado del 140 %—, que no tiene por qué
-    // coincidir con los píxeles de la miniatura; por eso todo el cálculo
-    // de abajo trabaja en FRACCIÓN (0..1), nunca en píxeles sueltos.
-    property real editorContentY: 0
-    property real editorContentHeight: 1
-    property real editorViewportHeight: 1
+    // El trozo que se ve en el editor grande, en LÍNEAS del archivo (con
+    // decimales). En líneas y no en fracción del scroll: con bloques plegados
+    // el alto del editor ya no es el del archivo, y un archivo corto no llena
+    // la miniatura, así que la fracción marcaba un sitio que no era.
+    property real viewStartLine: 1
+    property real viewEndLine: 1
 
-    signal jumpToFraction(real fraction)
+    signal jumpToLine(real line)
 
     readonly property int _lineCount: mini.totalLines > 0
         ? mini.totalLines
         : (mini.sourceText.match(/\n/g) || []).length + 1
     readonly property int _miniFontPx: Math.max(1, Math.min(4,
         Math.floor((mini.height / Math.max(1, mini._lineCount)) / 1.25)))
-    readonly property real _scrollFraction: {
-        var span = mini.editorContentHeight - mini.editorViewportHeight;
-        return span > 0 ? Math.max(0, Math.min(1, mini.editorContentY / span)) : 0;
+    //: Cuántos píxeles de miniatura mide una línea: los del texto de verdad
+    //: si el archivo cabe entero; si no, el alto repartido entre todas.
+    readonly property real _pitch: {
+        var propio = mText.lineCount > 0 ? mText.contentHeight / mText.lineCount : mini._miniFontPx * 1.25;
+        return Math.min(propio, (mini.height - mText.y) / Math.max(1, mini._lineCount));
     }
 
     TextEdit {
@@ -107,19 +106,22 @@ Item {
     // tapar ni una línea del código de debajo.
     Rectangle {
         id: viewport
-        y: mini._scrollFraction * (mini.height - height)
+        readonly property real _alto: Math.max(0, mini.viewEndLine - mini.viewStartLine + 1) * mini._pitch
+        y: Math.max(0, Math.min(mini.height - height, mText.y + (mini.viewStartLine - 1) * mini._pitch))
         width: mini.width
-        height: Math.max(14, mini.height *
-                (mini.editorViewportHeight / Math.max(1, mini.editorContentHeight)))
+        height: Math.min(mini.height, Math.max(8, _alto))
+        radius: 2
         color: mini.viewportColor
-        opacity: 0.75
+        opacity: vistaMouse.containsMouse || vistaMouse.pressed ? 0.95 : 0.7
         border.width: 1
         border.color: mini.borderColor
+        Behavior on opacity { NumberAnimation { duration: 120 } }
     }
     Rectangle {
-        y: viewport.y
-        height: viewport.height
+        y: viewport.y + 2
+        height: Math.max(4, viewport.height - 4)
         width: 2
+        radius: 1
         color: theme.accent
         opacity: 0.85
     }
@@ -128,13 +130,16 @@ Item {
     // `selectByMouse` en el `TextEdit` de arriba, y este `MouseArea` se lo
     // lleva todo por delante—.
     MouseArea {
+        id: vistaMouse
         anchors.fill: parent
+        hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onPressed: function(mouse) { mini._jumpAt(mouse.y); }
         onPositionChanged: function(mouse) { if (pressed) mini._jumpAt(mouse.y); }
     }
 
     function _jumpAt(y) {
-        mini.jumpToFraction(Math.max(0, Math.min(1, y / mini.height)));
+        var linea = (y - mText.y) / Math.max(0.01, mini._pitch) + 1;
+        mini.jumpToLine(Math.max(1, Math.min(mini._lineCount, linea)));
     }
 }

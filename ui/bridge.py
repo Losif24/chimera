@@ -1033,8 +1033,11 @@ _RECENT_MAX = 10
 def _load_launcher_prefs() -> dict[str, str]:
     if not _LAUNCHER_PREFS_FILE.exists():
         return {}
+    # Con reintentos: el launcher y CODE lo reescriben (`os.replace`) y leerlo a la
+    # vez da «Acceso denegado» un instante. Tomarlo por vacío y guardar después
+    # borraba los recientes y las preferencias (la misma trampa del registro).
     try:
-        data = json.loads(_LAUNCHER_PREFS_FILE.read_text(encoding="utf-8"))
+        data = json.loads(registry._con_reintentos(lambda: _LAUNCHER_PREFS_FILE.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -1044,7 +1047,7 @@ def _save_launcher_prefs(prefs: dict[str, str]) -> None:
     _LAUNCHER_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = _LAUNCHER_PREFS_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(prefs, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, _LAUNCHER_PREFS_FILE)
+    registry._con_reintentos(lambda: os.replace(tmp, _LAUNCHER_PREFS_FILE))
 
 
 # ── comandos rápidos de la terminal, los del usuario ─────────────────────────
@@ -2158,6 +2161,23 @@ class Bridge(QObject):
         resultado = reemplazar.deshacer()
         git_lineas.olvidar_estado()
         return resultado
+
+    @Slot(str, str, bool, result="QVariantMap")
+    def searchFolder(self, root: str, query: str, caseSensitive: bool) -> dict:
+        """Buscar texto en una carpeta suelta, sin índice: `searchText` sólo
+        conoce proyectos y en modo CODE devolvía siempre cero. Mismo recorrido
+        que reemplazar; una fila por línea, como la búsqueda del índice."""
+        carpeta = _local_path(root) if root else None
+        if carpeta is None or len(query.strip()) < 2:
+            return {"hits": [], "total": 0}
+        r = reemplazar.buscar(carpeta, query, "", caseSensitive, False, limite=3000)
+        vistos, hits = set(), []
+        for h in r["hits"]:
+            if (h["path"], h["line"]) in vistos:
+                continue
+            vistos.add((h["path"], h["line"]))
+            hits.append({"path": h["path"], "rel": h["rel"], "line": h["line"], "text": h["text"]})
+        return {"hits": hits[:1000], "total": len(hits)}
 
     @Slot(str, str, result="QVariantMap")
     def movePlan(self, path: str, newLayer: str) -> dict:

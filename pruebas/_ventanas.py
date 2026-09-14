@@ -267,8 +267,14 @@ def extremo_a_extremo() -> None:
     bridge = v.bridge
 
     def prefs():
+        # CODE lo reescribe desde otro proceso: leer a la vez puede dar «Acceso denegado».
         archivo = registry.HOME / "launcher_prefs.json"
-        return json.loads(archivo.read_text(encoding="utf-8")) if archivo.exists() else {}
+        for _ in range(40):
+            try:
+                return json.loads(archivo.read_text(encoding="utf-8")) if archivo.exists() else {}
+            except (PermissionError, ValueError):
+                time.sleep(0.025)
+        return {}
 
     try:
         js(v, f"win.openApp('code', {{ cmd: 'openFolder', folder: '{carpeta.as_posix()}' }})")
@@ -536,6 +542,33 @@ def editor_avanzado() -> None:
     esperar(100)
     check("desplegar todo", pe("_hidden") == 0 and abs(pe("editor.implicitHeight") - alto) < 0.5)
 
+    # ── el borde de un pliegue ──
+    fin_sumar = MOTOR.index("def sumar(self, x):") + len("def sumar(self, x):")
+    pe("toggleFold(5)")
+    pe(f"editor.cursorPosition = {fin_sumar}; editor.forceActiveFocus()")
+    QTest.keyClick(v.root, Qt.Key.Key_Right)
+    check("pliegue: → salta lo plegado sin abrirlo", pe("currentLine") == 9 and pe("_hidden") == 3,
+          f"{pe('currentLine')} / {pe('_hidden')}")
+    QTest.keyClick(v.root, Qt.Key.Key_Left)
+    check("pliegue: ← vuelve al final de la cabecera", pe("editor.cursorPosition") == fin_sumar and pe("_hidden") == 3)
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    check("pliegue: Intro crea la línea después del bloque",
+          pe("currentLine") == 9 and pe("_hidden") == 3 and pe("editor.text.split('\\n')[8]") == "    ",
+          f"{pe('currentLine')} / {pe('_hidden')} / {pe('JSON.stringify(editor.text.split(String.fromCharCode(10))[8])')}")
+    QTest.keyClick(v.root, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    pe(f"editor.cursorPosition = {MOTOR.index('def main')} - 1")        # principio de la línea 10, tras el pliegue
+    QTest.keyClick(v.root, Qt.Key.Key_Up)
+    QTest.keyClick(v.root, Qt.Key.Key_Backspace)
+    check("pliegue: borrar a través del borde lo despliega antes", pe("_hidden") == 0, pe("_hidden"))
+    pe("editor.undo()")
+    esperar(50)
+    check("pliegue: el texto sigue entero", pe("editor.text") == MOTOR)
+    pe("unfoldAll(); jumpTo(7)")
+    esperar(100)
+    check("ruta: los símbolos que contienen al cursor",
+          js(v, "codeEditor._rutaSimbolos.map(function(s) { return s.name; }).join('>')") == "Motor>sumar",
+          js(v, "JSON.stringify(codeEditor._rutaSimbolos)"))
+
     # ── varios cursores ──
     pe("jumpTo(1); editor.cursorPosition = 0; editor.forceActiveFocus()")
     pe("addCursorVertical(1); addCursorVertical(1)")
@@ -609,6 +642,12 @@ def editor_avanzado() -> None:
         check("git: el árbol marca el archivo nuevo",
               esperar(5000, lambda: js(v, f"codeEditor.gitLetra({{path: '{repo.as_posix()}/nuevo.txt', isFolder: false}})") == "U"),
               js(v, "JSON.stringify(codeEditor.gitInfo)"))
+
+    # ── buscar en una carpeta suelta (sin índice) ──
+    js(v, "codeEditor.openSearch()")
+    js(v, "codeEditor.runSearch('valor')")
+    check("buscar: en carpeta suelta, una fila por línea", js(v, "codeEditor.referencesData.length") == 5,
+          js(v, "JSON.stringify(codeEditor.referencesData)"))
 
     # ── reemplazar en el proyecto ──
     js(v, "codeEditor.openReplace()")

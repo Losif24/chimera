@@ -103,6 +103,36 @@ class Plegar(Base):
         self.tools.unfoldAll()
         self.assertTrue(all(self.visibles()))
 
+    def test_rango_y_cabeceras_que_contienen(self):
+        self.assertEqual(self.tools.foldRange(5), [5, 9])
+        self.assertEqual(self.tools.foldRange(3), [])
+        self.assertEqual(self.tools.enclosing(8), [1, 5, 6, 7])
+        self.assertEqual(self.tools.enclosing(3), [1, 2])
+        self.assertEqual(self.tools.enclosing(13), [12])
+        self.assertEqual(self.tools.enclosing(5), [1, 5])
+
+    def test_flechas_saltan_lo_plegado(self):
+        self.tools.fold(5)
+        cabecera = self.doc.findBlockByNumber(4)
+        fin = cabecera.position() + len(cabecera.text())
+        despues = self.doc.findBlockByNumber(9).position()
+        self.assertEqual(self.tools.skipFold(fin, "right"), despues)
+        self.assertEqual(self.tools.skipFold(despues, "left"), fin)
+        self.assertEqual(self.doc.findBlock(self.tools.skipFold(cabecera.position() + 4, "down")).blockNumber(), 9)
+        self.assertEqual(self.tools.skipFold(fin - 1, "right"), -1)
+        self.assertTrue(all(self.visibles()[n] for n in (4, 9)))
+
+    def test_intro_en_cabecera_plegada_va_detras(self):
+        self.tools.fold(5)
+        cabecera = self.doc.findBlockByNumber(4)
+        cursor = self.tools.newlineAfterFold(cabecera.position() + len(cabecera.text()))
+        nuevo = self.doc.findBlock(cursor)
+        self.assertEqual(nuevo.blockNumber(), 9)              # tras el return 1 (línea 9)
+        self.assertTrue(nuevo.isVisible())
+        self.assertEqual(nuevo.text(), "    ")
+        self.assertEqual(self.tools.hiddenCount(), 4)          # lo plegado sigue plegado
+        self.assertEqual(self.tools.newlineAfterFold(cabecera.position()), -1)
+
     def test_escribir_con_lineas_plegadas_actualiza_el_mapa(self):
         self.tools.fold(5)
         cursor = self.doc.find("class")

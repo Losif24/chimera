@@ -315,11 +315,13 @@ commit se lee una vez por commit, así que escribir no espera a git.
 
 **Plegar bloques.** Al pasar el ratón por el margen salen flechas en cada
 línea que abre un bloque (por sangría, como VS Code: vale para Python, C++,
-JS…). Plegado, el bloque queda en una línea con una etiqueta `··· 12 líneas`
-que lo despliega al pulsarla; los números saltan (`20, 21, 33`) para que se
-vea que hay algo dentro. El texto sigue entero: se guarda, se busca y se
-deshace igual, y si el cursor entra (una búsqueda, ir a definición, las
-flechas) el bloque se abre solo.
+JS…). Con el ratón sobre una flecha se ilumina el bloque que se va a plegar.
+Plegado, la cabecera queda tintada con una etiqueta `⋯ 12 líneas` que lo
+despliega al pulsarla, y los números saltan (`20, 21, 33`). El texto sigue
+entero: se guarda, se busca y se deshace igual. Las flechas pasan por encima
+de lo plegado sin abrirlo, Intro al final de la cabecera crea la línea
+después del bloque, y borrar a través del borde lo despliega antes; si el
+cursor entra (una búsqueda, ir a definición) el bloque se abre solo.
 
 **Varios cursores.** `Alt+clic` pone otro cursor (sobre uno que ya está, lo
 quita); `Ctrl+Alt+↑/↓` añade uno en la línea de arriba o de abajo, y
@@ -338,9 +340,23 @@ sin guardar, recarga las que estaban limpias y deja **Deshacer** a mano
 mientras nadie haya vuelto a tocar esos archivos.
 
 **Búsqueda y problemas de todo el proyecto**: `Ctrl+Mayús+F` busca texto de
-verdad dentro de los archivos, no sólo en sus rutas; el icono de aviso
-enseña cada violación de capas y cada ciclo del proyecto entero, no sólo
-del archivo abierto.
+verdad dentro de los archivos, no sólo en sus rutas (con índice en un
+proyecto, en disco en una carpeta suelta); los resultados salen agrupados por
+archivo, plegables, con lo buscado resaltado. El icono de aviso enseña cada
+violación de capas y cada ciclo del proyecto entero, no sólo del archivo
+abierto.
+
+**Dónde estás, siempre a la vista.** La ruta de arriba sigue hasta la clase y
+la función que contienen al cursor (`servicios › carrito.py › Carrito ›
+agregar`, con un clic a cada una), aunque haya cambios sin guardar. El esquema
+de la derecha marca el mismo símbolo, con un icono por tipo (clase, método,
+función…) y los métodos sangrados bajo su clase.
+
+**La ventana se adapta al ancho.** El árbol y el esquema crecen con la pantalla
+(con suelo y techo); en una ventana estrecha el esquema se aparta solo, el
+minimapa se estrecha o desaparece y el pie se queda con lo esencial. Sin nada
+abierto, la bienvenida ofrece abrir carpeta, archivo o terminal con su atajo
+dibujado al lado, lo reciente y los atajos que más tiempo ahorran.
 
 **El árbol de archivos gestiona de verdad**: crear archivo o carpeta (clic
 derecho sobre una carpeta, o los botones junto al buscador para la raíz),

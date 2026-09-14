@@ -144,8 +144,18 @@ ApplicationWindow {
     }
     //: El alto de la banda de arriba: pestañas, cabecera del árbol y del
     //: esquema miden lo mismo y se leen como una sola franja.
-    readonly property int _barHeight: 26
+    readonly property int _barHeight: 28
     readonly property int _titleHeight: 30
+    //: Los paneles de los lados crecen con la ventana, con suelo y techo: en
+    //: una pantalla grande el código gana el sitio, en una pequeña no se ahoga.
+    readonly property int _sidebarAncho: Math.round(Math.max(200, Math.min(290, root.width * 0.15)))
+    readonly property int _outlineAncho: Math.round(Math.max(180, Math.min(250, root.width * 0.12)))
+    //: El esquema se aparta solo si no cabe (y no hay nada que enseñar sin
+    //: carpeta); vuelve al ensanchar. El árbol, sólo en ventanas muy estrechas.
+    readonly property bool _outlineVisible: root.outlineOpen && !root._nothingOpen && root.width >= 1080
+    readonly property bool _sidebarVisible: root.sidebarOpen && root.width >= 620
+    //: Pie compacto: fuera lo accesorio (zoom, saltos de línea, codificación).
+    readonly property bool _pieCompacto: root.width < 1040
     readonly property string _windowCaption: {
         var folder = root.standalone
             ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
@@ -173,10 +183,125 @@ ApplicationWindow {
     component BarButton: IconButton {
         width: 24
         height: 24
-        iconSize: 13
+        iconSize: 12
         leftPadding: 6
         rightPadding: 6
         quiet: true
+    }
+
+    //: El asa entre paneles: 5 px para agarrarla y una sola raya de 1 px a la
+    //: vista (2 px al pasar). Las bandas grises de 5 px pesaban más que los paneles.
+    component Asa: Item {
+        id: asa
+        property bool vertical: false
+        implicitWidth: vertical ? 0 : 5
+        implicitHeight: vertical ? 5 : 0
+        readonly property bool _activa: asa.SplitHandle.pressed || asa.SplitHandle.hovered
+        Rectangle {
+            anchors.centerIn: parent
+            width: asa.vertical ? parent.width : (asa._activa ? 2 : 1)
+            height: asa.vertical ? (asa._activa ? 2 : 1) : parent.height
+            color: asa.SplitHandle.pressed ? theme.accent
+                 : asa.SplitHandle.hovered ? theme.border_strong : theme.border
+            Behavior on color { ColorAnimation { duration: theme.fast } }
+        }
+    }
+
+    //: Una tecla dibujada como tecla: «Ctrl», «Mayús», «F»… (ver la bienvenida).
+    component Tecla: Rectangle {
+        property string texto: ""
+        implicitWidth: teclaTexto.implicitWidth + 10
+        implicitHeight: 18
+        radius: 4
+        color: theme.surface
+        border.width: 1
+        border.color: theme.border_strong
+        Text {
+            id: teclaTexto
+            anchors.centerIn: parent
+            text: parent.texto
+            color: theme.ink_dim
+            font.pixelSize: theme.tiny
+            font.family: theme.mono
+        }
+    }
+
+    //: Un atajo entero: sus teclas separadas, «Ctrl+Mayús+F» → [Ctrl][Mayús][F].
+    component Atajo: Row {
+        property string secuencia: ""
+        spacing: 3
+        Repeater {
+            model: parent.secuencia ? parent.secuencia.split(/\+(?!$)|\s+/).filter(function(s) { return s !== ""; }) : []
+            delegate: Tecla { required property var modelData; texto: modelData }
+        }
+    }
+
+    //: Una fila de la bienvenida: icono, qué hace, un detalle y su atajo.
+    component AccionBienvenida: Rectangle {
+        id: accion
+        property string iconName: ""
+        property string texto: ""
+        property string detalle: ""
+        property string atajo: ""
+        signal clicked()
+        implicitHeight: 32
+        radius: 6
+        color: accionMouse.containsMouse ? theme.raised : "transparent"
+        Behavior on color { ColorAnimation { duration: theme.fast } }
+        Icon {
+            id: accionIcono
+            x: 10
+            anchors.verticalCenter: parent.verticalCenter
+            name: accion.iconName
+            size: 14
+            tint: accionMouse.containsMouse ? theme.accent : theme.ink_dim
+        }
+        Text {
+            id: accionTexto
+            anchors.left: accionIcono.right
+            anchors.leftMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: accion.texto
+            color: accionMouse.containsMouse ? theme.ink : theme.ink_dim
+            font.pixelSize: theme.body
+            font.family: theme.ui
+        }
+        Text {
+            anchors.left: accionTexto.right
+            anchors.leftMargin: 8
+            anchors.right: accionAtajo.left
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: accion.detalle
+            elide: Text.ElideMiddle
+            color: theme.ink_faint
+            font.pixelSize: theme.small
+            font.family: theme.ui
+        }
+        Atajo {
+            id: accionAtajo
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            secuencia: accion.atajo
+        }
+        MouseArea {
+            id: accionMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: accion.clicked()
+        }
+    }
+
+    //: El rótulo de un grupo de la bienvenida.
+    component Seccion: Text {
+        color: theme.ink_faint
+        font.pixelSize: theme.tiny
+        font.family: theme.ui
+        font.weight: Font.DemiBold
+        font.letterSpacing: 1.2
+        bottomPadding: 4
     }
 
     //: Entrada de los menús de la barra de título; `hint` es el atajo que se
@@ -192,7 +317,7 @@ ApplicationWindow {
         property bool closeButton: false
         property string tip: ""
         signal clicked()
-        width: 46
+        width: 42
         height: root._titleHeight
         color: winMouse.containsMouse
                ? (winButton.closeButton ? theme.danger : theme.raised) : "transparent"
@@ -200,7 +325,7 @@ ApplicationWindow {
         Icon {
             anchors.centerIn: parent
             name: winButton.iconName
-            size: 16
+            size: 14
             tint: winMouse.containsMouse ? theme.ink : theme.ink_dim
         }
         MouseArea {
@@ -259,7 +384,9 @@ ApplicationWindow {
     }
 
     function runSearch(query) {
-        var result = app.searchText(query, referencesPanel.caseSensitive);
+        // Carpeta suelta: sin índice, se busca en el disco.
+        var result = root.standalone ? app.searchFolder(root._openFolderPath(), query, referencesPanel.caseSensitive)
+                                     : app.searchText(query, referencesPanel.caseSensitive);
         root.referencesData = result.hits;
         if (query.trim().length < 2) {
             root.referencesTitle = "";
@@ -351,6 +478,66 @@ ApplicationWindow {
                    + (r.skipped.length ? "  ·  " + r.skipped.length + " cambiados después, sin tocar" : ""));
         if (referencesPanel.searchQuery) root.runReplacePreview(referencesPanel.searchQuery, referencesPanel.replaceText);
         root.refreshGit(true);
+    }
+
+    // ── símbolos del archivo: esquema, ruta y cuál contiene al cursor ────
+    readonly property var _simbolos: root.path ? app.fileSymbols(root.path) : []
+    //: [{name, kind, line}] de fuera adentro: dónde está el cursor.
+    readonly property var _rutaSimbolos: {
+        var pane = root._activePane();
+        var lista = root._simbolos;
+        if (!pane || !root.path || lista.length === 0) return [];
+        var linea = pane.currentLine, i, salida = [];
+        if (/^título /.test(lista[0].kind)) {
+            // Markdown: el último título de cada nivel por encima del cursor.
+            var pila = [];
+            for (i = 0; i < lista.length && lista[i].line <= linea; i++) {
+                var nivel = parseInt(lista[i].kind.slice(7)) || 1;
+                while (pila.length && pila[pila.length - 1].nivel >= nivel) pila.pop();
+                pila.push({nivel: nivel, s: lista[i]});
+            }
+            return pila.map(function(e) { return {name: e.s.name.trim(), kind: e.s.kind, line: e.s.line}; });
+        }
+        // Por NOMBRE y no por número de línea: el índice tiene las líneas del
+        // disco, y con cambios sin guardar por encima ya no casan.
+        var cabeceras = pane.enclosingLines(linea);
+        for (i = 0; i < cabeceras.length; i++) {
+            var cab = cabeceras[i], mejor = null;
+            for (var j = 0; j < lista.length; j++) {
+                var corto = root.partesDeSimbolo(lista[j]).nombre;
+                if (!corto || !new RegExp("(^|[^A-Za-z0-9_])" + corto.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+                                          + "($|[^A-Za-z0-9_])").test(cab.text)) continue;
+                if (!mejor || Math.abs(lista[j].line - cab.line) < Math.abs(mejor.line - cab.line)) mejor = lista[j];
+            }
+            if (mejor) salida.push({name: root.partesDeSimbolo(mejor).nombre, kind: mejor.kind,
+                                    line: cab.line, symbolLine: mejor.line});
+        }
+        return salida;
+    }
+    readonly property int _simboloActual: {
+        var ruta = root._rutaSimbolos;
+        if (!ruta.length) return -1;
+        var ultimo = ruta[ruta.length - 1];
+        return ultimo.symbolLine !== undefined ? ultimo.symbolLine : ultimo.line;
+    }
+    //: «Carrito.agregar» → nivel 1, «agregar»; «  Título» (Markdown) → por sus espacios.
+    function partesDeSimbolo(s) {
+        var nombre = s.name || "";
+        var espacios = nombre.length - nombre.replace(/^ +/, "").length;
+        nombre = nombre.trim();
+        var trozos = nombre.split(/\.|::/);
+        return {nivel: Math.min(4, Math.floor(espacios / 2) + trozos.length - 1), nombre: trozos[trozos.length - 1]};
+    }
+    function letraDeTipo(kind) {
+        if (/^título/.test(kind)) return "#";
+        return ({"clase": "C", "struct": "S", "registro": "R", "enum": "E", "namespace": "N",
+                 "método": "m", "función": "ƒ", "interfaz": "I", "trait": "T"})[kind] || "•";
+    }
+    function colorDeTipo(kind) {
+        var c = ({"clase": "#B388FF", "struct": "#B388FF", "registro": "#B388FF", "interfaz": "#B388FF",
+                  "trait": "#B388FF", "enum": "#4ADE9B", "namespace": "#7A7A7A", "método": "#4C9AFF",
+                  "función": "#E8B339"})[kind];
+        return Qt.color(c || (/^título/.test(kind) ? "#B8B8B8" : "#7A7A7A"));
     }
 
     // ── git: rama, cuántos cambios y el estado de cada archivo del árbol ──
@@ -1102,10 +1289,10 @@ ApplicationWindow {
     // antes de que el `SplitView` de dentro existiera de verdad, y la
     // ventana entera dejaba de aparecer, sin un solo error por consola.
     function _syncPanelWidths() {
-        var sw = root.sidebarOpen ? 230 : 0;
+        var sw = root._sidebarVisible ? root._sidebarAncho : 0;
         sidebar.SplitView.minimumWidth = sw;
         sidebar.SplitView.maximumWidth = sw;
-        var ow = root.outlineOpen ? 220 : 0;
+        var ow = root._outlineVisible ? root._outlineAncho : 0;
         outlineCol.SplitView.minimumWidth = ow;
         outlineCol.SplitView.maximumWidth = ow;
         var th = root.terminalOpen ? 260 : 0;
@@ -1117,8 +1304,8 @@ ApplicationWindow {
         referencesPanel.SplitView.maximumHeight = rh;
         panelBoundsTimer.restart();
     }
-    onSidebarOpenChanged: _syncPanelWidths()
-    onOutlineOpenChanged: _syncPanelWidths()
+    on_SidebarVisibleChanged: _syncPanelWidths()
+    on_OutlineVisibleChanged: _syncPanelWidths()
     onTerminalOpenChanged: {
         _syncPanelWidths();
         if (root.terminalOpen) terminalDock.focusInput();
@@ -1129,10 +1316,10 @@ ApplicationWindow {
         id: panelBoundsTimer
         interval: 30
         onTriggered: {
-            sidebar.SplitView.minimumWidth = root.sidebarOpen ? 170 : 0;
-            sidebar.SplitView.maximumWidth = root.sidebarOpen ? 100000 : 0;
-            outlineCol.SplitView.minimumWidth = root.outlineOpen ? 170 : 0;
-            outlineCol.SplitView.maximumWidth = root.outlineOpen ? 100000 : 0;
+            sidebar.SplitView.minimumWidth = root._sidebarVisible ? 170 : 0;
+            sidebar.SplitView.maximumWidth = root._sidebarVisible ? 100000 : 0;
+            outlineCol.SplitView.minimumWidth = root._outlineVisible ? 160 : 0;
+            outlineCol.SplitView.maximumWidth = root._outlineVisible ? 100000 : 0;
             terminalDock.SplitView.minimumHeight = root.terminalOpen ? 150 : 0;
             terminalDock.SplitView.maximumHeight = root.terminalOpen ? 100000 : 0;
             referencesPanel.SplitView.minimumHeight = root.referencesOpen ? 120 : 0;
@@ -1636,6 +1823,8 @@ ApplicationWindow {
                         iconName: "panel-right"
                         active: root.outlineOpen
                         tip: (root.outlineOpen ? "Ocultar" : "Mostrar") + " el esquema"
+                             + (root.outlineOpen && !root._outlineVisible && !root._nothingOpen
+                                ? "  (ahora apartado: la ventana es estrecha)" : "")
                         onClicked: root.outlineOpen = !root.outlineOpen
                     }
                     BarButton {
@@ -1696,20 +1885,15 @@ ApplicationWindow {
             // Con `theme.border` hay un pelo de línea que dice dónde acaba uno
             // y empieza el siguiente, y sigue saliendo el gris fuerte al pasar
             // el ratón y el ámbar al arrastrar.
-            handle: Rectangle {
-                implicitWidth: 5
-                color: SplitHandle.pressed ? theme.accent
-                     : SplitHandle.hovered ? theme.border_strong : theme.border
-                Behavior on color { ColorAnimation { duration: theme.fast } }
-            }
+            handle: Asa {}
 
             // árbol de archivos del proyecto —una foto propia, no el modelo
             // de la ventana principal: ver por qué en `Bridge.projectFiles`.
             ColumnLayout {
                 id: sidebar
-                SplitView.preferredWidth: 230
+                SplitView.preferredWidth: root._sidebarAncho
                 SplitView.minimumWidth: 170
-                visible: root.sidebarOpen
+                visible: root._sidebarVisible
                 spacing: 0
 
                 property var _all: []
@@ -1843,10 +2027,42 @@ ApplicationWindow {
 
                 FilterField {
                     id: filterField
+                    visible: !root._nothingOpen
+                    compact: true
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 26
-                    Layout.margins: 6
+                    Layout.preferredHeight: 24
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    Layout.topMargin: 6
+                    Layout.bottomMargin: 4
                     placeholder: "buscar archivo…"
+                }
+
+                // Sin carpeta: el árbol explica qué va ahí en vez de quedarse vacío.
+                Column {
+                    visible: root._nothingOpen
+                    Layout.fillWidth: true
+                    Layout.topMargin: 18
+                    Layout.leftMargin: 14
+                    Layout.rightMargin: 14
+                    spacing: 10
+                    Text {
+                        width: parent.width
+                        text: "Abre una carpeta para ver aquí sus archivos."
+                        wrapMode: Text.WordWrap
+                        color: theme.ink_faint
+                        font.pixelSize: theme.small
+                        font.family: theme.ui
+                        lineHeight: 1.2
+                    }
+                    IconButton {
+                        text: "Abrir carpeta…"
+                        iconName: "folder"
+                        iconSize: 12
+                        height: 26
+                        accent: true
+                        onClicked: openFolderDialog.open()
+                    }
                 }
 
                 ListView {
@@ -1856,7 +2072,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 1
+                    spacing: 0
                     cacheBuffer: 400
                     ScrollBar.vertical: ThinScrollBar {}
                     model: {
@@ -1877,8 +2093,9 @@ ApplicationWindow {
                     }
 
                     delegate: Rectangle {
+                        id: filaArbol
                         width: tree.width
-                        height: 20
+                        height: 22
                         radius: theme.radius_small
                         // `theme.raised` y no `theme.background` como
                         // antes: cuando el fondo de la ventana era un gris
@@ -1893,6 +2110,19 @@ ApplicationWindow {
                         color: !modelData.isFolder && modelData.path === root.path ? theme.raised
                              : (tHover.containsMouse ? theme.raised : "transparent")
                         Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                        // Guías de nivel: una raya tenue por carpeta de encima, como
+                        // en el código. Se ve de un vistazo qué cuelga de qué.
+                        Repeater {
+                            model: modelData.depth
+                            delegate: Rectangle {
+                                required property int index
+                                x: 12 + index * 15
+                                width: 1
+                                height: filaArbol.height
+                                color: theme.border
+                            }
+                        }
 
                         Icon {
                             visible: modelData.isFolder
@@ -1924,12 +2154,12 @@ ApplicationWindow {
                         Rectangle {
                             visible: !modelData.isFolder
                             width: 2
-                            height: parent.height - 10
+                            height: parent.height - 8
                             radius: 1
-                            x: 3 + modelData.depth * 15
+                            x: 1
                             anchors.verticalCenter: parent.verticalCenter
                             color: modelData.roleColor || theme.border
-                            opacity: modelData.path === root.path ? 1 : 0.5
+                            opacity: modelData.path === root.path ? 1 : (tHover.containsMouse ? 0.7 : 0.3)
                         }
 
                         // El logo de verdad —el de Python, el de C++— y no un
@@ -1945,11 +2175,11 @@ ApplicationWindow {
                             visible: !modelData.isFolder
                                      && (modelData.langIcon || "") !== ""
                             source: modelData.langIcon || ""
-                            x: 11 + modelData.depth * 15
-                            width: 15
-                            height: 15
-                            sourceSize.width: 15 * Screen.devicePixelRatio
-                            sourceSize.height: 15 * Screen.devicePixelRatio
+                            x: 12 + modelData.depth * 15
+                            width: 14
+                            height: 14
+                            sourceSize.width: 14 * Screen.devicePixelRatio
+                            sourceSize.height: 14 * Screen.devicePixelRatio
                             anchors.verticalCenter: parent.verticalCenter
                             fillMode: Image.PreserveAspectFit
                             smooth: true
@@ -2099,13 +2329,13 @@ ApplicationWindow {
                         anchors.right: tabTools.left
                         anchors.rightMargin: theme.space_2
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.standalone
-                            ? (root.standaloneRoot || "sin carpeta abierta")
-                            : (app.projects.current || "sin proyecto abierto")
+                        text: root._nothingOpen ? "ningún archivo abierto"
+                              : ((root.standalone ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+                                                  : app.projects.current) + "  ·  ningún archivo abierto")
                         color: theme.ink_faint
                         font.pixelSize: theme.small
-                        font.family: theme.mono
-                        elide: Text.ElideLeft
+                        font.family: theme.ui
+                        elide: Text.ElideRight
                     }
 
                     ListView {
@@ -2130,7 +2360,7 @@ ApplicationWindow {
                             readonly property bool hovered: tabMouse.containsMouse || closeMouse.containsMouse
                             readonly property string hint: root._tabHint(index)
                             readonly property string iconSource: model.language ? app.languageIcon(model.language) : ""
-                            width: Math.min(260, Math.max(110, tabName.implicitWidth
+                            width: Math.min(220, Math.max(96, tabName.implicitWidth
                                    + (hint ? tabHintText.implicitWidth + 6 : 0)
                                    + (iconSource ? 21 : 0) + 50))
                             height: tabsList.height
@@ -2150,10 +2380,10 @@ ApplicationWindow {
                                 Image {
                                     visible: tab.iconSource !== ""
                                     source: tab.iconSource
-                                    width: 15
-                                    height: 15
-                                    sourceSize.width: 15 * Screen.devicePixelRatio
-                                    sourceSize.height: 15 * Screen.devicePixelRatio
+                                    width: 14
+                                    height: 14
+                                    sourceSize.width: 14 * Screen.devicePixelRatio
+                                    sourceSize.height: 14 * Screen.devicePixelRatio
                                     anchors.verticalCenter: parent.verticalCenter
                                     fillMode: Image.PreserveAspectFit
                                     smooth: true
@@ -2208,8 +2438,8 @@ ApplicationWindow {
                                 anchors.right: parent.right
                                 anchors.rightMargin: 8
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 20
-                                height: 20
+                                width: 18
+                                height: 18
                                 radius: theme.radius_small
                                 color: closeMouse.containsMouse ? theme.overlay : "transparent"
                                 Behavior on color { ColorAnimation { duration: theme.fast } }
@@ -2302,7 +2532,7 @@ ApplicationWindow {
                         }
                         BarButton {
                             iconName: "save"
-                            accent: root.dirty
+                            active: root.dirty
                             tip: "Guardar cambios  (Ctrl+S)"
                             enabled: root.dirty
                             onClicked: root.save()
@@ -2313,11 +2543,12 @@ ApplicationWindow {
                 // ── la ruta del archivo abierto, pegada a su pestaña ────────
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 20
+                    Layout.preferredHeight: 22
                     visible: root.path !== ""
                     color: theme.background
 
                     Row {
+                        id: rutaFila
                         anchors.left: parent.left
                         anchors.leftMargin: theme.space_3
                         anchors.right: parent.right
@@ -2384,6 +2615,53 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        // Los símbolos que contienen al cursor: se sabe dónde se está
+                        // sin mirar el esquema, y un clic lleva a su cabecera.
+                        Repeater {
+                            model: root._rutaSimbolos
+                            delegate: Row {
+                                required property var modelData
+                                spacing: 5
+                                anchors.verticalCenter: parent.verticalCenter
+                                Icon {
+                                    name: "chevron-right"
+                                    size: 9
+                                    tint: theme.ink_faint
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Rectangle {
+                                    width: 13
+                                    height: 13
+                                    radius: 3
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: Qt.rgba(root.colorDeTipo(modelData.kind).r, root.colorDeTipo(modelData.kind).g,
+                                                   root.colorDeTipo(modelData.kind).b, 0.16)
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: root.letraDeTipo(modelData.kind)
+                                        color: root.colorDeTipo(modelData.kind)
+                                        font.pixelSize: 9
+                                        font.family: theme.mono
+                                        font.weight: Font.Bold
+                                    }
+                                }
+                                Text {
+                                    text: modelData.name
+                                    color: simboloMouse.containsMouse ? theme.accent : theme.ink_dim
+                                    font.pixelSize: theme.small
+                                    font.family: theme.mono
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    MouseArea {
+                                        id: simboloMouse
+                                        anchors.fill: parent
+                                        anchors.margins: -2
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.jumpTo(modelData.line)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -2403,40 +2681,200 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     orientation: Qt.Vertical
 
-                    handle: Rectangle {
-                        implicitHeight: 5
-                        color: SplitHandle.pressed ? theme.accent
-                             : SplitHandle.hovered ? theme.border_strong : theme.border
-                        Behavior on color { ColorAnimation { duration: theme.fast } }
-                    }
+                    handle: Asa { vertical: true }
 
                     Item {
                         SplitView.fillHeight: true
 
-                        Column {
+                        // ── la bienvenida: sin carpeta, o con carpeta y ningún archivo ──
+                        // Lo que se puede hacer desde aquí, con su atajo al lado (así
+                        // se aprenden sin buscarlos), lo reciente y los atajos que
+                        // más tiempo ahorran. Sin sesión que recuperar, CODE no abre
+                        // un diálogo por su cuenta: se ofrece aquí.
+                        Flickable {
+                            id: bienvenida
                             visible: openTabsModel.count === 0
-                            anchors.centerIn: parent
-                            spacing: theme.space_3
-
-                            Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                text: root._nothingOpen
-                                      ? "No hay ninguna carpeta abierta."
-                                      : "Elige un archivo del árbol de la izquierda\npara empezar a editarlo."
-                                horizontalAlignment: Text.AlignHCenter
-                                color: theme.ink_faint
-                                font.pixelSize: theme.body
-                                font.family: theme.ui
+                            anchors.fill: parent
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            contentHeight: Math.max(height, bienvenidaCol.implicitHeight + 80)
+                            ScrollBar.vertical: ThinScrollBar {}
+                            property var recientes: []
+                            function recargar() {
+                                // La misma carpeta con barras de un tipo y de otro, una vez.
+                                var vistas = {};
+                                bienvenida.recientes = app.recentCodeSessions().filter(function(r) {
+                                    var clave = r.kind + ":" + r.value.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+                                    if (!r.exists || vistas[clave]) return false;
+                                    vistas[clave] = true;
+                                    return true;
+                                }).slice(0, 5);
                             }
-                            // Sin sesión que recuperar, CODE no abre un diálogo por
-                            // su cuenta: se ofrece aquí y se elige cuando se quiera.
-                            IconButton {
-                                visible: root._nothingOpen
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                iconName: "folder"
-                                text: "Abrir carpeta…"
-                                accent: true
-                                onClicked: openFolderDialog.open()
+                            onVisibleChanged: if (visible) recargar()
+                            Component.onCompleted: recargar()
+
+                            ColumnLayout {
+                                id: bienvenidaCol
+                                width: Math.min(bienvenida.width - 56,
+                                                bienvenida.width >= 760 && bienvenida.recientes.length > 0 ? 820 : 600)
+                                x: Math.round((bienvenida.width - width) / 2)
+                                y: Math.max(28, Math.round((bienvenida.height - implicitHeight) / 2) - 24)
+                                spacing: 26
+
+                                RowLayout {
+                                    spacing: 14
+                                    Image {
+                                        source: Qt.resolvedUrl("../../../icon/chimera-sello.png")
+                                        Layout.preferredWidth: 40
+                                        Layout.preferredHeight: 40
+                                        sourceSize.width: 40 * Screen.devicePixelRatio
+                                        sourceSize.height: 40 * Screen.devicePixelRatio
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: true
+                                        mipmap: true
+                                    }
+                                    ColumnLayout {
+                                        spacing: 3
+                                        Layout.fillWidth: true
+                                        Text {
+                                            text: root._nothingOpen ? "Empieza a programar"
+                                                  : "«" + ((root.standalone ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+                                                                            : app.projects.current) || "") + "» está abierta"
+                                            color: theme.ink
+                                            font.pixelSize: theme.title
+                                            font.family: theme.ui
+                                            font.weight: Font.DemiBold
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            text: root._nothingOpen
+                                                  ? "Abre la carpeta de tu proyecto, o crea un archivo y guárdalo donde quieras."
+                                                  : "Elige un archivo del árbol de la izquierda, o crea uno nuevo."
+                                            color: theme.ink_faint
+                                            font.pixelSize: theme.body
+                                            font.family: theme.ui
+                                            wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    columns: bienvenida.width >= 760 && bienvenida.recientes.length > 0 ? 2 : 1
+                                    columnSpacing: 32
+                                    rowSpacing: 22
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        Layout.alignment: Qt.AlignTop
+                                        spacing: 2
+                                        Seccion { text: "EMPEZAR" }
+                                        AccionBienvenida {
+                                            Layout.fillWidth: true
+                                            iconName: "folder"
+                                            texto: root._nothingOpen ? "Abrir carpeta…" : "Abrir otra carpeta…"
+                                            atajo: root.textoAtajo("carpeta.abrir")
+                                            onClicked: openFolderDialog.open()
+                                        }
+                                        AccionBienvenida {
+                                            Layout.fillWidth: true
+                                            iconName: "file"
+                                            texto: "Abrir archivo…"
+                                            atajo: root.textoAtajo("archivo.abrir")
+                                            onClicked: root.showOpenFile()
+                                        }
+                                        AccionBienvenida {
+                                            Layout.fillWidth: true
+                                            iconName: "plus"
+                                            texto: "Nuevo archivo"
+                                            atajo: root.textoAtajo("archivo.nuevo")
+                                            onClicked: root.newUntitled()
+                                        }
+                                        AccionBienvenida {
+                                            visible: !root._nothingOpen
+                                            Layout.fillWidth: true
+                                            iconName: "search"
+                                            texto: "Buscar en el proyecto"
+                                            atajo: root.textoAtajo("buscar.proyecto")
+                                            onClicked: root.openSearch()
+                                        }
+                                        AccionBienvenida {
+                                            Layout.fillWidth: true
+                                            iconName: "terminal"
+                                            texto: "Abrir la terminal"
+                                            atajo: root.textoAtajo("terminal.alternar")
+                                            onClicked: root.terminalOpen = true
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        visible: bienvenida.recientes.length > 0
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        Layout.alignment: Qt.AlignTop
+                                        spacing: 2
+                                        Seccion { text: "RECIENTES" }
+                                        Repeater {
+                                            model: bienvenida.recientes
+                                            delegate: AccionBienvenida {
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                iconName: modelData.kind === "project" ? "graph" : "folder"
+                                                texto: modelData.kind === "project" ? modelData.value
+                                                       : modelData.value.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+                                                detalle: modelData.kind === "project" ? "proyecto" : modelData.value
+                                                onClicked: root.openRecent(modelData)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Seccion { text: "ATAJOS QUE AHORRAN TIEMPO" }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Repeater {
+                                            model: [
+                                                {k: root.textoAtajo("buscar.proyecto"), d: "buscar en todos los archivos"},
+                                                {k: root.textoAtajo("buscar.reemplazarProyecto"), d: "reemplazar en todos"},
+                                                {k: "Alt+clic", d: "otro cursor"},
+                                                {k: root.textoAtajo("cursor.apariciones"), d: "editar todas las apariciones"},
+                                                {k: root.textoAtajo("codigo.definicion"), d: "ir a la definición"},
+                                                {k: root.textoAtajo("codigo.plegar"), d: "plegar un bloque"},
+                                                {k: root.textoAtajo("vista.arbol"), d: "mostrar u ocultar el árbol"},
+                                                {k: root.textoAtajo("linea.comentar"), d: "comentar líneas"}
+                                            ].filter(function(a) { return a.k !== ""; })
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                height: 28
+                                                width: consejoFila.implicitWidth + 16
+                                                radius: 6
+                                                color: theme.surface
+                                                border.width: 1
+                                                border.color: theme.border
+                                                Row {
+                                                    id: consejoFila
+                                                    anchors.centerIn: parent
+                                                    spacing: 8
+                                                    Atajo { secuencia: modelData.k; anchors.verticalCenter: parent.verticalCenter }
+                                                    Text {
+                                                        text: modelData.d
+                                                        color: theme.ink_dim
+                                                        font.pixelSize: theme.small
+                                                        font.family: theme.ui
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -2539,6 +2977,8 @@ ApplicationWindow {
                         results: root.referencesData
                         searchable: root.referencesSearchable
                         replaceMode: root.referencesMode === "replace"
+                        modeLabel: ({replace: "REEMPLAZAR", search: "BUSCAR", problems: "PROBLEMAS"})[root.referencesMode]
+                                   || (root.referencesSearchable ? "BUSCAR" : "RESULTADOS")
                         searchPlaceholder: replaceMode ? "buscar en todos los archivos…  (Intro)"
                                                        : "buscar texto en el proyecto…  (Intro)"
                         footer: root.referencesFooter
@@ -2558,9 +2998,9 @@ ApplicationWindow {
             // aparece —de la pestaña ACTIVA—.
             ColumnLayout {
                 id: outlineCol
-                SplitView.preferredWidth: 220
-                SplitView.minimumWidth: 170
-                visible: root.outlineOpen
+                SplitView.preferredWidth: root._outlineAncho
+                SplitView.minimumWidth: 160
+                visible: root._outlineVisible
                 spacing: 0
 
                 Rectangle {
@@ -2605,27 +3045,58 @@ ApplicationWindow {
                     // Directo de `root.path`: se recalcula solo en cuanto
                     // cambia de pestaña o se guarda, sin que nadie tenga que
                     // acordarse de llamar a un `reload()` a mano.
-                    model: root.path ? app.fileSymbols(root.path) : []
+                    model: root._simbolos
                     ScrollBar.vertical: ThinScrollBar {}
 
                     delegate: Rectangle {
+                        id: filaEsquema
+                        readonly property var partes: root.partesDeSimbolo(modelData)
+                        readonly property bool actual: root._simboloActual === modelData.line
                         width: outline.width
-                        height: 21
+                        height: 22
                         radius: theme.radius_small
-                        color: oHover.containsMouse ? theme.raised : "transparent"
+                        color: oHover.containsMouse ? theme.raised
+                             : actual ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.10)
+                             : "transparent"
                         Behavior on color { ColorAnimation { duration: theme.fast } }
 
+                        Rectangle {
+                            visible: filaEsquema.actual
+                            width: 2
+                            height: parent.height - 8
+                            radius: 1
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: theme.accent
+                        }
+                        Rectangle {
+                            id: tipoEsquema
+                            x: 10 + filaEsquema.partes.nivel * 12
+                            width: 14
+                            height: 14
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: Qt.rgba(root.colorDeTipo(modelData.kind).r, root.colorDeTipo(modelData.kind).g,
+                                           root.colorDeTipo(modelData.kind).b, 0.16)
+                            Text {
+                                anchors.centerIn: parent
+                                text: root.letraDeTipo(modelData.kind)
+                                color: root.colorDeTipo(modelData.kind)
+                                font.pixelSize: 9
+                                font.family: theme.mono
+                                font.weight: Font.Bold
+                            }
+                        }
                         Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 10
+                            anchors.left: tipoEsquema.right
+                            anchors.leftMargin: 7
                             anchors.right: parent.right
                             anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideRight
-                            text: modelData.name
+                            text: filaEsquema.partes.nombre
                             font.pixelSize: theme.small
                             font.family: theme.mono
-                            color: theme.ink_dim
+                            color: filaEsquema.actual ? theme.ink : theme.ink_dim
                         }
                         MouseArea {
                             id: oHover
@@ -2643,7 +3114,8 @@ ApplicationWindow {
                     Text {
                         anchors.centerIn: parent
                         visible: outline.count === 0
-                        text: "Sin símbolos que enseñar\naquí."
+                        text: root.path === "" ? "Abre un archivo para ver\nsu esquema."
+                                               : "Este archivo no declara\nclases ni funciones."
                         horizontalAlignment: Text.AlignHCenter
                         color: theme.ink_faint
                         font.pixelSize: theme.small
@@ -2765,6 +3237,7 @@ ApplicationWindow {
                 // El zoom vive aquí, como en VS Code: en la banda de pestañas
                 // quitaba sitio a las pestañas, que es lo que se mira ahí.
                 Row {
+                    visible: !root._pieCompacto
                     spacing: 2
                     Layout.alignment: Qt.AlignVCenter
                     IconButton {
@@ -2810,6 +3283,7 @@ ApplicationWindow {
                     }
                 }
                 Rectangle {
+                    visible: !root._pieCompacto
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 12
                     Layout.alignment: Qt.AlignVCenter
@@ -2825,7 +3299,7 @@ ApplicationWindow {
                     font.family: theme.mono
                 }
                 Rectangle {
-                    visible: root.path !== ""
+                    visible: root.path !== "" && !root._pieCompacto
                     // `Layout.preferredWidth/Height` y no `width`/`height`:
                     // dentro de un layout, el tamaño de un hijo lo pone el
                     // layout, y un `height: 12` escrito a mano compite con él
@@ -2839,14 +3313,14 @@ ApplicationWindow {
                     color: theme.border
                 }
                 Text {
-                    visible: root.path !== ""
+                    visible: root.path !== "" && !root._pieCompacto
                     text: root.newline
                     color: theme.ink_faint
                     font.pixelSize: theme.tiny
                     font.family: theme.mono
                 }
                 Text {
-                    visible: root.path !== ""
+                    visible: root.path !== "" && !root._pieCompacto
                     text: "UTF-8"
                     color: theme.ink_faint
                     font.pixelSize: theme.tiny
@@ -2884,7 +3358,7 @@ ApplicationWindow {
                     font.weight: Font.DemiBold
                 }
                 Text {
-                    visible: openTabsModel.count > 1
+                    visible: openTabsModel.count > 1 && !root._pieCompacto
                     text: (root.currentIndex + 1) + " / " + openTabsModel.count
                     color: theme.ink_faint
                     font.pixelSize: theme.tiny

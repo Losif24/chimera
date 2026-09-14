@@ -51,5 +51,11 @@
     "Cada coincidencia sale con casilla: lo que se va tachado en rojo y lo que entra en verde.",
     "Al aplicar conserva la codificación y los saltos de línea de cada archivo, y se salta binarios, node_modules/dist/build y las pestañas con cambios sin guardar.",
     "Las pestañas abiertas sin cambios se recargan, y queda un botón Deshacer."
+  ],
+  "1.4.1": [
+    "Desfases corregidosLínea activa: en el margen su banda salía 8 px más abajo que en el código. Ahora coinciden.",
+    "Números de línea: iban 3 px por debajo del texto. Ahora comparten línea base, igual que las marcas de git, las flechas de plegado, las guías y la etiqueta ⋯ N líneas.",
+    "Minimapa: el recuadro de lo visible se estiraba a todo el alto y se descuadraba con bloques plegados. Ahora marca las líneas que se ven.",
+    "Rayas grises a todo lo alto del árbol, el código y el esquema: eran barras de desplazamiento dibujadas aunque no hubiera nada que desplazar. Ya no salen.Bloques plegados"
   ]
 }

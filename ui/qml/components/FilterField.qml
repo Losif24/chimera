@@ -8,10 +8,12 @@ Rectangle {
     property alias text: input.text
     property string placeholder: "buscar…"
     property string shortcutHint: ""
+    //: Más bajo y con letra de lista: el del árbol de CODE.
+    property bool compact: false
     signal accepted()
 
-    implicitHeight: 32
-    radius: theme.radius
+    implicitHeight: compact ? 24 : 32
+    radius: compact ? theme.radius_small + 1 : theme.radius
     color: theme.background
     border.width: 1
     border.color: input.activeFocus ? theme.accent
@@ -35,22 +37,22 @@ Rectangle {
     Icon {
         id: glass
         name: "search"
-        size: 15
+        size: field.compact ? 12 : 15
         tint: input.activeFocus ? theme.accent : theme.ink_faint
         anchors.left: parent.left
-        anchors.leftMargin: 9
+        anchors.leftMargin: field.compact ? 7 : 9
         anchors.verticalCenter: parent.verticalCenter
     }
 
     TextInput {
         id: input
         anchors.left: glass.right
-        anchors.leftMargin: 8
+        anchors.leftMargin: field.compact ? 6 : 8
         anchors.right: trailing.left
         anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
         color: theme.ink
-        font.pixelSize: theme.body
+        font.pixelSize: field.compact ? theme.small : theme.body
         font.family: theme.ui
         selectByMouse: true
         selectionColor: theme.accent
@@ -87,7 +89,7 @@ Rectangle {
         Icon {
             anchors.centerIn: parent
             name: "close"
-            size: 13
+            size: field.compact ? 10 : 13
             tint: clearMouse.containsMouse ? theme.danger : theme.ink_faint
             visible: input.text !== ""
         }
