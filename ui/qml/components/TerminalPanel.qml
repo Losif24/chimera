@@ -109,7 +109,10 @@ Item {
     }
 
     // ── el tamaño: las columnas y filas que caben de verdad ────────────────
-    readonly property real cellW: fm.advanceWidth("M")
+    //: De `TextMetrics`, que avisa al cambiar la fuente: `fm.advanceWidth("M")` se
+    //: evaluaba una vez, antes de llegar la monoespaciada, y medía 11 px en vez de 8
+    //: (cada palabra salía separada de la siguiente).
+    readonly property real cellW: celdaMetrics.advanceWidth
     readonly property real cellH: Math.ceil(fm.height)
     readonly property int _margin: 6
     readonly property int _fitCols: Math.max(10, Math.floor((width - 2 * _margin - 10) / Math.max(1, cellW)))
@@ -139,6 +142,12 @@ Item {
         id: fm
         font.family: root.fontFamily
         font.pixelSize: root.fontPx
+    }
+    TextMetrics {
+        id: celdaMetrics
+        font.family: root.fontFamily
+        font.pixelSize: root.fontPx
+        text: "M"
     }
 
     // ── la salida ───────────────────────────────────────────────────────────

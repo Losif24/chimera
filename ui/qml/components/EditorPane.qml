@@ -36,6 +36,8 @@ Item {
         (pane.fileRoot === "" || /^([A-Za-z]:[\\/]|[\\/])/.test(pane.path))
         ? pane.path : pane.fileRoot + "/" + pane.path
     property string language: ""
+    //: Una imagen se abre en `VisorImagen`: ni se lee como texto ni se guarda.
+    readonly property bool esImagen: /\.(png|jpe?g|gif|bmp|webp|svg|ico)$/i.test(pane.path)
     property bool dirty: false
     //: Los saltos de línea que traía el archivo —"CRLF", "LF" o "CR"—.  El
     //: editor trabaja por dentro con `\n` a secas; esto es lo que hay que
@@ -241,7 +243,7 @@ Item {
     property var diagnostics: []      //: [{line, kinds, message}]
 
     function refreshDiagnostics() {
-        if (!pane.path || pane.untitled) { pane.diagnostics = []; return; }
+        if (!pane.path || pane.untitled || pane.esImagen) { pane.diagnostics = []; return; }
         pane.diagnostics = app.fileDiagnostics(pane.path);
     }
 
@@ -280,7 +282,8 @@ Item {
 
     Component.onCompleted: {
         var result = pane.untitled ? {ok: true, text: "", error: "", newline: "LF", stamp: ""}
-                                   : app.readFile(pane.diskPath);
+                   : pane.esImagen ? {ok: true, text: "", error: "", newline: "LF", stamp: app.fileStamp(pane.diskPath)}
+                   : app.readFile(pane.diskPath);
         pane.loadError = !result.ok;
         pane.errorText = result.ok ? "" : result.error;
         // `loadText` y no `editor.text = …`: mete el texto y el interlineado
@@ -356,6 +359,11 @@ Item {
     // cambios, los tiraría sin más.
     function reload() {
         if (pane.untitled) return;
+        if (pane.esImagen) {                  // el visor se relee solo al cambiar la huella
+            pane.diskStamp = app.fileStamp(pane.diskPath);
+            pane.diskConflict = false;
+            return;
+        }
         var result = app.readFile(pane.diskPath);
         if (!result.ok) return;
         // Por el mismo camino que al abrir —y no `editor.text = …` a secas,
@@ -1529,7 +1537,7 @@ Item {
     function refreshGit() {
         if (!pane.isActive) { pane._gitStale = true; return; }
         pane._gitStale = false;
-        if (pane.untitled || pane.loadError || !pane.path) { pane.gitMarks = []; return; }
+        if (pane.untitled || pane.loadError || !pane.path || pane.esImagen) { pane.gitMarks = []; return; }
         pane.gitMarks = app.gitLineMarks(pane.diskPath, editor.text);
     }
     function _esPeek(m) {
@@ -1558,6 +1566,14 @@ Item {
         id: monoMetrics
         font.family: pane.fontFamily
         font.pixelSize: pane.fontPx
+    }
+    //: El ancho de un carácter como propiedad que avisa: `advanceWidth("0")` en un
+    //: binding no se recalcula al cambiar la fuente o el zoom.
+    TextMetrics {
+        id: ceroMetrics
+        font.family: pane.fontFamily
+        font.pixelSize: pane.fontPx
+        text: "0"
     }
 
     // ── la franja de aviso ───────────────────────────────────────────────
@@ -1646,7 +1662,7 @@ Item {
             //: El ancho sale de cuántos dígitos tiene la última línea, no de
             //: medir un texto con diecisiete mil números dentro.
             readonly property int _digits: String(Math.max(1, editor.lineCount + pane._hidden)).length
-            readonly property real _numbersWidth: _digits * monoMetrics.advanceWidth("0") + 8
+            readonly property real _numbersWidth: _digits * ceroMetrics.advanceWidth + 8
             //: Detrás de los números: la raya de git y la flecha de plegar.
             readonly property real _gitX: _markerWidth + _numbersWidth + 4
             readonly property real _foldX: _gitX + 6
@@ -2128,7 +2144,7 @@ Item {
                 padding: 8
                 topPadding: 8
                 rightPadding: 8 + _empuje
-                readOnly: false
+                readOnly: pane.esImagen
                 selectByMouse: true
                 // La selección de un IDE: un azul oscuro con el texto de siempre encima.
                 selectionColor: theme.selection ? theme.selection : pane.accentColor
@@ -2375,7 +2391,7 @@ Item {
                 radius: 2
                 x: editor.x + (visible ? editor.positionToRectangle(pane.cursorBracket).x : 0)
                 y: editor.y + (visible ? editor.positionToRectangle(pane.cursorBracket).y : 0)
-                width: monoMetrics.advanceWidth("0")
+                width: ceroMetrics.advanceWidth
                 height: monoMetrics.height
             }
             Rectangle {
@@ -2384,7 +2400,7 @@ Item {
                 radius: 2
                 x: editor.x + (visible ? editor.positionToRectangle(pane.matchedBracket).x : 0)
                 y: editor.y + (visible ? editor.positionToRectangle(pane.matchedBracket).y : 0)
-                width: monoMetrics.advanceWidth("0")
+                width: ceroMetrics.advanceWidth
                 height: monoMetrics.height
             }
 
@@ -2978,6 +2994,19 @@ Item {
                     enabled: pane._findPositions.length > 0
                     onClicked: pane.replaceAll(replaceField.text)
                 }
+            }
+        }
+    }
+
+    //: Una imagen no se edita: el visor tapa el panel entero (margen, minimapa, búsqueda).
+    Loader {
+        anchors.fill: parent
+        z: 100
+        active: pane.esImagen
+        sourceComponent: Component {
+            VisorImagen {
+                ruta: pane.diskPath
+                sello: pane.diskStamp
             }
         }
     }

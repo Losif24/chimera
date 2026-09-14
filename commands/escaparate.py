@@ -27,12 +27,11 @@ from pathlib import Path
 AQUI = Path(__file__).resolve().parent
 ROOT = AQUI.parent
 ORIGEN = ROOT / "packaging" / "escaparate"
-IMAGENES = ("banner.png", "launcher.png", "code.png", "analisis.png", "proyecto.png")
-
 _spec = importlib.util.spec_from_file_location("publicar", AQUI / "publicar.py")
 publicar = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(publicar)
 REPO = publicar.RELEASES_REPO
+IMAGENES = ("banner.png", *(f"{nombre}.png" for nombre, _ in publicar.CAPTURAS))
 
 #: (icono de skillicons, nombre) de lo que entiende el indexador (`core/langs`).
 LENGUAJES = (("cpp", "C/C++"), ("py", "Python"), ("cs", "C#"), ("js", "JavaScript"), ("ts", "TypeScript"),
@@ -65,7 +64,8 @@ def readme() -> str:
         "| Aplicación | Descripción |",
         "|---|---|",
         "| **Launcher** | El punto de partida. Desde aquí abres las demás aplicaciones, gestionas tus proyectos y sus archivos, y recibes las actualizaciones. |",
-        "| **CODE** | Editor de código con pestañas, navegación a definiciones y referencias, y una terminal integrada que recuerda los comandos de cada carpeta. |",
+        "| **CODE** | Editor de código con los colores de un IDE: git en el margen, plegado de bloques, varios cursores, "
+        "búsqueda y reemplazo en todo el proyecto, terminal integrada y un depurador de Python que explica cada error. |",
         "| **ANÁLISIS** | Grafo interactivo de dependencias. Muestra las capas del proyecto, los ciclos, el impacto de cada cambio y el riesgo de cada archivo. |",
         "",
         "## Visualización",
@@ -78,7 +78,12 @@ def readme() -> str:
         "- **Integración con Windows.** Comandos `ch`, `ch-code` y `ch-an` disponibles en <kbd>Win</kbd> + <kbd>R</kbd> y en la terminal, "
         "además de accesos directos en el menú contextual del Explorador.",
         "- **Gestión de proyectos.** Navega por los archivos de cada proyecto y renómbralos, cópialos o elimínalos sin salir del launcher.",
-        "- **Editor pensado para el día a día.** Sangría automática, cierre de paréntesis y comillas, guías de sangría, atajos configurables "
+        "- **Ejecutar y depurar Python.** <kbd>F5</kbd> ejecuta el archivo con el Python que ya tienes instalado e instala "
+        "las librerías que falten. Si hay un error, se pausa en la línea y explica en español qué pasó; puntos de parada, "
+        "paso a paso y variables a la vista.",
+        "- **Git y cambios grandes sin miedo.** Las líneas nuevas y cambiadas se marcan en el margen y se revierten con un clic; "
+        "reemplazar en todo el proyecto enseña cada coincidencia antes de tocar nada y se puede deshacer.",
+        "- **Editor pensado para el día a día.** Plegado de bloques, varios cursores, visor de imágenes, sangría automática, cierre de paréntesis y comillas, guías de sangría, atajos configurables "
         "y guardado automático. La terminal se abre con <kbd>Ctrl</kbd> + <kbd>Mayús</kbd> + <kbd>Ñ</kbd>.",
         "- **Informes exportables.** Resumen del proyecto, análisis de impacto, flujo de dependencias y un `MAPA.md` listo para incluir en el repositorio.",
         "- **Actualizaciones verificadas.** Cada instalador se comprueba con su huella SHA-256 y siempre es posible volver a una versión anterior.",
@@ -161,7 +166,8 @@ def rehacer_notas(simular: bool) -> None:
         version = release["tag_name"].lstrip("vV")
         asset = next((a for a in release.get("assets", []) if a["name"].endswith(".exe")), None)
         sha = (asset or {}).get("digest", "").removeprefix("sha256:") or None
-        notas = publicar.notas_release(version, cambios.get(version, []), instalador=asset["name"] if asset else None,
+        notas = publicar.notas_release(version, publicar.normalizar_cambios(cambios.get(version, [])),
+                                       instalador=asset["name"] if asset else None,
                                        sha256=sha)
         if simular:
             print(f"  (simulación) v{version}: {len(notas)} caracteres")

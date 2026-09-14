@@ -471,6 +471,13 @@ def editor_avanzado() -> None:
     (repo / "motor.py").write_text(MOTOR, encoding="utf-8")
     (repo / "sub" / "usa.py").write_text("from motor import Motor\nvalor = Motor().valor\n", encoding="utf-8")
     (repo / "sub" / "abierto.py").write_text("valor = 1\n", encoding="utf-8")
+    for n in range(45):                                         # un árbol más alto que su panel
+        (repo / "relleno" / f"archivo_{n:02d}.py").parent.mkdir(exist_ok=True)
+        (repo / "relleno" / f"archivo_{n:02d}.py").write_text("x = 1\n", encoding="utf-8")
+    from PySide6.QtGui import QColor, QImage
+    logo = QImage(24, 16, QImage.Format.Format_ARGB32)
+    logo.fill(QColor(0, 120, 212, 160))
+    logo.save(str(repo / "logo.png"))
     hay_git = shutil.which("git") is not None
     if hay_git:
         for orden in (["init", "-q", "-b", "trabajo"], ["add", "-A"],
@@ -679,6 +686,60 @@ def editor_avanzado() -> None:
     esperar(300)
     check("reemplazar: deshacer lo devuelve", (repo / "sub" / "usa.py").read_text(encoding="utf-8") == usa.replace("importe", "valor"))
     js(v, "codeEditor.referencesOpen = false")
+
+    # ── el árbol: plegar o recargar no lo manda arriba ──
+    pendientes, arbol = [v.root.contentItem()], None
+    while pendientes and arbol is None:
+        item = pendientes.pop()
+        if item.metaObject().className().startswith("QQuickListView") and item.property("cacheBuffer") == 400:
+            arbol = item
+        pendientes.extend(item.childItems())
+    if arbol is not None:
+        ctx_arbol = v.engine.contextForObject(arbol)
+
+        def pa(expresion):
+            e = QQmlExpression(ctx_arbol, arbol, expresion)
+            valor, _ = e.evaluate()
+            if e.hasError():
+                avisos.append(f"JS árbol ({expresion[:60]}): {e.error().toString()}")
+            return valor
+
+        pa("contentY = 150")
+        esperar(100)
+        pa("sidebar.toggleFolder('sub')")
+        esperar(200)
+        plegado = pa("contentY")
+        pa("sidebar.toggleFolder('sub'); sidebar.reload()")
+        esperar(200)
+        check("árbol: plegar, desplegar y recargar lo dejan donde estaba",
+              abs(plegado - 150) < 1 and abs(pa("contentY") - 150) < 1, f"{plegado} / {pa('contentY')}")
+    else:
+        check("árbol: la lista del árbol", False)
+
+    # ── imágenes: en el árbol, en su visor y a salvo de «Guardar» ──
+    carpeta = repo.as_posix()
+    check("imágenes: salen en el árbol con su icono",
+          js(v, f"app.browseFolder('{carpeta}').some(function(f) {{ return f.name === 'logo.png' "
+                "&& f.langIcon.indexOf('image://') === 0; })") is True)
+    antes = (repo / "logo.png").read_bytes()
+    js(v, f"codeEditor.openFile('{carpeta}/logo.png')")
+
+    def visor():
+        pendientes = [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.property("ajustar") is not None and item.property("sello") is not None:
+                return item if item.property("lista") else None
+            pendientes.extend(item.childItems())
+        return None
+
+    check("imágenes: se abren en el visor, no como texto", esperar(4000, lambda: visor() is not None)
+          and js(v, "codeEditor._activePane().esImagen") is True and js(v, "codeEditor.language") == "Imagen")
+    js(v, "codeEditor.save()")
+    esperar(200)
+    check("imágenes: guardar no las toca", (repo / "logo.png").read_bytes() == antes)
+    check("imágenes: el puente se niega a escribirlas como texto",
+          js(v, f"app.writeFile('{carpeta}/logo.png', '', 'LF').ok") is False)
     v.cerrar()
 
 

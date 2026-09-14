@@ -8,6 +8,7 @@ publicar.py — publicar Chimera sin pensar en versiones.
     python commands\\publicar.py --menor | --mayor  fuerza el tipo de salto
     python commands\\publicar.py 2.0.0              fuerza una versión concreta
     python commands\\publicar.py --solo-instalador  construir y probar, sin subir nada
+    python commands\\publicar.py --sin-escaparate   no tocar capturas ni el README público
 
 Cómo decide, contra la última versión publicada (la release de
 `chimera-releases`, o la etiqueta vX.Y.Z más alta si no hay red):
@@ -29,6 +30,11 @@ Después: pruebas → los tres .exe → arranque de prueba de cada uno → insta
 → commit y etiqueta (con tu usuario de git) → release pública → comprobación de
 que GitHub sirve el instalador con la misma huella. Si algo falla antes del
 commit, `__init__.py` vuelve a la versión que tenía.
+
+El escaparate va solo: si cambió algo que se ve (QML, tema, iconos) las capturas
+se rehacen antes del commit, y con cada versión nueva —o si cambian las
+imágenes, el README o las notas— se sube a chimera-releases
+(`commands/escaparate.py`). Si eso falla, la versión ya publicada no se toca.
 """
 from __future__ import annotations
 
@@ -57,13 +63,25 @@ VERSION_RE = re.compile(r'__version__\s*=\s*"([^"]+)"')
 LIMITE_GITHUB = 95 * 1024 * 1024          # GitHub rechaza archivos de más de 100 MB
 #: Banner y capturas, servidos desde el repositorio público (ver `commands/escaparate.py`).
 ESCAPARATE = f"https://raw.githubusercontent.com/{RELEASES_REPO}/main/escaparate"
-CAPTURAS = (("launcher", "Launcher"), ("code", "Editor CODE"), ("analisis", "Grafo de dependencias en ANÁLISIS"),
-            ("proyecto", "Explorador de proyectos"))
+#: De dos en dos, cada fila con imágenes del mismo tamaño (CODE y ANÁLISIS 1600x975,
+#: el launcher 1280x680). Los nombres viejos se quedan: las notas publicadas los usan.
+CAPTURAS = (("code", "CODE · editor con git, plegado y esquema"),
+            ("depurar", "CODE · ejecutar y depurar Python"),
+            ("reemplazar", "CODE · buscar y reemplazar en todo el proyecto"),
+            ("analisis", "ANÁLISIS · grafo de dependencias"),
+            ("launcher", "Launcher"),
+            ("proyecto", "Launcher · explorador de proyectos"))
 CAMBIOS_JSON = ROOT / "packaging" / "escaparate" / "cambios.json"
 
 #: Lo que va dentro del instalador: si cambia algo de aquí, hay versión nueva.
 PROGRAMA = ("chimera.py", "__init__.py", "__main__.py", "entrega_rapida.py", "cli/", "core/", "render/", "report/",
             "ui/", "icon/", "resources/", "packaging/chimera.spec", "installer/")
+
+#: Lo que sale en las capturas: si cambia, se rehacen antes del commit.
+VISUAL = ("ui/qml/", "render/", "icon/", "ui/highlighter.py", "ui/iconprovider.py",
+          "packaging/escaparate/capturas.py", "packaging/identidad/")
+#: Lo que cambia el README o las notas públicas (y, con ellas, todas las releases).
+ESCAPARATE_TEXTO = ("commands/escaparate.py", "commands/publicar.py", "packaging/escaparate/cambios.json")
 
 #: Para las notas y el mensaje: la primera coincidencia gana (lo concreto antes).
 AREAS = (
@@ -188,6 +206,16 @@ def decidir(publicada: str | None, local: str, archivos, nuevos, commits,
     else:
         razon = f"salto {salto} pedido a mano"
     return {"accion": "publicar", "version": siguiente(publicada, salto), "motivo": razon, "salto": salto}
+
+
+def plan_escaparate(archivos, accion: str) -> dict:
+    """Qué hacer con el escaparate de GitHub, sin tocar nada (para probarlo)."""
+    visual = any(a.startswith(VISUAL) for a in archivos)
+    texto = any(a in ESCAPARATE_TEXTO for a in archivos)
+    imagenes = any(a.startswith("packaging/escaparate/") for a in archivos)
+    return {"capturas": visual,
+            "subir": accion == "publicar" or visual or texto or imagenes,
+            "notas": texto}
 
 
 def ultima_publicada() -> tuple[str | None, str]:
@@ -326,6 +354,44 @@ def _hay_texto_pegado(espera: float = 0.12) -> bool:
 _VIÑETA = re.compile(r"^\s*(?:[-•*·–—>]+|\d+[.)])\s*")
 
 
+#: Al copiar texto con formato, un título y su párrafo llegan sin salto entre
+#: medias: «…ya no salen.Bloques plegados», «Desfases corregidosLínea activa: …».
+_PUNTO_PEGADO = re.compile(r"(\S*?[a-záéíóúñü0-9)»”\"'])([.!?…]+)(?=[A-ZÁÉÍÓÚÑ¿¡][a-záéíóúñü]*[\s:,;])")
+_TITULO_PEGADO = re.compile(r"^([A-ZÁÉÍÓÚÑ¿¡][^\s.!?:]*(?:\s+[^\s.!?:]+){0,4}\s+[a-záéíóúñü]{4,})"
+                            r"(?=[A-ZÁÉÍÓÚÑ][a-záéíóúñü]{2,}[\s:,])")
+
+
+def separar_pegadas(texto: str) -> list[str]:
+    """Las frases de `texto`, separadas donde el copiado se comió el salto.
+
+    Un punto seguido de mayúscula sin espacio parte («salen.Bloques»), salvo en
+    identificadores («QtQuick.Controls», «1.5.0»). Un título de dos a seis
+    palabras pegado a la frase siguiente, sólo al principio de la línea."""
+    trozos: list[str] = []
+    titulo = _TITULO_PEGADO.match(texto)
+    if titulo:
+        trozos.append(titulo.group(1))
+        texto = texto[titulo.end():]
+    inicio = 0
+    for m in _PUNTO_PEGADO.finditer(texto):
+        palabra = re.sub(r"^\W+", "", m.group(1))
+        if re.search(r"[A-ZÁÉÍÓÚÑ]", palabra[1:]):
+            continue                                   # QtQuick.Controls: un nombre, no dos frases
+        trozos.append(texto[inicio:m.end(2)])
+        inicio = m.end(2)
+    trozos.append(texto[inicio:])
+    return [s.strip() for s in trozos if s.strip()]
+
+
+def normalizar_cambios(cambios) -> list[str]:
+    """Cada cambio en su renglón, con la primera letra en mayúscula."""
+    salida = []
+    for cambio in cambios:
+        for frase in separar_pegadas(str(cambio).strip()):
+            salida.append(frase[0].upper() + frase[1:])
+    return salida
+
+
 def pedir_cambios(leer=input, mostrar=print, hay_mas=None) -> list[str]:
     """Los cambios escritos o PEGADOS en la terminal, uno por línea.
 
@@ -348,9 +414,11 @@ def pedir_cambios(leer=input, mostrar=print, hay_mas=None) -> list[str]:
             if pegando:
                 continue                       # un hueco dentro de lo pegado
             break
-        cambios.append(limpia[0].upper() + limpia[1:])
+        cambios.extend(normalizar_cambios([limpia]))
     if cambios:
-        mostrar(f"  ✓ {len(cambios)} cambio{'s' if len(cambios) != 1 else ''} anotado{'s' if len(cambios) != 1 else ''}")
+        mostrar(f"  ✓ {len(cambios)} cambio{'s' if len(cambios) != 1 else ''} anotado{'s' if len(cambios) != 1 else ''}:")
+        for cambio in cambios:                         # a la vista: si algo se partió mal, Ctrl+C
+            mostrar(f"    - {cambio}")
     return cambios
 
 
@@ -556,6 +624,20 @@ def release(version: str, setup: Path, notas: str, borrador: bool) -> None:
     print(f"  ✓ https://github.com/{RELEASES_REPO}/releases/tag/{etiqueta}  (huella verificada)")
 
 
+def generar_capturas() -> None:
+    paso("Capturas del escaparate (sin pantalla, con proyectos de ejemplo)")
+    r = correr([sys.executable, str(ROOT / "packaging" / "escaparate" / "capturas.py")], timeout=900)
+    if r.returncode:
+        aviso("Las capturas fallaron: se sigue con las que había.")
+
+
+def actualizar_escaparate(notas: bool) -> None:
+    paso(f"Escaparate de {RELEASES_REPO}")
+    args = [sys.executable, str(ROOT / "commands" / "escaparate.py")] + (["--notas"] if notas else [])
+    if correr(args, timeout=900).returncode:
+        aviso("No se pudo actualizar el escaparate; se reintenta con: python commands/escaparate.py")
+
+
 # ── el guion ────────────────────────────────────────────────────────────────
 def construir(version: str, con_pruebas: bool) -> Path:
     if con_pruebas:
@@ -581,6 +663,8 @@ def main() -> int:
     parser.add_argument("--sin-pruebas", action="store_true", help="no correr las pruebas")
     parser.add_argument("--solo-instalador", action="store_true", help="construir y probar sin subir nada")
     parser.add_argument("--borrador", action="store_true", help="la release queda como borrador")
+    parser.add_argument("--sin-escaparate", action="store_true",
+                        help="no rehacer capturas ni subir el README y las imágenes públicas")
     opciones = parser.parse_args()
 
     local = version_actual()
@@ -608,7 +692,10 @@ def main() -> int:
     publicada, fuente = ultima_publicada()
     archivos, nuevos, commits = cambios_desde(publicada)
     plan = decidir(publicada, local, archivos, nuevos, commits, forzada, opciones.salto)
-    cambios = [c.strip() for c in opciones.cambio if c.strip()]
+    cambios = normalizar_cambios(c for c in opciones.cambio if c.strip())
+    escaparate = plan_escaparate(archivos, plan["accion"])
+    if opciones.sin_escaparate:
+        escaparate = {"capturas": False, "subir": False, "notas": False}
     mensaje = opciones.mensaje or (mensaje_con_cambios(plan, cambios) if cambios else mensaje_automatico(plan, archivos))
 
     paso("Qué hay que publicar")
@@ -617,6 +704,9 @@ def main() -> int:
     for area in areas(archivos):
         print(f"             · {area}")
     print(f"  Decisión:  {plan['motivo']}")
+    if plan["accion"] != "nada" and escaparate["subir"]:
+        print("  Escaparate: " + ("capturas nuevas, " if escaparate["capturas"] else "")
+              + "README e imágenes" + (" y notas de todas las releases" if escaparate["notas"] else ""))
     if plan["accion"] == "nada":
         print("\n\033[1;32m✓ Todo está publicado. Nada que hacer.\033[0m")
         return 0
@@ -637,10 +727,14 @@ def main() -> int:
     cuerpo = "\n".join(f"- {c}" for c in cambios) if len(cambios) > 1 else ""
 
     if plan["accion"] == "codigo":
+        if escaparate["capturas"]:
+            generar_capturas()
         paso("Subiendo el código")
         if commit(mensaje, cuerpo):
             print(f"  ✓ commit: {mensaje}")
         subir_codigo(None)
+        if escaparate["subir"]:
+            actualizar_escaparate(escaparate["notas"])
         print(f"\n\033[1;32m✓ Código subido (sin versión nueva: sigue la {publicada}).\033[0m")
         return 0
 
@@ -661,12 +755,16 @@ def main() -> int:
         notas = notas_release(version, cambios, archivos, commits, setup.name, huella(setup))
     if cambios:
         guardar_cambios(version, cambios)
+    if escaparate["capturas"]:
+        generar_capturas()                             # antes del commit: las imágenes van con él
     paso("Commit, etiqueta y subida del código")
     if commit(mensaje, cuerpo):
         print(f"  ✓ commit: {mensaje}")
     subir_codigo(version)
     print(f"  ✓ {RAMA} y v{version} en GitHub")
     release(version, setup, notas, opciones.borrador)
+    if escaparate["subir"] and not opciones.borrador:
+        actualizar_escaparate(escaparate["notas"])
     print(f"\n\033[1;32m✓ Chimera {version} publicada.\033[0m")
     return 0
 

@@ -51,10 +51,10 @@ ApplicationWindow {
         },
         code: {
             id: "code", name: "CODE", tagline: "Edita con contexto",
-            description: "El editor que conoce tu proyecto: pestañas, ir a definición, "
-                         + "referencias, y una terminal con tu perfil y los comandos "
-                         + "de cada carpeta a mano.",
-            features: ["Terminal con autocompletado", "Definiciones y referencias", "Markdown y proyectos"],
+            description: "El editor que conoce tu proyecto: git en el margen, ir a definición, "
+                         + "reemplazar en todos los archivos y una terminal a mano. "
+                         + "Ejecuta tu Python y, si falla, te explica por qué.",
+            features: ["Ejecutar y depurar Python", "Git y reemplazar en el proyecto", "Terminal con autocompletado"],
             accent: "#D4703F", deep: "#2B130A", icon: appIcons.code,
             secondary: "Abrir carpeta…"
         }

@@ -113,6 +113,34 @@ class Textos(unittest.TestCase):
         self.assertEqual(publicar.mensaje_con_cambios({"accion": "codigo"}, ["Mejora el README."]),
                          "Mejora el README")
 
+    def test_frases_pegadas_al_copiar_se_separan(self):
+        # Lo que llegó a las notas de la 1.4.1 y la 1.5.0.
+        self.assertEqual(publicar.separar_pegadas("Desfases corregidosLínea activa: la banda salía 8 px más abajo."),
+                         ["Desfases corregidos", "Línea activa: la banda salía 8 px más abajo."])
+        self.assertEqual(publicar.separar_pegadas("Los escribes ahí.Si todo va bien, lo dice."),
+                         ["Los escribes ahí.", "Si todo va bien, lo dice."])
+        self.assertEqual(publicar.separar_pegadas("Ya no salen.Bloques plegados"), ["Ya no salen.", "Bloques plegados"])
+        self.assertEqual(publicar.normalizar_cambios(["los mismos botones.Panel DEPURACIÓN a la derecha"]),
+                         ["Los mismos botones.", "Panel DEPURACIÓN a la derecha"])
+        # Nombres y versiones no son dos frases.
+        for texto in ("Usa QtQuick.Controls en el menú", "Versión 1.5.0 lista", "Abre notas.py y config.Ajustes",
+                      "Cambios de la 1.3.0", "F5 continúa, Mayús+F5 detiene"):
+            self.assertEqual(publicar.separar_pegadas(texto), [texto])
+        respuestas = iter(["Plegar bloquesAhora con Ctrl+Mayús+[ y el margen.", ""])
+        self.assertEqual(publicar.pedir_cambios(lambda _p: next(respuestas), lambda *_: None, lambda: False),
+                         ["Plegar bloques", "Ahora con Ctrl+Mayús+[ y el margen."])
+
+    def test_escaparate_con_cada_version_y_capturas_si_cambia_lo_que_se_ve(self):
+        plan = publicar.plan_escaparate({"core/scan/walker.py"}, "publicar")
+        self.assertEqual(plan, {"capturas": False, "subir": True, "notas": False})
+        plan = publicar.plan_escaparate({"ui/qml/components/CodeEditor.qml"}, "publicar")
+        self.assertTrue(plan["capturas"] and plan["subir"])
+        self.assertEqual(publicar.plan_escaparate({"README.md", "pruebas/test_x.py"}, "codigo"),
+                         {"capturas": False, "subir": False, "notas": False})
+        plan = publicar.plan_escaparate({"commands/escaparate.py"}, "codigo")
+        self.assertTrue(plan["subir"] and plan["notas"] and not plan["capturas"])
+        self.assertTrue(publicar.plan_escaparate({"packaging/escaparate/code.png"}, "codigo")["subir"])
+
 
 if __name__ == "__main__":
     unittest.main()

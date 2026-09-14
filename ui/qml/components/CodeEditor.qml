@@ -1311,7 +1311,7 @@ ApplicationWindow {
     function saveAs(index) {
         if (index === undefined) index = root.currentIndex;
         var pane = editorRepeater.itemAt(index);
-        if (!pane) return;
+        if (!pane || pane.esImagen) return;
         var folder = pane.untitled ? root._openFolderPath()
             : pane.diskPath.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
         var name = pane.untitled ? pane.path + ".txt" : pane.path.split("/").pop();
@@ -1426,7 +1426,7 @@ ApplicationWindow {
 
     function _saveActive() {
         var pane = root._activePane();
-        if (!pane) return;
+        if (!pane || pane.esImagen) return;
         var result = app.writeFile(pane.diskPath, pane.text, pane.newline);
         if (result.ok) {
             pane.dirty = false;
@@ -2070,6 +2070,15 @@ ApplicationWindow {
                     rightPadding: 8
                     spacing: 2
 
+                    //: El minimapa es de un archivo: sin ninguno abierto el botón no hacía nada
+                    //: visible. Va el primero para que al aparecer no mueva a los demás.
+                    BarButton {
+                        iconName: "map"
+                        visible: root.path !== ""
+                        active: root.minimapOpen
+                        tip: (root.minimapOpen ? "Ocultar" : "Mostrar") + " el minimapa"
+                        onClicked: root.minimapOpen = !root.minimapOpen
+                    }
                     BarButton {
                         iconName: "panel-left"
                         active: root.sidebarOpen
@@ -2091,12 +2100,6 @@ ApplicationWindow {
                              + (root.outlineOpen && !root._outlineVisible && !root._nothingOpen
                                 ? "  (ahora apartado: la ventana es estrecha)" : "")
                         onClicked: root.outlineOpen = !root.outlineOpen
-                    }
-                    BarButton {
-                        iconName: "map"
-                        active: root.minimapOpen
-                        tip: (root.minimapOpen ? "Ocultar" : "Mostrar") + " el minimapa"
-                        onClicked: root.minimapOpen = !root.minimapOpen
                     }
                     Rectangle {
                         width: 1; height: 14; color: theme.border
@@ -2238,6 +2241,26 @@ ApplicationWindow {
                     if (next[path]) delete next[path]; else next[path] = true;
                     sidebar._collapsed = next;
                 }
+                //: Las filas que enseña el árbol: la lista plana mientras se busca, el árbol si no.
+                function filas() {
+                    var q = filterField.text.trim().toLowerCase();
+                    if (q) {
+                        return sidebar._all.filter(function(f) {
+                            return f.name.toLowerCase().indexOf(q) >= 0
+                                || f.folder.toLowerCase().indexOf(q) >= 0;
+                        }).map(function(f) {
+                            return { isFolder: false, name: f.name, depth: 0,
+                                     path: f.path, roleColor: f.roleColor,
+                                     folder: f.folder, langIcon: f.langIcon };
+                        });
+                    }
+                    var out = [];
+                    sidebar._flattenTree(sidebar._buildTree(sidebar._all), 0, "", out);
+                    return out;
+                }
+                // Plegar, desplegar o recargar dejan la lista donde estaba; buscar, arriba.
+                on_AllChanged: tree.rehacer(true)
+                on_CollapsedChanged: tree.rehacer(true)
 
                 // Cabecera a la altura de la banda de pestañas.
                 Rectangle {
@@ -2340,21 +2363,22 @@ ApplicationWindow {
                     spacing: 0
                     cacheBuffer: 400
                     ScrollBar.vertical: ThinScrollBar {}
-                    model: {
-                        var q = filterField.text.trim().toLowerCase();
-                        if (q) {
-                            return sidebar._all.filter(function(f) {
-                                return f.name.toLowerCase().indexOf(q) >= 0
-                                    || f.folder.toLowerCase().indexOf(q) >= 0;
-                            }).map(function(f) {
-                                return { isFolder: false, name: f.name, depth: 0,
-                                         path: f.path, roleColor: f.roleColor,
-                                         folder: f.folder, langIcon: f.langIcon };
-                            });
-                        }
-                        var out = [];
-                        sidebar._flattenTree(sidebar._buildTree(sidebar._all), 0, "", out);
-                        return out;
+                    //: El modelo es una lista nueva en cada cambio y un ListView al que le
+                    //: cambian el modelo vuelve arriba: abrir o cerrar una carpeta al fondo
+                    //: del árbol te mandaba al principio. Se repone la posición a mano.
+                    model: []
+                    function rehacer(conservar) {
+                        var y = tree.contentY;
+                        tree.model = sidebar.filas();
+                        if (!conservar) return;
+                        tree.forceLayout();
+                        var tope = tree.originY + Math.max(0, tree.contentHeight - tree.height);
+                        tree.contentY = Math.max(tree.originY, Math.min(y, tope));
+                    }
+                    Component.onCompleted: tree.rehacer(false)
+                    Connections {
+                        target: filterField
+                        function onTextChanged() { tree.rehacer(false); }
                     }
 
                     delegate: Rectangle {
@@ -4049,7 +4073,8 @@ ApplicationWindow {
                 // El zoom vive aquí, como en VS Code: en la banda de pestañas
                 // quitaba sitio a las pestañas, que es lo que se mira ahí.
                 Row {
-                    visible: !root._pieCompacto
+                    //: En una imagen manda el zoom del visor; éste es el de la letra.
+                    visible: !root._pieCompacto && root.language !== "Imagen"
                     spacing: 2
                     Layout.alignment: Qt.AlignVCenter
                     IconButton {
@@ -4095,7 +4120,7 @@ ApplicationWindow {
                     }
                 }
                 Rectangle {
-                    visible: !root._pieCompacto
+                    visible: !root._pieCompacto && root.language !== "Imagen"
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 12
                     Layout.alignment: Qt.AlignVCenter
@@ -4103,7 +4128,7 @@ ApplicationWindow {
                 }
 
                 Text {
-                    visible: root.path !== ""
+                    visible: root.path !== "" && root.language !== "Imagen"
                     text: "Ln " + (root._activePane() ? root._activePane().currentLine : 1)
                           + ", Col " + (root._activePane() ? root._activePane().currentColumn : 1)
                     color: theme.ink_faint
@@ -4111,7 +4136,7 @@ ApplicationWindow {
                     font.family: theme.mono
                 }
                 Rectangle {
-                    visible: root.path !== "" && !root._pieCompacto
+                    visible: root.path !== "" && !root._pieCompacto && root.language !== "Imagen"
                     // `Layout.preferredWidth/Height` y no `width`/`height`:
                     // dentro de un layout, el tamaño de un hijo lo pone el
                     // layout, y un `height: 12` escrito a mano compite con él
@@ -4125,14 +4150,15 @@ ApplicationWindow {
                     color: theme.border
                 }
                 Text {
-                    visible: root.path !== "" && !root._pieCompacto
+                    //: Una imagen no tiene líneas ni codificación: su pie lo lleva el visor.
+                    visible: root.path !== "" && !root._pieCompacto && root.language !== "Imagen"
                     text: root.newline
                     color: theme.ink_faint
                     font.pixelSize: theme.tiny
                     font.family: theme.mono
                 }
                 Text {
-                    visible: root.path !== "" && !root._pieCompacto
+                    visible: root.path !== "" && !root._pieCompacto && root.language !== "Imagen"
                     text: "UTF-8"
                     color: theme.ink_faint
                     font.pixelSize: theme.tiny

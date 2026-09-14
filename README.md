@@ -180,15 +180,29 @@ falla antes del commit, la versión de `__init__.py` vuelve a la de antes.
 un cambio por línea y una línea vacía para acabar (Enter directo usa los
 automáticos). Se puede pegar mucho texto de golpe: las líneas vacías del texto
 pegado no cortan, y las viñetas (`-`, `•`, `1.`) y las negritas de Markdown se
-quitan. Van al commit, a las notas de la release y a
-`packaging/escaparate/cambios.json`, de donde `escaparate --notas` las rehace.
+quitan. Las frases que el copiado deja pegadas se separan solas: «ya no
+salen.Bloques plegados» o un título unido a su párrafo («Desfases
+corregidosLínea activa: …»), sin partir nombres como `QtQuick.Controls` ni
+versiones. Antes de seguir enseña la lista final. Van al commit, a las notas de
+la release y a `packaging/escaparate/cambios.json`, de donde `escaparate --notas`
+las rehace.
+
+**El escaparate, solo.** Si cambió algo que sale en las capturas (QML, `render/`,
+iconos), `publicar` las rehace antes del commit; con cada versión nueva, o si
+cambian las imágenes, el README público o las notas, lo sube a chimera-releases
+(con `--notas` si tocaste `publicar.py`, `escaparate.py` o `cambios.json`). Si
+falla, la versión ya publicada no se toca y basta `python commands/escaparate.py`.
+`--sin-escaparate` lo salta.
 
 **El escaparate.** Las notas de cada release llevan el banner, las insignias,
 «Cambios», «Visualización», la instalación y la huella; el README público,
 además, los iconos de los lenguajes que entiende. Las imágenes salen del
 programa de verdad con proyectos de demostración
 (`packaging/escaparate/capturas.py`: el launcher por GPU en una ventana oculta,
-CODE y ANÁLISIS sin pantalla) y viven en `escaparate/` de chimera-releases. El
+CODE y ANÁLISIS sin pantalla) y viven en `escaparate/` de chimera-releases. Son
+seis, de dos en dos y con el mismo tamaño por fila (`publicar.CAPTURAS`): CODE con
+cambios de git reales en una tienda de ejemplo, el depurador parado en un error de
+un ejercicio, reemplazar en el proyecto, el grafo de ANÁLISIS y el launcher. El
 launcher sólo enseña de esas notas la lista «Cambios» (`resumen_notas` en
 `ui/updater.py`): su texto Markdown no entiende el HTML y pintaría las capturas
 a tamaño completo.
@@ -370,7 +384,14 @@ dibujado al lado, lo reciente y los atajos que más tiempo ahorran.
 derecho sobre una carpeta, o los botones junto al buscador para la raíz),
 mover un archivo a otra capa —reescribe con confianza los imports relativos
 que puede, y lista el resto para revisar a mano en vez de adivinar—, abrir
-otra carpeta o cambiar de proyecto sin volver a ANÁLISIS.
+otra carpeta o cambiar de proyecto sin volver a ANÁLISIS. Abrir o cerrar una
+carpeta, o que el árbol se recargue, lo deja donde estaba (antes volvía arriba).
+
+**Imágenes.** PNG, JPG, GIF, BMP, WebP, SVG e ICO salen en el árbol con su icono
+(también las de más de 2 MB) y se abren en un visor: ajustadas al panel, zoom
+con Ctrl+rueda o los botones, doble clic entre ajustar y 100 %, damero detrás
+de la transparencia, y medidas, peso y formato abajo. No se editan: guardar no
+hace nada y el puente se niega a escribirlas como texto.
 
 **Autoguardado** opcional (icono de la barra): guarda 1,2 s después de
 dejar de teclear, la pestaña que sea aunque hayas cambiado a otra mientras

@@ -35,17 +35,24 @@ MAX_BYTES = 2_000_000
 
 def walk(root: Path, skip: frozenset[str] = SKIP_DIRS,
          max_bytes: int = MAX_BYTES,
-         extra_exts: frozenset[str] = frozenset()) -> list[Path]:
+         extra_exts: frozenset[str] = frozenset(),
+         sin_limite: frozenset[str] = frozenset()) -> list[Path]:
     """Todos los archivos candidatos del proyecto, podando por el camino.
 
-    `extra_exts` suma extensiones que el indexador no lee (los `.md` que
-    enseña el árbol de CODE); el indexado llama sin ellas."""
+    `extra_exts` suma extensiones que el indexador no lee (los `.md` y las
+    imágenes que enseña el árbol de CODE); el indexado llama sin ellas.
+    `sin_limite`: extensiones a las que no se aplica `max_bytes` (una foto
+    pesa más de dos megas y no por eso es «generada»)."""
     from .scanner import kind_of
 
     found: list[Path] = []
     for entry in _descend(str(root), skip):
         path = Path(entry.path)
-        if kind_of(path) is None and path.suffix.lower() not in extra_exts:
+        sufijo = path.suffix.lower()
+        if kind_of(path) is None and sufijo not in extra_exts:
+            continue
+        if sufijo in sin_limite:
+            found.append(path)
             continue
         try:
             if entry.stat().st_size > max_bytes:

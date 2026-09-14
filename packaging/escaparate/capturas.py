@@ -9,8 +9,8 @@ privado) aparecen en una imagen pública. El launcher se renderiza con la GPU en
 una ventana oculta (la portada necesita su shader); CODE y ANÁLISIS, sin
 pantalla. Nada se enseña en el escritorio.
 
-Escribe en esta carpeta: banner.png, launcher.png, proyecto.png, code.png y
-analisis.png. `commands/escaparate.py` las sube a chimera-releases.
+Escribe en esta carpeta el banner y una imagen por cada entrada de
+`publicar.CAPTURAS`. `commands/escaparate.py` las sube a chimera-releases.
 """
 from __future__ import annotations
 
@@ -31,9 +31,28 @@ PAQUETE = RAIZ.name
 
 FONDO = (10, 9, 7)
 BORDE = (47, 40, 31)
+#: CODE tiene los grises de un IDE: un filo cálido alrededor se ve pegado.
+BORDE_CODE = (58, 58, 58)
 
 
 # ── proyectos de demostración ───────────────────────────────────────────────
+PEDIDOS = (
+    "from modelos.pedido import Pedido, Linea\nfrom modelos.producto import Producto\n"
+    "from servicios.inventario import reservar, liberar\nfrom util.dinero import redondear\n\n\n"
+    "def crear_pedido(usuario, peticion):\n    pedido = Pedido(cliente=usuario)\n"
+    "    for item in peticion.items:\n        producto = Producto.por_codigo(item.codigo)\n"
+    "        if producto is None:\n            continue\n        if not reservar(producto, item.cantidad):\n"
+    "            for linea in pedido.lineas:\n                liberar(linea.producto, linea.cantidad)\n"
+    "            raise ValueError(f\"sin existencias de {producto.nombre}\")\n"
+    "        pedido.lineas.append(Linea(producto, item.cantidad))\n"
+    "    pedido.total = redondear(sum(l.subtotal for l in pedido.lineas))\n    return pedido\n\n\n"
+    "def cancelar_pedido(usuario, peticion):\n    pedido = Pedido.por_id(peticion.pedido)\n"
+    "    if pedido.cliente != usuario:\n        raise PermissionError(\"el pedido es de otro cliente\")\n"
+    "    for linea in pedido.lineas:\n        liberar(linea.producto, linea.cantidad)\n"
+    "    pedido.estado = \"cancelado\"\n    return pedido\n\n\n"
+    "def resumen(usuario, peticion):\n    pedidos = Pedido.de_cliente(usuario)\n"
+    "    return {\n        \"pedidos\": len(pedidos),\n        \"gastado\": redondear(sum(p.total for p in pedidos)),\n    }\n")
+
 TIENDA = {
     "main.py": "from api.rutas import crear_app\nfrom config import Ajustes\n\n\ndef main():\n"
                "    app = crear_app(Ajustes.desde_entorno())\n    app.arrancar()\n\n\nif __name__ == \"__main__\":\n    main()\n",
@@ -51,18 +70,7 @@ TIENDA = {
                    "        if not isinstance(usuario, Usuario):\n            raise PermissionError(\"sin sesión\")\n"
                    "        return vista(usuario, peticion)\n    return envuelta\n",
     "servicios/__init__.py": "",
-    "servicios/pedidos.py": (
-        "from modelos.pedido import Pedido, Linea\nfrom modelos.producto import Producto\n"
-        "from servicios.inventario import reservar, liberar\nfrom util.dinero import redondear\n\n\n"
-        "def crear_pedido(usuario, peticion):\n    pedido = Pedido(cliente=usuario)\n"
-        "    for item in peticion.items:\n        producto = Producto.por_codigo(item.codigo)\n"
-        "        if producto is None:\n            continue\n        if not reservar(producto, item.cantidad):\n"
-        "            for linea in pedido.lineas:\n                liberar(linea.producto, linea.cantidad)\n"
-        "            raise ValueError(f\"sin existencias de {producto.nombre}\")\n"
-        "        pedido.lineas.append(Linea(producto, item.cantidad))\n"
-        "    pedido.total = redondear(sum(l.subtotal for l in pedido.lineas))\n    return pedido\n\n\n"
-        "def resumen(usuario, peticion):\n    pedidos = Pedido.de_cliente(usuario)\n"
-        "    return {\n        \"pedidos\": len(pedidos),\n        \"gastado\": redondear(sum(p.total for p in pedidos)),\n    }\n"),
+    "servicios/pedidos.py": PEDIDOS,
     "servicios/inventario.py": "from db.sesion import sesion\nfrom modelos.producto import Producto\n\n\n"
                                "def reservar(producto: Producto, cantidad: int) -> bool:\n"
                                "    with sesion() as s:\n        if producto.existencias < cantidad:\n            return False\n"
@@ -95,6 +103,45 @@ TIENDA = {
                                "    assert crear_pedido\n",
     "README.md": "# Tienda\n\nDemostración para las capturas de Chimera.\n",
 }
+
+#: Lo que se toca en la tienda después del commit: el margen, el árbol y el pie
+#: de CODE enseñan cambios de git de verdad (una línea nueva, dos cambiadas y un
+#: archivo sin seguimiento).
+PEDIDOS_CON_CUPON = (PEDIDOS
+                     .replace("from servicios.inventario import reservar, liberar\n",
+                              "from servicios.cupones import aplicar_cupon\n"
+                              "from servicios.inventario import reservar, liberar\n")
+                     .replace("def crear_pedido(usuario, peticion):", "def crear_pedido(usuario, peticion, cupon=None):")
+                     .replace("    pedido.total = redondear(sum(l.subtotal for l in pedido.lineas))\n",
+                              "    bruto = sum(l.subtotal for l in pedido.lineas)\n"
+                              "    pedido.total = redondear(aplicar_cupon(bruto, cupon))\n"))
+CAMBIOS_TIENDA = {
+    "servicios/pedidos.py": PEDIDOS_CON_CUPON,
+    "servicios/cupones.py": "CUPONES = {\"BIENVENIDA\": 0.10, \"VERANO\": 0.15}\n\n\n"
+                            "def aplicar_cupon(total, codigo):\n"
+                            "    descuento = CUPONES.get((codigo or \"\").upper(), 0)\n"
+                            "    return total * (1 - descuento)\n",
+}
+
+NOTAS = (
+    "# Ejercicio 3: la nota media de cada alumno\n"
+    "alumnos = {\"Ana\": [4.5, 3.8, 5.0], \"Luis\": [], \"Marta\": [3.2, 4.1]}\n\n\n"
+    "def promedio(notas):\n    suma = 0\n    for nota in notas:\n        suma = suma + nota\n"
+    "    return suma / len(notas)\n\n\n"
+    "def aprobado(media):\n    return media >= 3.0\n\n\n"
+    "for nombre, notas in alumnos.items():\n    media = promedio(notas)\n"
+    "    estado = \"aprobó\" if aprobado(media) else \"reprobó\"\n"
+    "    print(f\"{nombre}: {media:.1f} ({estado})\")\n")
+EJERCICIOS = {
+    "hola.py": "nombre = input(\"¿Cómo te llamas? \")\nprint(f\"Hola, {nombre}\")\n",
+    "calculadora.py": "a = float(input(\"Primer número: \"))\nb = float(input(\"Segundo número: \"))\n"
+                      "print(\"Suma:\", a + b)\nprint(\"División:\", a / b)\n",
+    "adivina_numero.py": "import random\n\nsecreto = random.randint(1, 100)\nintento = None\n"
+                         "while intento != secreto:\n    intento = int(input(\"Número: \"))\n"
+                         "    print(\"Más alto\" if intento < secreto else \"Más bajo\" if intento > secreto else \"¡Bien!\")\n",
+    "notas.py": NOTAS,
+}
+
 MOTOR = {
     "src/main.cpp": "#include \"render/escena.h\"\n\nint main() {\n    Escena escena;\n    return escena.dibujar();\n}\n",
     "src/render/escena.h": "#pragma once\n#include \"malla.h\"\n#include \"camara.h\"\n\nclass Escena {\npublic:\n    int dibujar();\n};\n",
@@ -112,11 +159,23 @@ PANEL = {
 }
 
 
+def _linea(texto: str, empieza: str) -> int:
+    """El número de la primera línea de `texto` que empieza por `empieza`."""
+    return next(i for i, linea in enumerate(texto.splitlines(), 1) if linea.startswith(empieza))
+
+
 def escribir(raiz: Path, archivos: dict[str, str]) -> None:
     for ruta, texto in archivos.items():
         destino = raiz / ruta
         destino.parent.mkdir(parents=True, exist_ok=True)
-        destino.write_text(texto, encoding="utf-8")
+        destino.write_text(texto, encoding="utf-8", newline="\n")
+
+
+def _git(carpeta: Path, *orden: str) -> None:
+    # Identidad de demostración: ni el nombre ni el correo del usuario.
+    subprocess.run(["git", "-c", "user.name=Demo", "-c", "user.email=demo@example.com",
+                    "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *orden],
+                   cwd=carpeta, check=True, capture_output=True)
 
 
 def preparar_datos(home: Path) -> None:
@@ -125,6 +184,14 @@ def preparar_datos(home: Path) -> None:
         carpeta = home / "demo" / nombre
         escribir(carpeta, archivos)
         cli(["index", str(carpeta), nombre])
+    try:
+        tienda = home / "demo" / "tienda"
+        _git(tienda, "init", "-q", "-b", "main")
+        _git(tienda, "add", "-A")
+        _git(tienda, "commit", "-q", "-m", "Primera versión")
+    except (OSError, subprocess.CalledProcessError):
+        print("  (sin git: CODE saldrá sin marcas de cambios)")
+    escribir(home / "demo" / "ejercicios", EJERCICIOS)
     (home / "launcher_prefs.json").write_text(json.dumps({
         "launcher.autoUpdate": "false", "launcher.codeAlInstante": "false",
         "recentCode": [{"kind": "project", "value": "tienda"}, {"kind": "project", "value": "motor-render"},
@@ -153,6 +220,35 @@ def _js(ventana, expresion):
     return valor
 
 
+def _buscar(item, condicion):
+    pendientes = [item]
+    while pendientes:
+        actual = pendientes.pop()
+        if condicion(actual):
+            return actual
+        pendientes.extend(actual.childItems())
+    return None
+
+
+def _panel_activo(ventana):
+    """Evalúa dentro del EditorPane activo: sus ids internos (`editor`) sólo se
+    ven con el contexto de un item de dentro."""
+    from PySide6.QtQml import QQmlExpression
+    panel = _buscar(ventana.root.contentItem(),
+                    lambda it: it.property("extraCursors") is not None and it.property("isActive"))
+    interno = _buscar(panel, lambda it: it.metaObject().className().startswith("QQuickTextEdit")
+                      and it.property("readOnly") is False)
+    contexto = ventana.engine.contextForObject(interno)
+
+    def evaluar(expresion):
+        e = QQmlExpression(contexto, panel, expresion)
+        valor, _ = e.evaluate()
+        if e.hasError():
+            print("  JS:", e.error().toString(), file=sys.stderr)
+        return valor
+    return evaluar
+
+
 def capturar(que: str, home: Path) -> None:
     from PySide6.QtGui import QGuiApplication
     uiapp = importlib.import_module(f"{PAQUETE}.ui.app")
@@ -179,15 +275,64 @@ def capturar(que: str, home: Path) -> None:
         os._exit(0)
 
     if que == "code":
+        # Cambios guardados sobre el commit: marcas en el margen, «M»/«U» en el árbol.
+        escribir(home / "demo" / "tienda", CAMBIOS_TIENDA)
         v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": demo}), Updater(app))
         _esperar(1200)
-        _js(v, f"codeEditor.openFile('{demo}/modelos/pedido.py', 1)")
+        _js(v, "codeEditor.outlineOpen = true")
+        _js(v, f"codeEditor.openFile('{demo}/servicios/cupones.py', 1)")
         _esperar(400)
-        _js(v, f"codeEditor.openFile('{demo}/servicios/pedidos.py', 9)")
+        _js(v, f"codeEditor.openFile('{demo}/servicios/pedidos.py', 1)")
         _esperar(1500)
+        pe = _panel_activo(v)
+        pe(f"toggleFold({_linea(PEDIDOS_CON_CUPON, 'def cancelar_pedido')})")
+        _js(v, "codeEditor.refreshGit(true)")
+        _esperar(5000, lambda: (_js(v, "codeEditor.gitInfo.changes") or 0) >= 2)
         _js(v, "codeEditor._activePane().focusEditor()")
-        _esperar(700)
+        pe("editor.cursorPosition = editor.text.indexOf('aplicar_cupon(bruto') + 14")
+        _esperar(1200)
         v.root.grabWindow().save(str(AQUI / "_code.png"))
+        os._exit(0)
+
+    if que == "reemplazar":
+        v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": demo}), Updater(app))
+        _esperar(1200)
+        # Otro archivo que el del editor, y sin mover el cursor: dentro de una
+        # palabra abre el autocompletado.
+        _js(v, f"codeEditor.openFile('{demo}/modelos/pedido.py', 1)")
+        _esperar(1500)
+        _js(v, "codeEditor.openReplace()")
+        _esperar(300)
+        panel = _buscar(v.root.contentItem(),
+                        lambda it: it.property("replaceMode") is not None and it.property("modeLabel") is not None)
+        panel.setProperty("searchQuery", "cantidad")
+        panel.setProperty("replaceText", "unidades")
+        _js(v, "codeEditor.runReplacePreview('cantidad', 'unidades')")
+        _esperar(800)
+        # Un archivo desmarcado: la vista previa deja elegir dónde se reemplaza.
+        clave = _js(v, "codeEditor.referencesData.length > 2 ? codeEditor.referencesData[2].key : ''")
+        if clave:
+            from PySide6.QtQml import QQmlExpression
+            QQmlExpression(v.engine.contextForObject(panel), panel, "excluded = ({'" + clave + "': true})").evaluate()
+        _esperar(1200)
+        v.root.grabWindow().save(str(AQUI / "_reemplazar.png"))
+        os._exit(0)
+
+    if que == "depurar":
+        carpeta = (home / "demo" / "ejercicios").as_posix()
+        archivo = f"{carpeta}/notas.py"
+        v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta}), Updater(app))
+        _esperar(1200)
+        _js(v, f"codeEditor.openFile('{archivo}', 1)")
+        _esperar(1500)
+        # Un punto de parada en el print (para una vez, con Ana) y luego el error de Luis.
+        _js(v, f"codeEditor.ponerPuntosDe('{archivo}', [{_linea(NOTAS, '    print(')}])")
+        _js(v, "codeEditor.ejecutarPython('depurar')")
+        _esperar(40000, lambda: _js(v, "codeEditor.depurador.estado") == "pausa")
+        _js(v, "codeEditor.depurador.orden('seguir')")
+        _esperar(40000, lambda: _js(v, "codeEditor.depurador.motivo") == "error")
+        _esperar(1800)
+        v.root.grabWindow().save(str(AQUI / "_depurar.png"))
         os._exit(0)
 
     if que == "analisis":
@@ -209,8 +354,8 @@ def capturar(que: str, home: Path) -> None:
 
 
 # ── componer ────────────────────────────────────────────────────────────────
-def enmarcar(origen: Path, destino: Path, ancho: int = 1600) -> None:
-    """Esquinas redondeadas y un filo cálido, igual en el tema claro y el oscuro."""
+def enmarcar(origen: Path, destino: Path, ancho: int = 1600, borde: tuple = BORDE) -> None:
+    """Esquinas redondeadas y un filo fino, igual en el tema claro y el oscuro."""
     from PIL import Image, ImageDraw
     imagen = Image.open(origen).convert("RGBA")
     if imagen.width > ancho:
@@ -221,7 +366,7 @@ def enmarcar(origen: Path, destino: Path, ancho: int = 1600) -> None:
     marco = Image.new("RGBA", imagen.size, (0, 0, 0, 0))
     marco.paste(imagen, (0, 0), mascara)
     ImageDraw.Draw(marco).rounded_rectangle((0, 0, imagen.width - 1, imagen.height - 1), radio,
-                                            outline=BORDE + (255,), width=2)
+                                            outline=borde + (255,), width=2)
     marco.save(destino, optimize=True)
     origen.unlink()
 
@@ -286,9 +431,13 @@ def main() -> int:
         "name": "escaparate", "x": 0, "y": 0, "width": 1600, "height": 975,
         "logicalDpi": 96, "logicalBaseDpi": 96}]}), encoding="utf-8")
     sin_pantalla = {"QT_QPA_PLATFORM": "offscreen:configfile=pantalla.json", "QT_SCALE_FACTOR": "1.25"}
+    # ANÁLISIS antes que CODE: la escena de CODE cambia archivos de la tienda
+    # después de indexarla.
     trabajos = (("launcher", {}),                                   # GPU, ventana oculta
+                ("analisis", sin_pantalla),
                 ("code", sin_pantalla),
-                ("analisis", sin_pantalla))
+                ("reemplazar", sin_pantalla),
+                ("depurar", sin_pantalla))
     for que, extra in trabajos:
         print(f"· {que}")
         r = subprocess.run([sys.executable, __file__, "--capturar", que, str(home)], env={**env, **extra}, cwd=home,
@@ -296,10 +445,12 @@ def main() -> int:
         if r.returncode:
             print(r.stdout[-1500:], r.stderr[-1500:])
             return 1
-    for nombre in ("launcher", "proyecto", "code", "analisis"):
+    for nombre in ("launcher", "proyecto", "analisis"):
         enmarcar(AQUI / f"_{nombre}.png", AQUI / f"{nombre}.png")
+    for nombre in ("code", "reemplazar", "depurar"):
+        enmarcar(AQUI / f"_{nombre}.png", AQUI / f"{nombre}.png", borde=BORDE_CODE)
     banner(AQUI / "banner.png")
-    print("✓ banner.png, launcher.png, proyecto.png, code.png, analisis.png")
+    print("✓ banner.png, launcher.png, proyecto.png, analisis.png, code.png, reemplazar.png, depurar.png")
     return 0
 
 

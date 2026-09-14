@@ -63,6 +63,8 @@ def _lang_icon_url(lang: str) -> str:
     esto siga funcionando dentro del `.exe`, donde `resources/icons` cuelga de
     la carpeta del paquete y no del directorio de trabajo.
     """
+    if lang == _IMAGEN:
+        return _IMAGEN_ICONO
     name = LANG_ICONS.get(lang) or _DOC_ICONS.get(lang)
     if not name:
         return ""
@@ -77,8 +79,17 @@ _DOC_LANGS = {".md": "Markdown", ".markdown": "Markdown"}
 _DOC_EXTS = frozenset(_DOC_LANGS)
 _DOC_ICONS = {"Markdown": "markdown"}
 
+#: Imágenes: CODE las enseña en el árbol y las abre en un visor, no como texto.
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico"})
+#: Las que no son texto: escribirlas como texto las destrozaría (el SVG sí lo es).
+_IMAGE_BINARIAS = _IMAGE_EXTS - {".svg"}
+_IMAGEN = "Imagen"
+_IMAGEN_ICONO = "image://icono/image/C586C0"
+
 
 def _language_for_ext(ext: str) -> str:
+    if ext.lower() in _IMAGE_EXTS:
+        return _IMAGEN
     spec = language_of(ext)
     return spec.name if spec is not None else _DOC_LANGS.get(ext.lower(), "")
 
@@ -1327,6 +1338,8 @@ class Bridge(QObject):
         absolute = self._resolve_editable_path(path)
         if absolute is None:
             return {"ok": False, "error": "Sin proyecto abierto."}
+        if absolute.suffix.lower() in _IMAGE_BINARIAS:
+            return {"ok": False, "error": "Es una imagen: no se guarda como texto."}
         salto = _NEWLINES.get(newline, "\n")
         if salto != "\n":
             text = text.replace("\n", salto)
@@ -1388,6 +1401,12 @@ class Bridge(QObject):
         tenerlo indexado —para abrirlo desde el modo CODE, que no pasa por
         ningún proyecto—."""
         return _language_for_ext(Path(path).suffix)
+
+    @Slot(str, result=str)
+    def fileUrl(self, path: str) -> str:
+        """`file:///…` bien escapada (espacios, «#»), para el visor de imágenes."""
+        absolute = self._resolve_editable_path(path)
+        return QUrl.fromLocalFile(str(absolute)).toString() if absolute is not None else ""
 
     @Slot(str, result=str)
     def localPath(self, url: str) -> str:
@@ -1496,7 +1515,7 @@ class Bridge(QObject):
         if root is None or not root.is_dir():
             return []
         out = []
-        for file_path in walk(root, extra_exts=_DOC_EXTS):
+        for file_path in walk(root, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS):
             rel = file_path.relative_to(root)
             folder = rel.parent.as_posix() if str(rel.parent) != "." else "(raíz)"
             # Sin índice detrás no hay `FileRow`, así que el lenguaje se
@@ -1945,8 +1964,8 @@ class Bridge(QObject):
                 for row in view.files]
         # Los .md no están en el índice (ver `_DOC_LANGS`): se buscan en disco
         # con la misma poda, y van con ruta relativa como las filas del índice.
-        for file_path in walk(view.root, extra_exts=_DOC_EXTS):
-            if file_path.suffix.lower() not in _DOC_EXTS:
+        for file_path in walk(view.root, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS):
+            if file_path.suffix.lower() not in _DOC_EXTS | _IMAGE_EXTS:
                 continue
             rel = file_path.relative_to(view.root)
             rows.append({"path": rel.as_posix(), "name": file_path.name,

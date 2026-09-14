@@ -38,25 +38,30 @@
     "Al pasar el ratón por el margen salen flechas en las líneas que abren un bloque. Se detecta por sangría, así que vale para cualquier lenguaje.",
     "Un bloque plegado queda en una línea con la etiqueta ··· N líneas, y los números de línea saltan.",
     "Si el cursor entra en lo plegado (al buscar, con ir a definición o con las flechas), el bloque se abre solo.",
-    "Atajos: Ctrl+Mayús+[ / ] para uno, Ctrl+K Ctrl+0 / Ctrl+K Ctrl+J para todo. Todo está también en el menú Editar.Varios cursores",
+    "Atajos: Ctrl+Mayús+[ / ] para uno, Ctrl+K Ctrl+0 / Ctrl+K Ctrl+J para todo. Todo está también en el menú Editar.",
+    "Varios cursores",
     "Alt+clic añade un cursor (sobre uno que ya existe, lo quita).",
     "Ctrl+Alt+↑/↓ añade uno arriba o abajo, y Ctrl+Mayús+L pone uno en cada aparición de lo seleccionado.",
     "Escribir, borrar, Intro, Tab, flechas, Inicio/Fin, copiar, cortar y pegar van a todos a la vez. Si pegas tantas líneas como cursores, cada uno recibe la suya.",
-    "Una pulsación con varios cursores se deshace con un solo Ctrl+Z; si tecleas una palabra, se deshace letra a letra. Esc o un clic normal los quitan.Git en el editor",
+    "Una pulsación con varios cursores se deshace con un solo Ctrl+Z; si tecleas una palabra, se deshace letra a letra. Esc o un clic normal los quitan.",
+    "Git en el editor",
     "En el margen: raya verde para líneas nuevas, ámbar para cambiadas y triángulo rojo donde se borraron. Compara contra el último commit lo que tienes escrito, aunque no esté guardado.",
     "Un clic en la raya enseña lo que había y ofrece Revertir, que se deshace con Ctrl+Z.",
     "En el árbol, M en ámbar para cambiados y U en verde para nuevos, con un punto en las carpetas que los contienen.",
-    "La barra de estado muestra la rama y cuántos archivos tienen cambios. git status corre en segundo plano, así que escribir no espera a git.Reemplazar en el proyecto (Ctrl+Mayús+H)",
+    "La barra de estado muestra la rama y cuántos archivos tienen cambios. git status corre en segundo plano, así que escribir no espera a git.",
+    "Reemplazar en el proyecto (Ctrl+Mayús+H)",
     "Funciona también en carpetas sueltas, sin índice.",
     "Cada coincidencia sale con casilla: lo que se va tachado en rojo y lo que entra en verde.",
     "Al aplicar conserva la codificación y los saltos de línea de cada archivo, y se salta binarios, node_modules/dist/build y las pestañas con cambios sin guardar.",
     "Las pestañas abiertas sin cambios se recargan, y queda un botón Deshacer."
   ],
   "1.4.1": [
-    "Desfases corregidosLínea activa: en el margen su banda salía 8 px más abajo que en el código. Ahora coinciden.",
+    "Desfases corregidos",
+    "Línea activa: en el margen su banda salía 8 px más abajo que en el código. Ahora coinciden.",
     "Números de línea: iban 3 px por debajo del texto. Ahora comparten línea base, igual que las marcas de git, las flechas de plegado, las guías y la etiqueta ⋯ N líneas.",
     "Minimapa: el recuadro de lo visible se estiraba a todo el alto y se descuadraba con bloques plegados. Ahora marca las líneas que se ven.",
-    "Rayas grises a todo lo alto del árbol, el código y el esquema: eran barras de desplazamiento dibujadas aunque no hubiera nada que desplazar. Ya no salen.Bloques plegados"
+    "Rayas grises a todo lo alto del árbol, el código y el esquema: eran barras de desplazamiento dibujadas aunque no hubiera nada que desplazar. Ya no salen.",
+    "Bloques plegados"
   ],
   "1.4.2": [
     "↑/↓ recorren las sugerencias y dan la vuelta al llegar al final.",
@@ -65,12 +70,15 @@
     "Tab completa la opción marcada y Esc cierra la lista. Con la lista cerrada, ↑/↓ vuelven al historial de la shell."
   ],
   "1.5.0": [
-    "Ya puedes ejecutar y depurar tus ejercicios de Python desde CODE. Si hay un error, el programa se pausa en la línea que falla y te explica qué pasó. F5 (o el botón ▶ junto a las pestañas) guarda y ejecuta el archivo en su propia pestaña de la terminal. Cuando el programa pida datos con input(), los escribes ahí.Si todo va bien, la terminal y la barra de estado lo dicen: «✓ terminó sin errores · 0,42 s».",
-    "Si hay un error, se pausa en la línea que falla. Queda en rojo con una burbuja que explica en español qué pasó y cómo suele arreglarse, más el valor de cada variable en ese momento. Por ejemplo: «Estás dividiendo entre cero…», «Usas «totl», pero no existe. ¿Quisiste decir «total»?», «Estás uniendo texto con un número…», o que falta «:» o la sangría no cuadra. F5 termina el programa. Puntos de parada: clic a la izquierda del número de línea (o F9). Se mueven con su línea si escribes encima.Paso a paso:",
+    "Ya puedes ejecutar y depurar tus ejercicios de Python desde CODE. Si hay un error, el programa se pausa en la línea que falla y te explica qué pasó. F5 (o el botón ▶ junto a las pestañas) guarda y ejecuta el archivo en su propia pestaña de la terminal. Cuando el programa pida datos con input(), los escribes ahí.",
+    "Si todo va bien, la terminal y la barra de estado lo dicen: «✓ terminó sin errores · 0,42 s».",
+    "Si hay un error, se pausa en la línea que falla. Queda en rojo con una burbuja que explica en español qué pasó y cómo suele arreglarse, más el valor de cada variable en ese momento. Por ejemplo: «Estás dividiendo entre cero…», «Usas «totl», pero no existe. ¿Quisiste decir «total»?», «Estás uniendo texto con un número…», o que falta «:» o la sangría no cuadra. F5 termina el programa. Puntos de parada: clic a la izquierda del número de línea (o F9). Se mueven con su línea si escribes encima.",
+    "Paso a paso:",
     "F10 empieza parado en la primera línea; en pausa, F10 pasa a la siguiente.",
     "F11 entra en la función de esa línea y Mayús+F11 sale de ella.",
     "F5 continúa, Mayús+F5 detiene y Ctrl+Mayús+F5 reinicia.",
-    "Una barra flotante sobre el código tiene los mismos botones.Panel DEPURACIÓN (en la columna del esquema): las variables, con las que acaban de cambiar en ámbar, las llamadas hasta ese punto, los puntos de parada y cómo terminó.",
+    "Una barra flotante sobre el código tiene los mismos botones.",
+    "Panel DEPURACIÓN (en la columna del esquema): las variables, con las que acaban de cambiar en ámbar, las llamadas hasta ese punto, los puntos de parada y cómo terminó.",
     "Ctrl+F5 ejecuta sin pausas, aunque el error también se explica y se marca.",
     "Todo está también en el menú nuevo Ejecutar."
   ],
@@ -80,5 +88,13 @@
     "Árbol de archivos más estrecho: entre 190 y 260 px.",
     "El esquema de la derecha empieza cerrado y se abre con su botón. Mientras depuras aparece solo con el panel de depuración.",
     "Interlineado más prieto (122 % en vez de 140 %): caben unas 35 líneas donde antes cabían unas 28."
+  ],
+  "1.6.0": [
+    "Fixes",
+    "El árbol volvía al inicio. Cada vez que abrías o cerrabas una carpeta, la lista se reconstruía entera y volvía arriba. También pasaba en silencio al abrir cualquier archivo desde el árbol. Ahora se queda donde estaba, y si pliegas la última carpeta se ajusta al nuevo final.",
+    "Imágenes en CODE.",
+    "En el árbol: PNG, JPG, GIF, BMP, WebP, SVG e ICO aparecen con su icono, también las de más de 2 MB (antes no salían).",
+    "Al abrirlas: se ven en un visor ajustado al panel, con zoom (Ctrl+rueda o botones) y doble clic para pasar de ajustada a 100 %. La transparencia se ve sobre un damero, y abajo salen medidas, peso y formato.",
+    "Protección: una imagen no se edita. Ctrl+S no la toca, y aunque algo intentara escribirla como texto, se niega"
   ]
 }

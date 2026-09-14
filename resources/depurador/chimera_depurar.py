@@ -526,7 +526,7 @@ def main(argv=None) -> int:
         vars_ = variables(frame) if frame is not None else []
         imprimir_error(datos, vars_)
         if args.modo != "seguido" and canal.conectado and datos["linea"]:
-            sys.stderr.write("  %s⏸ En pausa en la línea %s. Continúa o detén desde CODE.%s\n"
+            sys.stderr.write("  %s‖ En pausa en la línea %s. Continúa o detén desde CODE.%s\n"
                              % (AZUL, datos["linea"], FIN))
             sys.stderr.flush()
             mensaje = {"t": "pausa", "motivo": "error", "archivo": datos["archivo"], "linea": datos["linea"],
