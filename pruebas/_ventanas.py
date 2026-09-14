@@ -9,6 +9,7 @@ el resultado en un JSON:
     python -m chimera.pruebas._ventanas ipc    resultado.json   launcher + CODE + ANÁLISIS reales
     python -m chimera.pruebas._ventanas gpu    resultado.json   portada renderizada con la GPU
     python -m chimera.pruebas._ventanas editor resultado.json   plegar, cursores, git y reemplazar en CODE
+    python -m chimera.pruebas._ventanas ejecutar resultado.json  F5 sobre un ejercicio de Python
 
 No usa la red: `test_ventanas.py` pone `CHIMERA_SIN_RED`, y el actualizador no sale.
 """
@@ -681,8 +682,113 @@ def editor_avanzado() -> None:
     v.cerrar()
 
 
+EJERCICIO = """def dividir(a, b):
+    return a / b
+
+total = 10
+cantidad = int(input("¿Cuántos? "))
+print("media:", dividir(total, cantidad))
+"""
+
+
+def ejecutar_python() -> None:
+    """F5 sobre un ejercicio de verdad: punto de parada, input() escrito en la
+    terminal, entrar en la función, el error explicado y una vuelta que acaba bien."""
+    carpeta = registry.HOME / "ejercicios"
+    carpeta.mkdir(parents=True)
+    archivo = carpeta / "media.py"
+    archivo.write_text(EJERCICIO, encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, f"codeEditor.openFile('{archivo.as_posix()}')")
+    panel = None
+
+    def buscar(propiedad, condicion):
+        pendientes = [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.property(propiedad) is not None and condicion(item):
+                return item
+            pendientes.extend(item.childItems())
+        return None
+
+    check("CODE abre el ejercicio", esperar(5000, lambda: buscar("breakpoints", lambda i: i.property("isActive")) is not None))
+    panel = buscar("breakpoints", lambda i: i.property("isActive"))
+    if panel is None:
+        v.cerrar()
+        return
+
+    # Los ids de dentro del panel (`editor`, `errorBubble`) viven en el contexto del TextEdit.
+    interno = buscar("readOnly", lambda i: i.metaObject().className().startswith("QQuickTextEdit")
+                     and i.property("readOnly") is False and i.parentItem() is not None)
+    contexto = v.engine.contextForObject(interno) if interno is not None else v.engine.contextForObject(panel)
+
+    def pe(expresion):
+        e = QQmlExpression(contexto, panel, expresion)
+        valor, _ = e.evaluate()
+        if e.hasError():
+            avisos.append(f"JS panel ({expresion[:60]}): {e.error().toString()}")
+        return valor
+
+    def estado():
+        return js(v, "codeEditor.depurador.estado")
+
+    def escribir_en_programa(texto):
+        terminal = buscar("isProgram", lambda i: i.property("isProgram") is True and i.property("started"))
+        if terminal is None:
+            return False
+        e = QQmlExpression(v.engine.contextForObject(terminal), terminal, f"paste({texto!r})")
+        e.evaluate()
+        return True
+
+    pe("toggleBreakpoint(6)")
+    check("punto de parada puesto desde el margen", js(v, f"codeEditor.puntosDe('{archivo.as_posix()}').join()") == "6")
+    js(v, "codeEditor.ejecutarPython('depurar')")
+    check("F5 abre la pestaña del programa", esperar(8000, lambda: escribir_en_programa("0\n")),
+          js(v, "codeEditor.depurador.estado"))
+    check("se para en el punto de parada tras el input()",
+          esperar(30000, lambda: estado() == "pausa"), str(estado()))
+    check("la pausa: línea 6 y cantidad = 0",
+          js(v, "codeEditor.depurador.linea") == 6 and pe("lineaEjecucion") == 6
+          and "cantidad = 0" in str(js(v, "codeEditor.depurador.variables.map(function(x) { return x.nombre + ' = ' + x.valor; }).join('|')")),
+          js(v, "JSON.stringify(codeEditor.depurador.variables)"))
+    js(v, "codeEditor.depurador.orden('entrar')")
+    check("entrar: dentro de dividir()",
+          esperar(10000, lambda: estado() == "pausa" and js(v, "codeEditor.depurador.linea") == 2)
+          and js(v, "codeEditor.depurador.pila.length") == 2, js(v, "JSON.stringify(codeEditor.depurador.pila)"))
+    js(v, "codeEditor.depurador.orden('seguir')")
+    check("el error para en su línea",
+          esperar(10000, lambda: js(v, "codeEditor.depurador.motivo") == "error") and js(v, "codeEditor.depurador.linea") == 2)
+    esperar(300)
+    check("el editor marca el error con su explicación",
+          pe("ejecucionError") is True and pe("lineaEjecucion") == 2
+          and "dividiendo entre cero" in str(pe("errorEjecucion ? errorEjecucion.explicacion : ''"))
+          and pe("errorBubble.visible") is True,
+          f"{pe('ejecucionError')} · {pe('lineaEjecucion')} · {pe('JSON.stringify(errorEjecucion)')}")
+    check("variables del error: a = 10, b = 0",
+          "a = 10|b = 0" in str(js(v, "codeEditor.depurador.variables.map(function(x) { return x.nombre + ' = ' + x.valor; }).join('|')")))
+    js(v, "codeEditor.continuarOEjecutar()")
+    check("continuar tras el error termina el programa", esperar(10000, lambda: estado() == "terminado")
+          and js(v, "codeEditor.depurador.resultado.error.tipo") == "ZeroDivisionError")
+    check("sigue marcado tras terminar", pe("lineaEjecucion") == 2 and pe("ejecucionError") is True)
+    pe("editor.insert(0, '# ')")
+    check("editar quita la marca del error", esperar(1000, lambda: estado() == "") and pe("lineaEjecucion") == 0)
+    pe("editor.remove(0, 2)")
+
+    pe("toggleBreakpoint(6)")
+    js(v, "codeEditor.ejecutarPython('seguido')")
+    esperar(8000, lambda: escribir_en_programa("5\n"))
+    check("sin pausas y con datos buenos termina bien",
+          esperar(30000, lambda: estado() == "terminado") and js(v, "codeEditor.depurador.resultado.codigo") == 0
+          and not js(v, "codeEditor.depurador.resultado.error"),
+          js(v, "JSON.stringify(codeEditor.depurador.resultado)"))
+    js(v, "codeEditor.terminalOpen = false")
+    v.cerrar()
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
-              "editor": editor_avanzado}
+              "editor": editor_avanzado, "ejecutar": ejecutar_python}
 
 
 def principal() -> int:

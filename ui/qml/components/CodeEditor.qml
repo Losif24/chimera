@@ -152,7 +152,8 @@ ApplicationWindow {
     readonly property int _outlineAncho: Math.round(Math.max(180, Math.min(250, root.width * 0.12)))
     //: El esquema se aparta solo si no cabe (y no hay nada que enseñar sin
     //: carpeta); vuelve al ensanchar. El árbol, sólo en ventanas muy estrechas.
-    readonly property bool _outlineVisible: root.outlineOpen && !root._nothingOpen && root.width >= 1080
+    readonly property bool _outlineVisible: (root.outlineOpen && !root._nothingOpen && root.width >= 1080)
+                                            || (root._panelDepuracion && root.width >= 760)
     readonly property bool _sidebarVisible: root.sidebarOpen && root.width >= 620
     //: Pie compacto: fuera lo accesorio (zoom, saltos de línea, codificación).
     readonly property bool _pieCompacto: root.width < 1040
@@ -176,6 +177,16 @@ ApplicationWindow {
                 return parts.length > 1 ? parts[parts.length - 2] : "";
         }
         return "";
+    }
+
+    //: Los de la barra flotante del depurador.
+    component BotonDepurar: IconButton {
+        width: 26
+        height: 26
+        iconSize: 13
+        leftPadding: 6
+        rightPadding: 6
+        quiet: true
     }
 
     //: Los botones de las bandas de arriba: un punto más pequeños que los
@@ -480,6 +491,155 @@ ApplicationWindow {
         root.refreshGit(true);
     }
 
+    // ── ejecutar y depurar Python (ver `ui/depuracion.py`) ──────────────
+    // F5 ejecuta el archivo en una pestaña de la terminal (input() funciona
+    // ahí); si hay un error o un punto de parada, se para en esa línea con sus
+    // variables. Ctrl+F5 sin pausas; F10 empieza parado en la primera línea.
+    Depuracion {
+        id: depuracion
+        onPausado: root._alPausar()
+        onTerminado: root._alTerminar()
+    }
+    //: Para mirarlo desde fuera (las pruebas de `pruebas/_ventanas.py`).
+    property alias depurador: depuracion
+    //: {clave de ruta: {ruta, lineas}}: los puntos de parada de cada archivo.
+    property var puntos: ({})
+    //: La ruta en disco de lo último que se ejecutó (para reiniciar).
+    property string _ejecutando: ""
+    property var _varsAntes: ({})
+    //: {nombre: true} de las variables que cambiaron desde la pausa anterior.
+    property var _varsCambiadas: ({})
+    readonly property bool depurando: depuracion.estado === "corriendo" || depuracion.estado === "pausa"
+    readonly property bool _panelDepuracion: depuracion.estado !== ""
+    readonly property bool _esPython: /\.pyw?$/i.test(root.path)
+    //: El error con el que terminó (vacío si no hubo): leerlo siempre por aquí,
+    //: que durante un cambio de estado `resultado.error` puede no existir aún.
+    readonly property var _errorFinal: (depuracion.resultado && depuracion.resultado.error) || ({})
+    readonly property bool _terminoConError: depuracion.estado === "terminado" && !!root._errorFinal.tipo
+
+    function _clave(ruta) { return (ruta || "").replace(/\\/g, "/").toLowerCase(); }
+    function puntosDe(ruta) {
+        var e = root.puntos[root._clave(ruta)];
+        return e ? e.lineas : [];
+    }
+    function ponerPuntosDe(ruta, lineas) {
+        var nuevo = {};
+        for (var k in root.puntos) nuevo[k] = root.puntos[k];
+        if (lineas.length) nuevo[root._clave(ruta)] = {ruta: ruta, lineas: lineas.slice().sort(function(a, b) { return a - b; })};
+        else delete nuevo[root._clave(ruta)];
+        root.puntos = nuevo;
+        depuracion.ponerPuntos(root._puntosParaDepurar());
+    }
+    function _puntosParaDepurar() {
+        var salida = {};
+        for (var k in root.puntos) salida[root.puntos[k].ruta] = root.puntos[k].lineas;
+        return salida;
+    }
+    function quitarTodosLosPuntos() {
+        root.puntos = {};
+        depuracion.ponerPuntos({});
+    }
+    readonly property var _listaPuntos: {
+        var salida = [];
+        for (var k in root.puntos) {
+            var e = root.puntos[k];
+            for (var i = 0; i < e.lineas.length; i++)
+                salida.push({ruta: e.ruta, linea: e.lineas[i], nombre: e.ruta.replace(/\\/g, "/").split("/").pop()});
+        }
+        return salida;
+    }
+    //: La línea marcada en un archivo: donde está parado, o donde falló.
+    function _lineaEjecucionPara(ruta) {
+        var estado = depuracion.estado;
+        if (estado !== "pausa" && !root._terminoConError) return 0;
+        return root._clave(depuracion.archivoPausa) === root._clave(ruta) ? depuracion.linea : 0;
+    }
+
+    function ejecutarPython(modo) {
+        var pane = root._activePane();
+        if (!pane || !/\.pyw?$/i.test(pane.path)) {
+            root.flash("Abre un archivo de Python (.py) para ejecutarlo");
+            return;
+        }
+        if (pane.untitled) { root.saveAs(); return; }
+        root.ejecutarRuta(pane.diskPath, modo);
+    }
+    function ejecutarRuta(ruta, modo) {
+        // Lo que se ejecuta es el disco: primero se guarda lo que haya abierto sin guardar.
+        for (var i = 0; i < openTabsModel.count; i++) {
+            var pane = editorRepeater.itemAt(i);
+            if (pane && !pane.untitled && pane.dirty && root._clave(pane.diskPath) === root._clave(ruta)) {
+                var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
+                if (escrito.ok) { pane.dirty = false; pane.diskStamp = escrito.stamp || ""; }
+            }
+        }
+        var r = depuracion.preparar(ruta, modo);
+        if (!r.ok) { errorNote.text = r.error; return; }
+        errorNote.text = "";
+        root._ejecutando = ruta;
+        root._varsAntes = {};
+        root._varsCambiadas = {};
+        depuracion.ponerPuntos(root._puntosParaDepurar());
+        terminalDock.runProgram("py:" + root._clave(ruta), r.argv, r.cwd,
+                                ruta.replace(/\\/g, "/").split("/").pop());
+        root.terminalOpen = true;
+    }
+    function continuarOEjecutar() {
+        if (depuracion.estado === "pausa") depuracion.orden("seguir");
+        else if (!root.depurando) root.ejecutarPython("depurar");
+    }
+    function pasoOSobre() {
+        if (depuracion.estado === "pausa") depuracion.orden(depuracion.motivo === "error" ? "seguir" : "sobre");
+        else if (!root.depurando) root.ejecutarPython("paso");
+    }
+    function ordenDepuracion(orden) {
+        if (depuracion.estado === "pausa" && depuracion.motivo !== "error") depuracion.orden(orden);
+    }
+    function detenerPython() {
+        if (!root.depurando) return;
+        terminalDock.stopProgram("py:" + root._clave(root._ejecutando));
+        depuracion.procesoTerminado(-1);
+    }
+    function reiniciarPython() {
+        if (!root._ejecutando) return;
+        var ruta = root._ejecutando, modo = depuracion.modo || "depurar";
+        root.detenerPython();
+        root.ejecutarRuta(ruta, modo);
+    }
+    function _alPausar() {
+        var antes = root._varsAntes, habia = Object.keys(antes).length > 0, ahora = {}, cambiadas = {};
+        var vars = depuracion.variables;
+        for (var i = 0; i < vars.length; i++) {
+            ahora[vars[i].nombre] = vars[i].valor;
+            if (habia && antes[vars[i].nombre] !== vars[i].valor) cambiadas[vars[i].nombre] = true;
+        }
+        root._varsAntes = ahora;
+        root._varsCambiadas = cambiadas;
+        root._irALinea(depuracion.archivoPausa, depuracion.linea);
+    }
+    function _alTerminar() {
+        var res = depuracion.resultado, nombre = root._ejecutando.replace(/\\/g, "/").split("/").pop();
+        if (res.error && res.error.linea) root._irALinea(res.error.archivo, res.error.linea);
+        else if (res.detenido) root.flash("■ " + nombre + " detenido");
+        else if (res.codigo === 0) root.flash("✓ " + nombre + " terminó sin errores · " + Number(res.segundos).toFixed(2) + " s");
+        else root.flash(nombre + " terminó con código " + res.codigo);
+    }
+    //: Enseña una línea de un archivo (abriéndolo si hace falta) sin mover el cursor.
+    function _irALinea(ruta, linea) {
+        if (!ruta || !linea) return;
+        var indice = -1;
+        for (var i = 0; i < openTabsModel.count; i++) {
+            var pane = editorRepeater.itemAt(i);
+            if (pane && root._clave(pane.diskPath) === root._clave(ruta)) { indice = i; break; }
+        }
+        if (indice < 0) root.openFile(root._pathForTab(ruta));
+        else root.currentIndex = indice;
+        Qt.callLater(function() {
+            var activo = root._activePane();
+            if (activo) activo.mostrarLinea(linea);
+        });
+    }
+
     // ── símbolos del archivo: esquema, ruta y cuál contiene al cursor ────
     readonly property var _simbolos: root.path ? app.fileSymbols(root.path) : []
     //: [{name, kind, line}] de fuera adentro: dónde está el cursor.
@@ -764,6 +924,14 @@ ApplicationWindow {
     Shortcut { sequences: root.atajo("cursor.abajo"); onActivated: { var p = root._activePane(); if (p) p.addCursorVertical(1); } }
     Shortcut { sequences: root.atajo("cursor.apariciones"); onActivated: { var p = root._activePane(); if (p) p.cursorsAtOccurrences(); } }
     Shortcut { sequences: root.atajo("buscar.reemplazarProyecto"); onActivated: root.openReplace() }
+    Shortcut { sequences: root.atajo("ejecutar.depurar"); onActivated: root.continuarOEjecutar() }
+    Shortcut { sequences: root.atajo("ejecutar.seguido"); onActivated: if (!root.depurando) root.ejecutarPython("seguido") }
+    Shortcut { sequences: root.atajo("ejecutar.paso"); onActivated: root.pasoOSobre() }
+    Shortcut { sequences: root.atajo("ejecutar.entrar"); onActivated: root.ordenDepuracion("entrar") }
+    Shortcut { sequences: root.atajo("ejecutar.salir"); onActivated: root.ordenDepuracion("salir") }
+    Shortcut { sequences: root.atajo("ejecutar.detener"); onActivated: root.detenerPython() }
+    Shortcut { sequences: root.atajo("ejecutar.reiniciar"); onActivated: root.reiniciarPython() }
+    Shortcut { sequences: root.atajo("ejecutar.punto"); onActivated: { var p = root._activePane(); if (p) p.toggleBreakpointHere(); } }
 
     function _cycleTab(direction) {
         if (openTabsModel.count < 2) return;
@@ -1733,6 +1901,68 @@ ApplicationWindow {
                     }
 
                     ThemedMenu {
+                        title: "Ejecutar"
+                        menuWidth: 340
+                        itemHeight: 26
+                        checkColumn: true
+                        MenuAction {
+                            text: depuracion.estado === "pausa" ? "Continuar" : "Ejecutar (para en errores y puntos)"
+                            hint: root.textoAtajo("ejecutar.depurar")
+                            enabled: depuracion.estado === "pausa" || (root._esPython && !root.depurando)
+                            onTriggered: root.continuarOEjecutar()
+                        }
+                        MenuAction {
+                            text: "Ejecutar sin pausas"
+                            hint: root.textoAtajo("ejecutar.seguido")
+                            enabled: root._esPython && !root.depurando
+                            onTriggered: root.ejecutarPython("seguido")
+                        }
+                        MenuAction {
+                            text: depuracion.estado === "pausa" ? "Pasar por encima" : "Ejecutar paso a paso"
+                            hint: root.textoAtajo("ejecutar.paso")
+                            enabled: depuracion.estado === "pausa" || (root._esPython && !root.depurando)
+                            onTriggered: root.pasoOSobre()
+                        }
+                        MenuAction {
+                            text: "Entrar en la función"
+                            hint: root.textoAtajo("ejecutar.entrar")
+                            enabled: depuracion.estado === "pausa" && depuracion.motivo !== "error"
+                            onTriggered: root.ordenDepuracion("entrar")
+                        }
+                        MenuAction {
+                            text: "Salir de la función"
+                            hint: root.textoAtajo("ejecutar.salir")
+                            enabled: depuracion.estado === "pausa" && depuracion.motivo !== "error"
+                            onTriggered: root.ordenDepuracion("salir")
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Reiniciar"
+                            hint: root.textoAtajo("ejecutar.reiniciar")
+                            enabled: root._ejecutando !== ""
+                            onTriggered: root.reiniciarPython()
+                        }
+                        MenuAction {
+                            text: "Detener"
+                            hint: root.textoAtajo("ejecutar.detener")
+                            enabled: root.depurando
+                            onTriggered: root.detenerPython()
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Poner o quitar punto de parada"
+                            hint: root.textoAtajo("ejecutar.punto")
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.toggleBreakpointHere(); }
+                        }
+                        MenuAction {
+                            text: "Quitar todos los puntos de parada"
+                            enabled: root._listaPuntos.length > 0
+                            onTriggered: root.quitarTodosLosPuntos()
+                        }
+                    }
+
+                    ThemedMenu {
                         title: "Terminal"
                         menuWidth: 300
                         itemHeight: 26
@@ -2510,6 +2740,28 @@ ApplicationWindow {
                         // Paneles, búsqueda y ajustes viven en la barra de título;
                         // aquí sólo lo que se usa mientras se escribe.
                         BarButton {
+                            iconName: root.depurando ? "stop" : "run"
+                            visible: root._esPython || root.depurando
+                            active: true
+                            tip: root.depurando ? "Detener la ejecución  (" + root.textoAtajo("ejecutar.detener") + ")"
+                                 : "Ejecutar: si hay un error o un punto de parada, se para ahí  ("
+                                   + root.textoAtajo("ejecutar.depurar") + ")"
+                            onClicked: root.depurando ? root.detenerPython() : root.ejecutarPython("depurar")
+                        }
+                        BarButton {
+                            iconName: "step-into"
+                            visible: root._esPython && !root.depurando
+                            tip: "Ejecutar paso a paso desde la primera línea  (" + root.textoAtajo("ejecutar.paso") + ")"
+                            onClicked: root.ejecutarPython("paso")
+                        }
+                        Rectangle {
+                            visible: root._esPython || root.depurando
+                            width: 1
+                            height: 14
+                            color: theme.border
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        BarButton {
                             iconName: "more"
                             visible: root.terminalOpen
                             tip: "Comandos rápidos de la terminal…"
@@ -2878,6 +3130,113 @@ ApplicationWindow {
                             }
                         }
 
+                        // ── la barra del depurador, flotando sobre el código ──
+                        Rectangle {
+                            id: barraDepurar
+                            readonly property bool enPausa: depuracion.estado === "pausa"
+                            readonly property bool enError: enPausa && depuracion.motivo === "error"
+                            visible: root.depurando
+                            z: 60
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
+                            anchors.topMargin: 8
+                            height: 34
+                            width: barraFila.implicitWidth + 12
+                            radius: 8
+                            color: theme.overlay
+                            border.width: 1
+                            border.color: enError ? theme.danger : enPausa ? theme.accent : theme.border_strong
+
+                            Row {
+                                id: barraFila
+                                anchors.centerIn: parent
+                                spacing: 2
+
+                                Rectangle {
+                                    width: estadoFila.implicitWidth + 16
+                                    height: 24
+                                    radius: 5
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: barraDepurar.enError ? Qt.rgba(1, 0.33, 0.31, 0.14)
+                                         : barraDepurar.enPausa ? theme.accent_soft : theme.surface
+                                    Row {
+                                        id: estadoFila
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Rectangle {
+                                            width: 7
+                                            height: 7
+                                            radius: 3.5
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            color: barraDepurar.enError ? theme.danger
+                                                 : barraDepurar.enPausa ? theme.accent : theme.positive
+                                            SequentialAnimation on opacity {
+                                                running: !barraDepurar.enPausa && barraDepurar.visible
+                                                loops: Animation.Infinite
+                                                NumberAnimation { to: 0.3; duration: 500 }
+                                                NumberAnimation { to: 1; duration: 500 }
+                                            }
+                                        }
+                                        Text {
+                                            text: barraDepurar.enError ? "Error en la línea " + depuracion.linea
+                                                : barraDepurar.enPausa ? "En pausa · línea " + depuracion.linea
+                                                : "Ejecutando…"
+                                            color: barraDepurar.enError ? theme.danger : barraDepurar.enPausa ? theme.accent : theme.ink_dim
+                                            font.pixelSize: theme.small
+                                            font.family: theme.ui
+                                            font.weight: Font.DemiBold
+                                            anchors.verticalCenter: parent.verticalCenter
+                                        }
+                                    }
+                                }
+                                Item { width: 4; height: 1 }
+                                BotonDepurar {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    iconName: barraDepurar.enPausa ? "run" : "pause"
+                                    active: barraDepurar.enPausa
+                                    tip: barraDepurar.enError ? "Terminar: el programa acaba con este error  (F5)"
+                                         : barraDepurar.enPausa ? "Continuar hasta el siguiente punto  (F5)"
+                                         : "Pausar donde vaya el programa"
+                                    onClicked: depuracion.orden(barraDepurar.enPausa ? "seguir" : "pausar")
+                                }
+                                BotonDepurar {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    iconName: "step-over"
+                                    enabled: barraDepurar.enPausa && !barraDepurar.enError
+                                    tip: "Pasar por encima: ejecuta esta línea y para en la siguiente  (F10)"
+                                    onClicked: depuracion.orden("sobre")
+                                }
+                                BotonDepurar {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    iconName: "step-into"
+                                    enabled: barraDepurar.enPausa && !barraDepurar.enError
+                                    tip: "Entrar: si esta línea llama a una función tuya, para dentro  (F11)"
+                                    onClicked: depuracion.orden("entrar")
+                                }
+                                BotonDepurar {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    iconName: "step-out"
+                                    enabled: barraDepurar.enPausa && !barraDepurar.enError
+                                    tip: "Salir: termina la función actual y para al volver  (Mayús+F11)"
+                                    onClicked: depuracion.orden("salir")
+                                }
+                                Rectangle { width: 1; height: 16; color: theme.border; anchors.verticalCenter: parent.verticalCenter }
+                                BotonDepurar {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    iconName: "refresh"
+                                    tip: "Reiniciar  (Ctrl+Mayús+F5)"
+                                    onClicked: root.reiniciarPython()
+                                }
+                                BotonDepurar {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    iconName: "stop"
+                                    danger: true
+                                    tip: "Detener  (Mayús+F5)"
+                                    onClicked: root.detenerPython()
+                                }
+                            }
+                        }
+
                         // Todas las pestañas viven a la vez —ocultas salvo la
                         // activa—, y no se destruyen al cambiar: es lo que
                         // conserva el deshacer y el sitio de scroll de cada una.
@@ -2894,6 +3253,14 @@ ApplicationWindow {
                                     fileRoot: model.fileRoot || ""
                                     untitled: model.untitled || false
                                     language: model.language
+                                    breakpoints: root.puntosDe(diskPath)
+                                    lineaEjecucion: root._lineaEjecucionPara(diskPath)
+                                    ejecucionError: lineaEjecucion > 0
+                                                    && (depuracion.motivo === "error" || root._terminoConError)
+                                    errorEjecucion: ejecucionError ? depuracion.error : null
+                                    variablesEjecucion: lineaEjecucion > 0 ? depuracion.variables : []
+                                    onBreakpointsEdited: function(lines) { root.ponerPuntosDe(diskPath, lines); }
+                                    onEditadoTrasError: if (depuracion.estado === "terminado") depuracion.olvidar()
                                     minimapVisible: root.minimapOpen
                                     fontFamily: root.fontFamily
                                     fontPx: root.editorFontPx
@@ -2962,6 +3329,8 @@ ApplicationWindow {
                         }
                         loadProfile: root.terminalProfile
                         onOpenPathRequested: function(path, line) { root.openFile(path, line); }
+                        onProgramFinished: function(key, code) { depuracion.procesoTerminado(code); }
+                        onRerunRequested: function(key) { root.reiniciarPython(); }
                         onHideRequested: {
                             root.terminalOpen = false;
                             var pane = root._activePane();
@@ -3004,6 +3373,7 @@ ApplicationWindow {
                 spacing: 0
 
                 Rectangle {
+                    visible: !root._panelDepuracion
                     Layout.fillWidth: true
                     Layout.preferredHeight: root._barHeight
                     color: theme.surface
@@ -3035,6 +3405,7 @@ ApplicationWindow {
 
                 ListView {
                     id: outline
+                    visible: !root._panelDepuracion
                     Layout.topMargin: theme.space_1
                     boundsBehavior: Flickable.StopAtBounds
                     flickDeceleration: 3000
@@ -3122,6 +3493,281 @@ ApplicationWindow {
                         font.family: theme.ui
                     }
                 }
+
+                // ── DEPURACIÓN: el resultado, las variables, la pila y los puntos ──
+                Rectangle {
+                    visible: root._panelDepuracion
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root._barHeight
+                    color: theme.surface
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+                    Row {
+                        anchors.left: parent.left
+                        anchors.leftMargin: theme.space_3
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+                        Icon { name: "bug"; size: 12; tint: theme.ink_dim; anchors.verticalCenter: parent.verticalCenter }
+                        Text {
+                            text: "DEPURACIÓN"
+                            color: theme.ink_dim
+                            font.pixelSize: theme.tiny
+                            font.family: theme.ui
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 1.1
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                    BarButton {
+                        visible: !root.depurando
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        iconName: "close"
+                        tip: "Cerrar y volver al esquema"
+                        onClicked: depuracion.olvidar()
+                    }
+                }
+
+                ColumnLayout {
+                    visible: root._panelDepuracion
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    Layout.topMargin: 8
+                    spacing: 8
+
+                    // Cómo terminó.
+                    Rectangle {
+                        id: tarjetaResultado
+                        readonly property var res: depuracion.resultado
+                        readonly property bool conError: root._terminoConError
+                        readonly property color tinta: conError ? theme.danger
+                                                     : res.detenido ? theme.ink_faint : theme.positive
+                        visible: depuracion.estado === "terminado"
+                        Layout.fillWidth: true
+                        implicitHeight: resultadoCol.implicitHeight + 16
+                        radius: 6
+                        color: Qt.rgba(tinta.r, tinta.g, tinta.b, 0.10)
+                        border.width: 1
+                        border.color: Qt.rgba(tinta.r, tinta.g, tinta.b, 0.45)
+                        ColumnLayout {
+                            id: resultadoCol
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 4
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: tarjetaResultado.conError
+                                      ? "✗ " + root._errorFinal.tipo + " en la línea " + root._errorFinal.linea
+                                      : tarjetaResultado.res.detenido ? "■ Detenido"
+                                      : tarjetaResultado.res.codigo === 0 ? "✓ Terminó sin errores"
+                                      : "Terminó con código " + tarjetaResultado.res.codigo
+                                color: tarjetaResultado.tinta
+                                font.pixelSize: theme.small
+                                font.family: theme.ui
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                visible: tarjetaResultado.conError
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: root._errorFinal.explicacion || ""
+                                color: theme.ink_dim
+                                font.pixelSize: theme.small
+                                font.family: theme.ui
+                            }
+                            Text {
+                                visible: !tarjetaResultado.conError && !tarjetaResultado.res.detenido
+                                text: "en " + Number(tarjetaResultado.res.segundos || 0).toFixed(2) + " s"
+                                color: theme.ink_faint
+                                font.pixelSize: theme.tiny
+                                font.family: theme.ui
+                            }
+                            Text {
+                                visible: tarjetaResultado.conError
+                                text: "Ir a la línea"
+                                color: irMouse.containsMouse ? theme.accent : theme.ink_dim
+                                font.pixelSize: theme.tiny
+                                font.family: theme.ui
+                                font.underline: true
+                                MouseArea {
+                                    id: irMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root._irALinea(root._errorFinal.archivo, root._errorFinal.linea)
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: depuracion.estado === "corriendo"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: "Ejecutando… Si el programa te pide datos, escríbelos en la terminal de abajo."
+                        color: theme.ink_faint
+                        font.pixelSize: theme.small
+                        font.family: theme.ui
+                    }
+
+                    Seccion {
+                        visible: depuracion.variables.length > 0
+                        text: "VARIABLES" + (depuracion.funcion && depuracion.funcion !== "<module>"
+                                             ? "  ·  en " + depuracion.funcion + "()" : "")
+                    }
+                    ListView {
+                        id: listaVariables
+                        visible: depuracion.variables.length > 0
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: 44
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: depuracion.variables
+                        ScrollBar.vertical: ThinScrollBar {}
+                        delegate: Rectangle {
+                            id: filaVariable
+                            required property var modelData
+                            readonly property bool cambiada: !!root._varsCambiadas[modelData.nombre]
+                            width: listaVariables.width
+                            height: 22
+                            radius: 4
+                            color: varMouse.containsMouse ? theme.raised
+                                 : cambiada ? theme.accent_soft : "transparent"
+                            Text {
+                                id: nombreVariable
+                                x: 6
+                                width: Math.min(implicitWidth, filaVariable.width * 0.42)
+                                anchors.verticalCenter: parent.verticalCenter
+                                elide: Text.ElideRight
+                                text: filaVariable.modelData.nombre
+                                color: theme.ink
+                                font.pixelSize: theme.small
+                                font.family: theme.mono
+                            }
+                            Text {
+                                anchors.left: nombreVariable.right
+                                anchors.leftMargin: 6
+                                anchors.right: parent.right
+                                anchors.rightMargin: 6
+                                anchors.verticalCenter: parent.verticalCenter
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: "= " + filaVariable.modelData.valor
+                                color: filaVariable.cambiada ? theme.accent : theme.ink_dim
+                                font.pixelSize: theme.small
+                                font.family: theme.mono
+                            }
+                            MouseArea { id: varMouse; anchors.fill: parent; hoverEnabled: true }
+                            ToolTip.visible: varMouse.containsMouse
+                            ToolTip.delay: 400
+                            ToolTip.text: filaVariable.modelData.nombre + "  ·  " + filaVariable.modelData.tipo
+                                          + (filaVariable.cambiada ? "  ·  cambió en este paso" : "")
+                                          + "\n" + filaVariable.modelData.valor
+                        }
+                    }
+                    Item {
+                        visible: !listaVariables.visible
+                        Layout.fillHeight: true
+                        Layout.fillWidth: true
+                    }
+
+                    Seccion {
+                        visible: depuracion.pila.length > 1
+                        text: "LLAMADAS"
+                    }
+                    Repeater {
+                        model: depuracion.pila.length > 1 ? depuracion.pila.slice(0, 6) : []
+                        delegate: Rectangle {
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            implicitHeight: 22
+                            radius: 4
+                            color: pilaMouse.containsMouse ? theme.raised : index === 0 ? theme.accent_soft : "transparent"
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 6
+                                anchors.right: parent.right
+                                anchors.rightMargin: 6
+                                anchors.verticalCenter: parent.verticalCenter
+                                elide: Text.ElideMiddle
+                                text: (modelData.funcion === "<module>" ? "(el archivo)" : modelData.funcion + "()")
+                                      + "   " + modelData.archivo.split("/").pop() + ":" + modelData.linea
+                                color: index === 0 ? theme.ink : theme.ink_dim
+                                font.pixelSize: theme.small
+                                font.family: theme.mono
+                            }
+                            MouseArea {
+                                id: pilaMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root._irALinea(modelData.archivo, modelData.linea)
+                            }
+                        }
+                    }
+
+                    Seccion { text: "PUNTOS DE PARADA" }
+                    Text {
+                        visible: root._listaPuntos.length === 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: "Haz clic a la izquierda de un número de línea (o pulsa F9) y el programa se parará ahí."
+                        color: theme.ink_faint
+                        font.pixelSize: theme.tiny
+                        font.family: theme.ui
+                        bottomPadding: 8
+                    }
+                    Repeater {
+                        model: root._listaPuntos
+                        delegate: Rectangle {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: 22
+                            radius: 4
+                            color: puntoFilaMouse.containsMouse ? theme.raised : "transparent"
+                            Rectangle {
+                                x: 7
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: theme.danger
+                            }
+                            Text {
+                                x: 22
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.nombre + ":" + modelData.linea
+                                color: theme.ink_dim
+                                font.pixelSize: theme.small
+                                font.family: theme.mono
+                            }
+                            MouseArea {
+                                id: puntoFilaMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root._irALinea(modelData.ruta, modelData.linea)
+                            }
+                            BarButton {
+                                visible: puntoFilaMouse.containsMouse || hovered
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 20
+                                height: 20
+                                iconSize: 10
+                                iconName: "close"
+                                tip: "Quitar este punto"
+                                onClicked: root.ponerPuntosDe(modelData.ruta,
+                                    root.puntosDe(modelData.ruta).filter(function(n) { return n !== modelData.linea; }))
+                            }
+                        }
+                    }
+                    Item { Layout.preferredHeight: 6 }
+                }
             }
         }
 
@@ -3152,6 +3798,52 @@ ApplicationWindow {
                     color: root.dirty ? theme.warning : theme.positive
                     font.pixelSize: theme.tiny
                     font.family: theme.ui
+                }
+
+                // Cómo va la ejecución; un clic abre la terminal.
+                Item {
+                    id: estadoEjecucion
+                    readonly property var res: depuracion.resultado
+                    readonly property color tinta: depuracion.estado === "pausa"
+                        ? (depuracion.motivo === "error" ? theme.danger : theme.accent)
+                        : depuracion.estado === "corriendo" ? theme.positive
+                        : root._terminoConError ? theme.danger : res.detenido ? theme.ink_faint : theme.positive
+                    visible: depuracion.estado !== ""
+                    Layout.preferredWidth: estadoEjecucionFila.implicitWidth
+                    Layout.preferredHeight: 18
+                    Layout.alignment: Qt.AlignVCenter
+                    Row {
+                        id: estadoEjecucionFila
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 5
+                        Icon {
+                            name: depuracion.estado === "pausa" ? "pause" : depuracion.estado === "corriendo" ? "run"
+                                  : root._terminoConError ? "warning" : estadoEjecucion.res.detenido ? "stop" : "check"
+                            size: 11
+                            tint: estadoEjecucion.tinta
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            text: depuracion.estado === "corriendo" ? "Ejecutando " + root._ejecutando.split("/").pop()
+                                : depuracion.estado === "pausa"
+                                  ? (depuracion.motivo === "error" ? "Error en la línea " : "En pausa · línea ") + depuracion.linea
+                                : root._terminoConError
+                                  ? root._errorFinal.tipo + " · línea " + root._errorFinal.linea
+                                : estadoEjecucion.res.detenido ? "Detenido"
+                                : estadoEjecucion.res.codigo === 0
+                                  ? "Terminó bien · " + Number(estadoEjecucion.res.segundos || 0).toFixed(2) + " s"
+                                : "Terminó con código " + estadoEjecucion.res.codigo
+                            color: estadoEjecucion.tinta
+                            font.pixelSize: theme.tiny
+                            font.family: theme.ui
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.terminalOpen = true
+                    }
                 }
 
                 // La rama de git y cuántos archivos tienen cambios sin commit.

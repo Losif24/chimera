@@ -63,5 +63,15 @@
     "Intro, después de elegir con las flechas, completa lo elegido sin ejecutarlo. Si es una carpeta de cd, la lista sigue abierta para bajar a la siguiente, y otro Intro ya ejecuta el cd.",
     "Intro sin tocar las flechas ejecuta lo escrito, como siempre. La lista se abre sola al teclear, y sin esto un git status + Intro completaría una sugerencia en vez de ejecutarse.",
     "Tab completa la opción marcada y Esc cierra la lista. Con la lista cerrada, ↑/↓ vuelven al historial de la shell."
+  ],
+  "1.5.0": [
+    "Ya puedes ejecutar y depurar tus ejercicios de Python desde CODE. Si hay un error, el programa se pausa en la línea que falla y te explica qué pasó. F5 (o el botón ▶ junto a las pestañas) guarda y ejecuta el archivo en su propia pestaña de la terminal. Cuando el programa pida datos con input(), los escribes ahí.Si todo va bien, la terminal y la barra de estado lo dicen: «✓ terminó sin errores · 0,42 s».",
+    "Si hay un error, se pausa en la línea que falla. Queda en rojo con una burbuja que explica en español qué pasó y cómo suele arreglarse, más el valor de cada variable en ese momento. Por ejemplo: «Estás dividiendo entre cero…», «Usas «totl», pero no existe. ¿Quisiste decir «total»?», «Estás uniendo texto con un número…», o que falta «:» o la sangría no cuadra. F5 termina el programa. Puntos de parada: clic a la izquierda del número de línea (o F9). Se mueven con su línea si escribes encima.Paso a paso:",
+    "F10 empieza parado en la primera línea; en pausa, F10 pasa a la siguiente.",
+    "F11 entra en la función de esa línea y Mayús+F11 sale de ella.",
+    "F5 continúa, Mayús+F5 detiene y Ctrl+Mayús+F5 reinicia.",
+    "Una barra flotante sobre el código tiene los mismos botones.Panel DEPURACIÓN (en la columna del esquema): las variables, con las que acaban de cambiar en ámbar, las llamadas hasta ese punto, los puntos de parada y cómo terminó.",
+    "Ctrl+F5 ejecuta sin pausas, aunque el error también se explica y se marca.",
+    "Todo está también en el menú nuevo Ejecutar."
   ]
 }

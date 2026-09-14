@@ -384,6 +384,33 @@ la línea o el bloque, con el símbolo que le toca a cada lenguaje. Ctrl+F
 busca (y opcionalmente reemplaza) dentro del archivo abierto, distinto del
 buscador de todo el proyecto.
 
+**Ejecutar y depurar Python** (menú *Ejecutar*, o el ▶ junto a las pestañas).
+Pensado para ejercicios: `F5` guarda y ejecuta el archivo en su propia pestaña de
+la terminal, así que `input()` funciona como en cualquier consola. Si todo va
+bien, lo dice (`✓ terminó sin errores · 0,42 s`). Si hay un error, el programa
+**se para en la línea que falla**: queda marcada en rojo con una burbuja que
+explica en español qué pasó y qué suele arreglarlo («Estás dividiendo entre
+cero…», «Usas «totl», pero no existe. ¿Quisiste decir «total»?», «Estás uniendo
+texto con un número…», falta de «:», sangría, índices, claves…) y el valor de
+cada variable en ese momento; la terminal repite la explicación.
+
+- **Puntos de parada**: clic a la izquierda de un número de línea (o `F9`). Se
+  mueven con su línea al escribir encima.
+- **Paso a paso**: `F10` empieza parado en la primera línea; en pausa, `F10` pasa a
+  la siguiente, `F11` entra en la función de esa línea, `Mayús+F11` sale de ella y
+  `F5` continúa. Una barra flotante sobre el código tiene los mismos botones,
+  más reiniciar y detener.
+- **Panel DEPURACIÓN** (en la columna del esquema): las variables, con las que
+  acaban de cambiar en ámbar; las llamadas hasta ahí (clic para ir); los puntos
+  de parada, y cómo terminó.
+- `Ctrl+F5` ejecuta sin pausas: el error se explica y se marca igual.
+
+Usa el Python de la carpeta: el `.venv` del proyecto si lo hay; si no, el
+`python` del PATH (nunca el acceso directo de la Microsoft Store) o el lanzador
+`py`. El ejecutor (`resources/depurador/chimera_depurar.py`) corre con ese
+Python, sólo con la biblioteca estándar (3.8 o más), y habla con CODE por un
+socket local.
+
 **La terminal integrada** abre PowerShell por defecto —completa rutas,
 parámetros y cmdlets de verdad, no como `cmd.exe`—, con `cd` directo a
 cualquier archivo o carpeta del árbol («Abrir terminal aquí» en el menú del
@@ -445,6 +472,11 @@ temporales y, en `pruebas/_ventanas.py terminal`, con una PowerShell de verdad.
 | `Ctrl+Mayús+Ñ` | mostrar/ocultar la terminal |
 | ``Ctrl+Mayús+` `` | nueva terminal |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | zoom del editor |
+| `F5` | ejecutar (para en errores y puntos) · continuar |
+| `Ctrl+F5` | ejecutar sin pausas |
+| `F10` / `F11` / `Mayús+F11` | paso a paso: siguiente línea / entrar / salir |
+| `F9` | poner o quitar punto de parada |
+| `Mayús+F5` / `Ctrl+Mayús+F5` | detener / reiniciar |
 | `Ctrl+Z` / `Ctrl+Y` | deshacer / rehacer |
 
 Todos se cambian en *Preferencias → Atajos de teclado…*: «Cambiar» y se pulsa
@@ -538,8 +570,11 @@ se renderiza con la GPU (ventana oculta) para comprobar que la lámina se ve.
 También recorre la página de un proyecto (crear, renombrar, F2, `ch <ruta>`),
 `ch-code archivo` y Ctrl+Mayús+Ñ en CODE; el escenario `editor` pliega,
 escribe con varios cursores, lee las marcas de un repositorio git temporal y
-reemplaza en disco. `test_biblioteca.py`, `test_atajos.py`, `test_edicion.py`
-y `test_git_y_reemplazar.py` prueban lo de debajo sin ventanas.
+reemplaza en disco; el escenario `ejecutar` pulsa F5 sobre un ejercicio con
+`input()`, escribe en la terminal y recorre punto de parada, entrar en la función
+y el error. `test_biblioteca.py`, `test_atajos.py`, `test_edicion.py`,
+`test_git_y_reemplazar.py` y `test_depurar.py` (el ejecutor contra un CODE de
+mentira) prueban lo de debajo sin ventanas.
 `CHIMERA_PRUEBAS_RAPIDAS=1` salta los dos lentos.
 
 ### Decisiones que no hay que deshacer

@@ -49,6 +49,8 @@ binaries += [(os.path.join(WINPTY, name), "winpty")
 datas = [
     (os.path.join(ROOT, "ui", "qml"), "chimera/ui/qml"),
     (os.path.join(ROOT, "resources", "icons"), "chimera/resources/icons"),
+    # Se ejecuta con el Python del usuario: va como archivo, no dentro del .exe.
+    (os.path.join(ROOT, "resources", "depurador"), "chimera/resources/depurador"),
 ]
 for name in ("Chimera.ico", "ChimeraCode.ico", "ChimeraAnalisis.ico", "chimera-sello.png",
              "chimera-code.png", "chimera-analisis.png", "chimera-portada.mp4", "chimera-portada.png"):

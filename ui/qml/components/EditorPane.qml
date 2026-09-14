@@ -1277,6 +1277,62 @@ Item {
     }
     function unfold() { if (tools.unfold(pane.currentLine)) pane._remaquetar(); }
 
+    // ── ejecutar y depurar (lo manda `CodeEditor`, ver `ui/depuracion.py`) ──
+    //: Las líneas con punto de parada de este archivo.
+    property var breakpoints: []
+    readonly property var _bpSet: {
+        var s = {};
+        for (var i = 0; i < pane.breakpoints.length; i++) s[pane.breakpoints[i]] = true;
+        return s;
+    }
+    //: La línea donde está parado el programa (0 = ninguna) y si es por un error.
+    property int lineaEjecucion: 0
+    property bool ejecucionError: false
+    //: {tipo, mensaje, explicacion, codigo} del error, y las variables de ese momento.
+    property var errorEjecucion: null
+    property var variablesEjecucion: []
+    property bool _burbujaErrorCerrada: false
+    //: Colores de verdad para teñir con alfa: el tema los da como texto y `.r` no existe en un texto.
+    property color _rojo: theme.danger
+    property color _ambar: theme.warning
+    onErrorEjecucionChanged: pane._burbujaErrorCerrada = false
+    //: Se pide poner o quitar un punto (el panel no guarda la lista: la lleva CODE).
+    signal breakpointsEdited(var lines)
+    //: Se tocó el texto con un error marcado: la marca ya no vale.
+    signal editadoTrasError()
+
+    function toggleBreakpoint(line) {
+        var lista = pane.breakpoints.filter(function(n) { return n !== line; });
+        if (lista.length === pane.breakpoints.length) lista.push(line);
+        pane.breakpointsEdited(lista.sort(function(a, b) { return a - b; }));
+    }
+    function toggleBreakpointHere() { pane.toggleBreakpoint(pane.currentLine); }
+
+    //: Lleva la vista a una línea sin mover el cursor (la del programa en pausa).
+    function mostrarLinea(line) {
+        if (pane._hidden > 0 && tools.unfoldAt(pane._offsetOfLine(line))) pane._remaquetar();
+        var y = pane._rowTop(pane._rowOf(line));
+        if (y < body.contentY + pane.lineHeight || y > body.contentY + body.height - 3 * pane.lineHeight)
+            body.contentY = Math.max(0, Math.min(body.contentHeight - body.height, y - body.height / 3));
+    }
+
+    // Los puntos de parada siguen a su línea al insertar o borrar líneas encima.
+    Connections {
+        target: tools
+        function onLineasMovidas(desde, delta, alInicio) {
+            if (pane.breakpoints.length === 0) return;
+            var lista = [], cambio = false;
+            for (var i = 0; i < pane.breakpoints.length; i++) {
+                var n = pane.breakpoints[i];
+                var mueve = alInicio ? n >= desde : n > desde;
+                if (delta < 0 && n > desde && n <= desde - delta) { cambio = true; continue; }   // borrada
+                if (mueve) { n += delta; cambio = true; }
+                if (lista.indexOf(n) < 0) lista.push(n);
+            }
+            if (cambio) pane.breakpointsEdited(lista);
+        }
+    }
+
     //: Las cabeceras (por sangría) que contienen `line`, para la ruta de símbolos.
     function enclosingLines(line) {
         pane._guidesRevision;
@@ -1523,8 +1579,8 @@ Item {
         height: visible ? 30 : 0
         color: pane.loadError ? Qt.rgba(theme.danger.r, theme.danger.g,
                                         theme.danger.b, 0.14)
-                              : Qt.rgba(theme.warning.r, theme.warning.g,
-                                        theme.warning.b, 0.14)
+                              : Qt.rgba(pane._ambar.r, pane._ambar.g,
+                                        pane._ambar.b, 0.14)
 
         Rectangle {
             anchors.left: parent.left
@@ -1701,6 +1757,53 @@ Item {
                     width: gutter.width
                     height: pane.lineHeight
 
+                    // Clic en el hueco de la izquierda o sobre el número: punto de parada.
+                    MouseArea {
+                        id: puntoMouse
+                        width: gutter._markerWidth + gutter._numbersWidth
+                        height: parent.height
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pane.toggleBreakpoint(filaMargen.line)
+                    }
+                    Rectangle {
+                        readonly property bool puesto: !!pane._bpSet[filaMargen.line]
+                        visible: puesto || puntoMouse.containsMouse
+                        x: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 9
+                        height: 9
+                        radius: 4.5
+                        color: theme.danger
+                        opacity: puesto ? 1 : 0.35
+                    }
+                    // La línea donde está parado el programa: una flecha encima del punto.
+                    Canvas {
+                        id: flechaEjecucion
+                        visible: pane.lineaEjecucion === filaMargen.line && pane.lineaEjecucion > 0
+                        x: 1
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 12
+                        height: 12
+                        property color tinta: pane.ejecucionError ? theme.danger : theme.accent
+                        onTintaChanged: requestPaint()
+                        onVisibleChanged: if (visible) requestPaint()
+                        onPaint: {
+                            var ctx = getContext("2d");
+                            ctx.reset();
+                            ctx.fillStyle = tinta;
+                            ctx.beginPath();
+                            ctx.moveTo(0, 3); ctx.lineTo(6, 3); ctx.lineTo(6, 0); ctx.lineTo(12, 6);
+                            ctx.lineTo(6, 12); ctx.lineTo(6, 9); ctx.lineTo(0, 9);
+                            ctx.closePath();
+                            ctx.fill();
+                        }
+                    }
+                    ToolTip.visible: puntoMouse.containsMouse
+                    ToolTip.delay: 900
+                    ToolTip.text: pane._bpSet[filaMargen.line] ? "Quitar el punto de parada  (F9)"
+                                                                : "Poner un punto de parada: al ejecutar, el programa se para aquí  (F9)"
+
                     Text {
                         x: gutter._markerWidth
                         width: gutter._numbersWidth
@@ -1873,6 +1976,22 @@ Item {
                 Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
             }
 
+            // La línea donde está parado el programa: ámbar, o roja si es un error.
+            Rectangle {
+                visible: pane.lineaEjecucion > 0
+                x: body.contentX
+                y: visible ? pane._rowTop(pane._rowOf(pane.lineaEjecucion)) : 0
+                width: body.width
+                height: pane.lineHeight
+                color: pane.ejecucionError ? Qt.rgba(pane._rojo.r, pane._rojo.g, pane._rojo.b, 0.16)
+                                           : Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b, 0.16)
+                Rectangle {
+                    width: 2
+                    height: parent.height
+                    color: pane.ejecucionError ? theme.danger : pane.accentColor
+                }
+            }
+
             // El bloque que plegaría la flecha bajo el ratón, y cada cabecera
             // plegada con un tinte: se ve de lejos que ahí dentro hay más.
             Rectangle {
@@ -2025,6 +2144,7 @@ Item {
                 // igual de bien esté visible o no éste.
                 cursorVisible: false
                 onTextChanged: {
+                    if (pane.ejecucionError) pane.editadoTrasError();
                     if (!pane._loading) pane.dirty = true;
                     minimapSyncTimer.restart();
                     guidesTimer.restart();
@@ -2516,6 +2636,123 @@ Item {
         }
     }
 
+    // ── la burbuja del error: qué pasó, por qué y qué valían las variables ──
+    Rectangle {
+        id: errorBubble
+        readonly property var err: pane.errorEjecucion
+        readonly property real _debajo: aviso.height + pane._rowTop(pane._rowOf(pane.lineaEjecucion) + 1) - body.contentY + 4
+        visible: pane.ejecucionError && err !== null && pane.lineaEjecucion > 0 && !pane._burbujaErrorCerrada
+                 && _debajo > 0 && _debajo < pane.height
+        z: 1001
+        x: gutter.width + 10
+        y: _debajo + height <= pane.height - 4 ? _debajo : Math.max(4, _debajo - height - pane.lineHeight - 8)
+        width: Math.min(640, pane.width - x - 16)
+        height: errorColumna.implicitHeight + 16
+        radius: theme.radius
+        color: theme.overlay
+        border.width: 1
+        border.color: Qt.rgba(pane._rojo.r, pane._rojo.g, pane._rojo.b, 0.6)
+
+        ColumnLayout {
+            id: errorColumna
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 6
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Rectangle {
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    radius: 9
+                    color: Qt.rgba(pane._rojo.r, pane._rojo.g, pane._rojo.b, 0.18)
+                    Text {
+                        anchors.centerIn: parent
+                        text: "✗"
+                        color: theme.danger
+                        font.pixelSize: 11
+                        font.weight: Font.Bold
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: errorBubble.err ? errorBubble.err.tipo + "  ·  línea " + pane.lineaEjecucion : ""
+                    color: theme.danger
+                    font.pixelSize: theme.body
+                    font.family: theme.ui
+                    font.weight: Font.DemiBold
+                }
+                BotonBarra {
+                    iconName: "close"
+                    iconSize: 11
+                    tip: "Ocultar la explicación (la línea sigue marcada)"
+                    onClicked: pane._burbujaErrorCerrada = true
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: text !== ""
+                text: errorBubble.err ? errorBubble.err.mensaje : ""
+                wrapMode: Text.Wrap
+                color: theme.ink_dim
+                font.pixelSize: Math.max(11, pane.fontPx - 1)
+                font.family: pane.fontFamily
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Text {
+                    text: "→"
+                    color: theme.accent
+                    font.pixelSize: theme.body
+                    Layout.alignment: Qt.AlignTop
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: errorBubble.err ? errorBubble.err.explicacion : ""
+                    wrapMode: Text.WordWrap
+                    color: theme.ink
+                    font.pixelSize: theme.body
+                    font.family: theme.ui
+                    lineHeight: 1.15
+                }
+            }
+            Flow {
+                Layout.fillWidth: true
+                visible: pane.variablesEjecucion.length > 0
+                spacing: 6
+                Repeater {
+                    model: pane.variablesEjecucion.slice(0, 8)
+                    delegate: Rectangle {
+                        required property var modelData
+                        height: 20
+                        width: Math.min(errorColumna.width, chipTexto.implicitWidth + 12)
+                        radius: 4
+                        color: theme.surface
+                        border.width: 1
+                        border.color: theme.border
+                        Text {
+                            id: chipTexto
+                            anchors.left: parent.left
+                            anchors.leftMargin: 6
+                            anchors.right: parent.right
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: modelData.nombre + " = " + modelData.valor
+                            color: theme.ink_dim
+                            font.pixelSize: theme.small
+                            font.family: pane.fontFamily
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ── la burbuja de un cambio de git: lo que había y «Revertir» ─────────
     Rectangle {
         id: gitBubble
@@ -2588,7 +2825,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: viejasTexto.implicitHeight + 10
                 radius: theme.radius_small
-                color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.10)
+                color: Qt.rgba(pane._rojo.r, pane._rojo.g, pane._rojo.b, 0.10)
                 clip: true
                 Text {
                     id: viejasTexto

@@ -28,6 +28,10 @@ Item {
     property int rowsCount: 24
     readonly property string shellName: session.shellName
     property string title: ""
+    //: Un programa en vez de una shell (ejecutar un .py desde el editor).
+    property var program: []
+    property string programLabel: ""
+    readonly property bool isProgram: !!root.program && root.program.length > 0
 
     //: Todas las sugerencias de la carpeta (las pone `TerminalDock`).
     property var suggestionSource: []
@@ -46,6 +50,9 @@ Item {
     signal wantsSuggestions()
     //: Un comando enviado con Intro, para la historia de la carpeta.
     signal commandEntered(string command)
+    //: Pestaña de programa: terminó (con su código) o se pide volver a ejecutarlo.
+    signal programFinished(int code)
+    signal rerunRequested()
 
     property var emu: Core.create(100, 24)
     property int scrollOffset: 0            // líneas por encima del final
@@ -76,6 +83,8 @@ Item {
         root.emu = Core.create(root.cols, root.rowsCount);
         root.scrollOffset = 0;
         root._clearSelection();
+        session.program = root.program;
+        session.programLabel = root.programLabel;
         session.start(root.cwd, root.cols, root.rowsCount, root.shell, root.loadProfile);
         root._repaint();
     }
@@ -154,8 +163,13 @@ Item {
         onFinished: function() {
             root.exited = true;
             var code = session.exitCode();
-            root.emu.feed("\r\n\x1b[90m[proceso terminado" + (code >= 0 ? " con código " + code : "")
-                          + " · Intro para reiniciar]\x1b[0m\r\n");
+            if (root.isProgram) {
+                root.emu.feed("\r\n\x1b[90m[terminó · Intro para volver a ejecutar]\x1b[0m\r\n");
+                root.programFinished(code);
+            } else {
+                root.emu.feed("\r\n\x1b[90m[proceso terminado" + (code >= 0 ? " con código " + code : "")
+                              + " · Intro para reiniciar]\x1b[0m\r\n");
+            }
             root._repaint();
         }
     }
@@ -251,7 +265,7 @@ Item {
         }
         return own.concat(starts, contains).slice(0, 8);
     }
-    readonly property bool suggestionsVisible: keyCatcher.activeFocus && root.started && !root.exited
+    readonly property bool suggestionsVisible: keyCatcher.activeFocus && root.started && !root.exited && !root.isProgram
         && !root._suggestDismissed && root._matches.length > 0 && root.scrollOffset === 0
 
     function acceptSuggestion(index) {
@@ -560,7 +574,9 @@ Item {
                                              || k === Qt.Key_S || k === Qt.Key_B || k === Qt.Key_Equal || k === Qt.Key_Plus
                                              || k === Qt.Key_Minus || k === Qt.Key_0))
                                    || (ctrl && shift && k !== Qt.Key_C && k !== Qt.Key_V)
-                                   || ((event.modifiers & Qt.AltModifier) && k === Qt.Key_F4);
+                                   || ((event.modifiers & Qt.AltModifier) && k === Qt.Key_F4)
+                                   // Ejecutar y depurar: F5, F9, F10 y F11 mandan en CODE aunque escribas aquí.
+                                   || k === Qt.Key_F5 || k === Qt.Key_F9 || k === Qt.Key_F10 || k === Qt.Key_F11;
                 event.accepted = !keepInWindow;
             }
 
@@ -615,7 +631,10 @@ Item {
 
                 if (!root.started) return;
                 if (root.exited) {
-                    if (key === Qt.Key_Return || key === Qt.Key_Enter) root.restart();
+                    if (key === Qt.Key_Return || key === Qt.Key_Enter) {
+                        if (root.isProgram) root.rerunRequested();
+                        else root.restart();
+                    }
                     return;
                 }
 
@@ -638,7 +657,7 @@ Item {
             root._inputCol = root.emu.cx;
         }
         if (key === Qt.Key_Return || key === Qt.Key_Enter) {
-            if (root._typed !== null && root._typed.trim() !== "") root.commandEntered(root._typed.trim());
+            if (!root.isProgram && root._typed !== null && root._typed.trim() !== "") root.commandEntered(root._typed.trim());
             root._typed = "";
             root._contextual = null;
             root._inputLine = -1;

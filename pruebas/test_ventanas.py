@@ -57,6 +57,9 @@ class Ventanas(unittest.TestCase):
     def test_editor_plegar_cursores_git_y_reemplazar(self):
         self._revisar(escenario("editor"))
 
+    def test_ejecutar_y_depurar_un_ejercicio_de_python(self):
+        self._revisar(escenario("ejecutar"))
+
     @unittest.skipIf(RAPIDAS, "CHIMERA_PRUEBAS_RAPIDAS")
     def test_launcher_abre_code_y_analisis_y_se_hablan(self):
         self._revisar(escenario("ipc"))

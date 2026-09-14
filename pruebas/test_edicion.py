@@ -11,7 +11,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QGuiApplication, QTextDocument     # noqa: E402
+from PySide6.QtGui import QGuiApplication, QTextCursor, QTextDocument     # noqa: E402
 
 _app = QGuiApplication.instance() or QGuiApplication([])
 
@@ -37,6 +37,7 @@ class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.doc = QTextDocument()
         self.doc.setPlainText(CODIGO)
+        self.doc.documentLayout()          # como en CODE: sin maquetación no hay contentsChange
         self.tools = EditorTools()
         self.tools.usar_documento(self.doc)
 
@@ -140,6 +141,21 @@ class Plegar(Base):
         # Una línea más arriba: la cabecera pasa a la 6, lo oculto a 7-10 y la 11 se ve en la fila 7.
         self.assertEqual(self.tools.rowOfLine(11), 7)
         self.assertEqual(self.tools.rowOfLine(8), 6)
+
+
+class LineasMovidas(Base):
+    def test_avisa_de_lineas_insertadas_y_borradas(self):
+        avisos = []
+        self.tools.lineasMovidas.connect(lambda linea, delta, inicio: avisos.append((linea, delta, inicio)))
+        cursor = QTextCursor(self.doc)
+        cursor.setPosition(self.doc.findBlockByNumber(2).position())      # principio de la línea 3
+        cursor.insertText("x = 1\ny = 2\n")
+        cursor.setPosition(self.doc.findBlockByNumber(0).position() + 3)   # dentro de la línea 1
+        cursor.insertText("a")
+        cursor.setPosition(self.doc.findBlockByNumber(3).position())
+        cursor.setPosition(self.doc.findBlockByNumber(5).position(), QTextCursor.MoveMode.KeepAnchor)
+        cursor.removeSelectedText()
+        self.assertEqual(avisos, [(3, 2, True), (4, -2, True)])
 
 
 class Cursores(Base):

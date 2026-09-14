@@ -159,12 +159,26 @@ class TerminalSession(QObject):
         self._flush_armed = False
         self._shell_name = ""
         self._exit_code = -1
+        self._program: list[str] = []
+        self._program_label = ""
         self._pending.connect(self._arm_flush)
 
     def _get_shell_name(self) -> str:
         return self._shell_name
 
     shellName = Property(str, _get_shell_name, notify=shellNameChanged)
+
+    def _get_program(self) -> list:
+        return self._program
+
+    def _set_program(self, argv) -> None:
+        self._program = [str(a) for a in (argv or [])]
+
+    #: Un programa en vez de una shell (la pestaña «▶ ejercicio.py»): se lanza
+    #: tal cual en la consola, sin prompt ni aviso de carpeta.
+    program = Property("QVariantList", _get_program, _set_program)
+    programLabel = Property(str, lambda self: self._program_label,
+                            lambda self, valor: setattr(self, "_program_label", valor))
 
     @Slot(result=int)
     def exitCode(self) -> int:
@@ -184,11 +198,15 @@ class TerminalSession(QObject):
             self.finished.emit()
             return
 
-        argv, label = _shell_command(shell, load_profile)
         env = dict(os.environ)
         env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor",
                     "TERM_PROGRAM": "Chimera"})
-        argv = _entorno_carpeta(argv, env)
+        if self._program:
+            argv, label = list(self._program), self._program_label or Path(self._program[0]).stem
+            env["PYTHONUNBUFFERED"] = "1"
+        else:
+            argv, label = _shell_command(shell, load_profile)
+            argv = _entorno_carpeta(argv, env)
         try:
             self._pty = winpty.PtyProcess.spawn(
                 argv, cwd=cwd or None, env=env,

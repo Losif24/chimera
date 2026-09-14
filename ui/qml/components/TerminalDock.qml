@@ -27,6 +27,9 @@ Item {
     signal hideRequested()
     //: Ctrl+clic en una ruta de la salida: `CodeEditor` la abre.
     signal openPathRequested(string path, int line)
+    //: Pestañas de programa («▶ ejercicio.py»): acabó, o Intro pide repetirlo.
+    signal programFinished(string key, int code)
+    signal rerunRequested(string key)
 
     readonly property var shells: app.terminalShells()
 
@@ -48,10 +51,45 @@ Item {
 
     function newTerminal(folder, shell) {
         terminalsModel.append({ number: root._nextNumber, folder: folder || "", exited: false,
-                                shell: shell || "", shellName: "" });
+                                shell: shell || "", shellName: "", programJson: "", label: "", runKey: "" });
         root._nextNumber++;
         root.currentIndex = terminalsModel.count - 1;
         root._withCurrent(function(panel) { panel.focusInput(); });
+    }
+
+    //: Corre `argv` en su propia pestaña; la misma `key` reutiliza la pestaña
+    //: (volver a ejecutar un archivo no llena la barra de pestañas).
+    function runProgram(key, argv, cwd, label) {
+        var indice = root._indexOfKey(key);
+        if (indice < 0) {
+            terminalsModel.append({ number: root._nextNumber, folder: cwd || "", exited: false, shell: "",
+                                    shellName: "", programJson: JSON.stringify(argv), label: label, runKey: key });
+            root._nextNumber++;
+            root.currentIndex = terminalsModel.count - 1;
+        } else {
+            terminalsModel.setProperty(indice, "programJson", JSON.stringify(argv));
+            terminalsModel.setProperty(indice, "folder", cwd || "");
+            terminalsModel.setProperty(indice, "label", label);
+            root.currentIndex = indice;
+            var panel = panels.itemAt(indice);
+            if (panel) {
+                panel.program = argv;
+                panel.restart();
+            }
+        }
+        root._withCurrent(function(panel) { panel.focusInput(); });
+    }
+
+    function stopProgram(key) {
+        var indice = root._indexOfKey(key);
+        var panel = indice >= 0 ? panels.itemAt(indice) : null;
+        if (panel && panel.started && !panel.exited) panel.stop();
+    }
+
+    function _indexOfKey(key) {
+        for (var i = 0; i < terminalsModel.count; i++)
+            if (key && terminalsModel.get(i).runKey === key) return i;
+        return -1;
     }
 
     function ensureOne() {
@@ -174,15 +212,16 @@ Item {
                         spacing: 6
 
                         Icon {
-                            name: "terminal"
+                            name: model.runKey ? "run" : "terminal"
                             size: 12
-                            tint: tab.current ? theme.accent : theme.ink_faint
+                            tint: model.runKey && !model.exited ? theme.positive
+                                : tab.current ? theme.accent : theme.ink_faint
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
                             id: tabText
-                            text: root._label(model.folder, model.number, model.shellName)
-                                  + (model.exited ? "  · terminada" : "")
+                            text: (model.label || root._label(model.folder, model.number, model.shellName))
+                                  + (model.exited ? (model.runKey ? "  · terminó" : "  · terminada") : "")
                             elide: Text.ElideMiddle
                             width: Math.min(implicitWidth, tabRow.width - 18)
                             color: model.exited ? theme.ink_faint
@@ -328,6 +367,10 @@ Item {
                     projectRoot: root.cwd
                     editorDir: root.editorDir
                     shell: model.shell || ""
+                    program: model.programJson ? JSON.parse(model.programJson) : []
+                    programLabel: model.label || ""
+                    onProgramFinished: function(code) { root.programFinished(model.runKey, code); }
+                    onRerunRequested: root.rerunRequested(model.runKey)
                     loadProfile: root.loadProfile
                     highlighted: root.split && terminalsModel.count > 1
                                  && index === root.currentIndex

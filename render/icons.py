@@ -470,6 +470,56 @@ def _run(p: QPainterPath) -> None:
     p.closeSubpath()
 
 
+def _pause(p: QPainterPath) -> None:
+    """Pausar: dos barras."""
+    _rect(p, 7, 5, 3.5, 14, 1)
+    _rect(p, 13.5, 5, 3.5, 14, 1)
+
+
+def _stop(p: QPainterPath) -> None:
+    """Detener: un cuadrado."""
+    _rect(p, 6, 6, 12, 12, 2)
+
+
+def _step_over(p: QPainterPath) -> None:
+    """Pasar por encima: un arco que salta sobre el punto."""
+    p.arcMoveTo(QRectF(4, 5, 16, 14), 180)
+    p.arcTo(QRectF(4, 5, 16, 14), 180, -180)
+    p.moveTo(16.5, 9)
+    p.lineTo(20, 12)
+    p.lineTo(23, 8.5)
+    _circle(p, 12, 18.5, 1.8)
+
+
+def _step_into(p: QPainterPath) -> None:
+    """Entrar: una flecha que baja hasta el punto."""
+    _line(p, 12, 3, 12, 13)
+    p.moveTo(8, 9.5)
+    p.lineTo(12, 13.5)
+    p.lineTo(16, 9.5)
+    _circle(p, 12, 19, 1.8)
+
+
+def _step_out(p: QPainterPath) -> None:
+    """Salir: una flecha que sube desde el punto."""
+    _line(p, 12, 15, 12, 4)
+    p.moveTo(8, 8)
+    p.lineTo(12, 4)
+    p.lineTo(16, 8)
+    _circle(p, 12, 19.5, 1.8)
+
+
+def _bug(p: QPainterPath) -> None:
+    """Depurar: un bicho sencillo (cuerpo, cabeza y patas)."""
+    p.addRoundedRect(QRectF(7.5, 8.5, 9, 11), 4.5, 4.5)
+    _line(p, 12, 11, 12, 19.5)
+    p.arcMoveTo(QRectF(9, 4, 6, 6), 0)
+    p.arcTo(QRectF(9, 4, 6, 6), 0, 180)
+    for y in (11, 14.5, 18):
+        _line(p, 7.5, y, 4, y - 1.5)
+        _line(p, 16.5, y, 20, y - 1.5)
+
+
 def _split(p: QPainterPath) -> None:
     """Un marco partido en dos: varias terminales a la vista, lado a lado."""
     _rect(p, 3, 4, 18, 16, 2.5)
@@ -522,6 +572,8 @@ ICONS: dict[str, Draw] = {
     "filter": _filter, "book": _book, "fit": _fit, "more": _more, "eye": _eye,
     "terminal": _terminal, "split": _split, "code": _code, "map": _map,
     "home": _home, "check": _check, "run": _run, "branch": _branch,
+    "pause": _pause, "stop": _stop, "step-over": _step_over, "step-into": _step_into,
+    "step-out": _step_out, "bug": _bug,
     "win-minimize": _win_minimize, "win-maximize": _win_maximize,
     "win-restore": _win_restore, "panel-left": _panel_left,
     "panel-bottom": _panel_bottom, "panel-right": _panel_right,
@@ -531,7 +583,7 @@ ICONS: dict[str, Draw] = {
 
 #: Los que se rellenan en vez de trazarse.  Un icono de carpeta con relleno se
 #: lee mejor a tamaño pequeño; uno de lupa con relleno es una mancha.
-FILLED = frozenset({"back", "forward", "filter", "more"})
+FILLED = frozenset({"back", "forward", "filter", "more", "pause", "stop"})
 
 
 def render(name: str, size: int, color: str, ratio: float = 1.0) -> QImage:

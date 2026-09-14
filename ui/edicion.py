@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 
-from PySide6.QtCore import Property, QObject, Slot
+from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QTextCursor, QTextDocument
 from PySide6.QtQml import QmlElement
 
@@ -52,6 +52,10 @@ def _u16(texto: str) -> int:
 class EditorTools(QObject):
     """Lo que el `TextEdit` no trae: plegado y varios cursores (ver arriba)."""
 
+    #: (línea donde fue el cambio, cuántas líneas más o menos, si fue al principio
+    #: de esa línea): para mover los puntos de parada con el texto.
+    lineasMovidas = Signal(int, int, bool)
+
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
         self._qdoc = None
@@ -59,6 +63,7 @@ class EditorTools(QObject):
         self._visibles: list[int] | None = None
         self._sucio = True
         self._hay_ocultos = False
+        self._bloques = 0
 
     # ── el documento ────────────────────────────────────────────────────────
     def _set_text_document(self, qdoc) -> None:
@@ -76,11 +81,19 @@ class EditorTools(QObject):
         self._doc = doc
         self._hay_ocultos = False
         self._sucio = True
+        self._bloques = doc.blockCount() if doc is not None else 0
         if doc is not None:
             doc.contentsChange.connect(self._cambio)
 
-    def _cambio(self, *_):
+    def _cambio(self, posicion=0, *_):
         self._sucio = True
+        if self._doc is None:
+            return
+        total = self._doc.blockCount()
+        delta, self._bloques = total - self._bloques, total
+        if delta:
+            bloque = self._doc.findBlock(posicion)
+            self.lineasMovidas.emit(bloque.blockNumber() + 1, delta, posicion == bloque.position())
 
     def _mapa(self) -> list[int] | None:
         """Los números de bloque visibles, o `None` si se ven todos."""
