@@ -62,6 +62,10 @@ class Ventanas(unittest.TestCase):
     def test_portada_con_alfa_renderizada_por_gpu(self):
         self._revisar(escenario("gpu", plataforma=None))
 
+    @unittest.skipIf(RAPIDAS or not shutil.which("pwsh.exe"), "necesita PowerShell 7")
+    def test_terminal_real_completa_cd_y_sigue_la_carpeta(self):
+        self._revisar(escenario("terminal"))
+
     def test_cada_ventana_sale_con_cero(self):
         """Abrir y salir de verdad (`chimera.py <rol>`): los escenarios salen con
         `os._exit`, y un cierre que revienta sólo se ve aquí."""

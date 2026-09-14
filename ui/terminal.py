@@ -22,6 +22,7 @@ QML y con él la ventana entera; aquí dentro sólo falla la terminal.
 """
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import threading
@@ -73,6 +74,47 @@ def available_shells() -> list[dict]:
     if _git_bash():
         out.append({"id": "bash", "label": "Git Bash"})
     return out
+
+
+# ── la carpeta actual: cada shell la avisa con OSC 9;9 ─────────────────────
+# El autocompletado necesita saber dónde está la shell DE VERDAD, no dónde se
+# abrió. `TerminalCore.js` ya lee el aviso; aquí se le enseña a cada shell a
+# mandarlo. En PowerShell 7 con `LocationChangedAction`, sin tocar el prompt
+# (oh-my-posh sigue leyendo bien el código de salida del último comando).
+_PWSH_CARPETA = r"""
+function global:__ChimeraCarpeta {
+    $l = $ExecutionContext.SessionState.Path.CurrentLocation
+    if ($l.Provider.Name -eq 'FileSystem') { [Console]::Write("$([char]27)]9;9;`"$($l.ProviderPath)`"$([char]27)\") }
+}
+if ($ExecutionContext.InvokeCommand.PSObject.Properties['LocationChangedAction']) {
+    $global:__ChimeraAntes = $ExecutionContext.InvokeCommand.LocationChangedAction
+    $ExecutionContext.InvokeCommand.LocationChangedAction = {
+        param($origen, $cambio)
+        if ($global:__ChimeraAntes) { & $global:__ChimeraAntes $origen $cambio }
+        __ChimeraCarpeta
+    }
+} else {
+    $global:__ChimeraPrompt = $function:prompt
+    function global:prompt { $texto = & $global:__ChimeraPrompt; __ChimeraCarpeta; $texto }
+}
+__ChimeraCarpeta
+"""
+
+
+def _entorno_carpeta(shell_argv: list[str], env: dict) -> list[str]:
+    """El argv y el entorno con el aviso de carpeta de cada shell."""
+    nombre = Path(shell_argv[0]).name.lower()
+    if nombre in ("pwsh.exe", "powershell.exe"):
+        codificado = base64.b64encode(_PWSH_CARPETA.encode("utf-16-le")).decode("ascii")
+        return shell_argv + ["-NoExit", "-EncodedCommand", codificado]
+    if nombre == "bash.exe":
+        anterior = env.get("PROMPT_COMMAND", "")
+        env["PROMPT_COMMAND"] = ("printf '\\033]9;9;%s\\033\\\\' \"$(pwd -W)\""
+                                 + (f"; {anterior}" if anterior else ""))
+        return shell_argv
+    # cmd.exe: `$E]9;9;$P$E\` delante de su prompt de siempre.
+    env["PROMPT"] = "$E]9;9;$P$E\\" + env.get("PROMPT", "$P$G")
+    return shell_argv
 
 
 def _shell_command(shell: str, load_profile: bool) -> tuple[list[str], str]:
@@ -146,6 +188,7 @@ class TerminalSession(QObject):
         env = dict(os.environ)
         env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor",
                     "TERM_PROGRAM": "Chimera"})
+        argv = _entorno_carpeta(argv, env)
         try:
             self._pty = winpty.PtyProcess.spawn(
                 argv, cwd=cwd or None, env=env,

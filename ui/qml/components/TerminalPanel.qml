@@ -31,6 +31,13 @@ Item {
 
     //: Todas las sugerencias de la carpeta (las pone `TerminalDock`).
     property var suggestionSource: []
+    //: La raíz del proyecto (o la carpeta suelta): `cd` a la raíz y carpetas recientes.
+    property string projectRoot: ""
+    //: La carpeta del archivo abierto en el editor, para ofrecerla en `cd`.
+    property string editorDir: ""
+    //: Donde está la shell AHORA: la avisa ella al cambiar (ver `terminal.py`).
+    readonly property string currentDir: { root._revision; return root.emu.cwdReport || root.cwd; }
+    onCurrentDirChanged: if (root.started && root.emu.cwdReport) app.recordTerminalDir(root.projectRoot || root.cwd, root.currentDir)
 
     signal activated()
     //: Ctrl+clic sobre `ruta:línea` en la salida.
@@ -140,6 +147,7 @@ Item {
                 root._selB = {line: root._selB.line - dropped, col: root._selB.col};
             }
             if (root.emu.title !== root.title) root.title = root.emu.title;
+            if (root._resyncPending) resyncTimer.restart();
             if (root.scrollOffset > 0) root.scrollOffset = Math.min(root.scrollOffset, root._maxScroll());
             root._repaint();
         }
@@ -215,19 +223,30 @@ Item {
     property var _typed: ""
     property int _suggestIndex: 0
     property bool _suggestDismissed: false
+    //: Lo que va detrás del comando (carpetas, ramas, scripts…), de
+    //: `app.terminalCompletions`; va antes que los comandos enteros.
+    property var _contextual: null
+    //: Dónde empezó lo tecleado (línea absoluta y columna): tras Tab o las
+    //: flechas la shell reescribe la línea y se vuelve a leer de la pantalla.
+    property int _inputLine: -1
+    property int _inputCol: 0
+    property bool _resyncPending: false
+    property bool _resyncQuiet: false
     readonly property var _matches: {
         root._revision;
         var typed = root._typed;
         if (typed === null || typed.length < 1 || root.emu.altActive) return [];
-        var low = typed.toLowerCase(), starts = [], contains = [];
+        var own = root._contextual || [];
+        var low = typed.toLowerCase(), starts = [], contains = [], seen = {};
+        for (var k = 0; k < own.length; k++) seen[own[k].command] = true;
         var src = root.suggestionSource || [];
         for (var i = 0; i < src.length; i++) {
             var cmd = src[i].command, l = cmd.toLowerCase();
-            if (l === low) continue;
+            if (l === low || seen[cmd]) continue;
             if (l.indexOf(low) === 0) starts.push(src[i]);
-            else if (low.length >= 2 && l.indexOf(low) > 0) contains.push(src[i]);
+            else if (low.length >= 2 && l.indexOf(low) > 0 && own.length === 0) contains.push(src[i]);
         }
-        return starts.concat(contains).slice(0, 7);
+        return own.concat(starts, contains).slice(0, 8);
     }
     readonly property bool suggestionsVisible: keyCatcher.activeFocus && root.started && !root.exited
         && !root._suggestDismissed && root._matches.length > 0 && root.scrollOffset === 0
@@ -238,7 +257,10 @@ Item {
         var erase = "";
         for (var i = 0; i < root._typed.length; i++) erase += "\x7f";
         session.write(erase + item.command);
+        // Una carpeta: la lista sigue abierta para entrar en la siguiente.
+        if (item.follow) { root._setTyped(item.command); return; }
         root._typed = item.command;
+        root._contextual = null;
         root._suggestDismissed = true;
     }
 
@@ -247,7 +269,47 @@ Item {
         root._typed = value;
         root._suggestIndex = 0;
         root._suggestDismissed = false;
+        root._contextual = value ? app.terminalCompletions(value, root.currentDir, root.projectRoot || root.cwd,
+                                                           root.shell || root.shellName, root.editorDir) : null;
         if (wasEmpty && value) root.wantsSuggestions();
+    }
+
+    // La línea que la shell dejó escrita entre el inicio de lo tecleado y el
+    // cursor (lo que haya a la derecha puede ser la predicción gris de PSReadLine).
+    // Puede ocupar varias filas si no cabe: sólo si las partió el ajuste de línea.
+    function _resyncFromScreen() {
+        if (!root._resyncPending) return;
+        root._resyncPending = false;
+        var e = root.emu;
+        if (root._inputLine < 0 || e.altActive) return;
+        var first = root._inputLine - e.trimmed - e.scrollback.length;
+        if (first < 0 || first > e.cy || (first === e.cy && e.cx < root._inputCol)) return;
+        var text = "";
+        for (var r = first; r <= e.cy; r++) {
+            var row = e.screen[r];
+            if (r < e.cy && !row.wrapped) return;
+            var from = r === first ? root._inputCol : 0, to = r === e.cy ? e.cx : row.length;
+            for (var c = from; c < to && c < row.length; c++) text += row[c].c;
+        }
+        var quiet = root._resyncQuiet;
+        root._setTyped(text);
+        // El historial (↑↓) no abre la lista: sólo se sigue la pista.
+        if (quiet) root._suggestDismissed = true;
+    }
+
+    Timer { id: resyncTimer; interval: 70; onTriggered: root._resyncFromScreen() }
+
+    function _resaltar(texto, marcas) {
+        function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/ /g, "&nbsp;"); }
+        var salida = "", pos = 0;
+        for (var i = 0; i < marcas.length; i++) {
+            var a = marcas[i][0], b = marcas[i][1];
+            if (a < pos || b > texto.length || a >= b) continue;
+            salida += esc(texto.substring(pos, a)) + "<b><font color=\"" + root._accent + "\">"
+                      + esc(texto.substring(a, b)) + "</font></b>";
+            pos = b;
+        }
+        return salida + esc(texto.substring(pos));
     }
 
     // ── el dibujo ───────────────────────────────────────────────────────────
@@ -513,7 +575,10 @@ Item {
 
                 // Sugerencias.
                 if (root.suggestionsVisible) {
-                    if (ctrl && key === Qt.Key_Space) { root.acceptSuggestion(); return; }
+                    if ((ctrl && key === Qt.Key_Space) || (key === Qt.Key_Tab && !ctrl && !shift && !alt)) {
+                        root.acceptSuggestion();
+                        return;
+                    }
                     if (alt && (key === Qt.Key_Down || key === Qt.Key_Up)) {
                         var n = root._matches.length;
                         root._suggestIndex = (root._suggestIndex + (key === Qt.Key_Down ? 1 : n - 1)) % n;
@@ -550,13 +615,25 @@ Item {
     property color _accent: theme.accent
 
     function _trackTyping(event, ctrl, alt, key) {
+        // Al empezar una línea: dónde queda el cursor tras el prompt.
+        if (root._typed === "" && root._inputLine < 0) {
+            root._inputLine = root.emu.trimmed + root.emu.scrollback.length + root.emu.cy;
+            root._inputCol = root.emu.cx;
+        }
         if (key === Qt.Key_Return || key === Qt.Key_Enter) {
             if (root._typed !== null && root._typed.trim() !== "") root.commandEntered(root._typed.trim());
             root._typed = "";
+            root._contextual = null;
+            root._inputLine = -1;
             root._suggestDismissed = false;
             return;
         }
-        if ((ctrl && key === Qt.Key_C) || key === Qt.Key_Escape) { root._typed = ""; return; }
+        if ((ctrl && key === Qt.Key_C) || key === Qt.Key_Escape) {
+            root._typed = "";
+            root._contextual = null;
+            root._inputLine = -1;
+            return;
+        }
         if (key === Qt.Key_Backspace && !ctrl && !alt) {
             if (root._typed) root._setTyped(root._typed.slice(0, -1));
             return;
@@ -565,9 +642,17 @@ Item {
             if (root._typed !== null) root._setTyped(root._typed + event.text);
             return;
         }
-        // Flechas, Tab, Inicio/Fin…: la shell cambia la línea y ya no se sabe qué hay.
-        if (key !== Qt.Key_Shift && key !== Qt.Key_Control && key !== Qt.Key_Alt && key !== Qt.Key_Meta)
+        // Flechas, Tab, Inicio/Fin…: la shell cambia la línea; se relee de la
+        // pantalla en cuanto la redibuje.
+        if (key !== Qt.Key_Shift && key !== Qt.Key_Control && key !== Qt.Key_Alt && key !== Qt.Key_Meta) {
             root._typed = null;
+            root._contextual = null;
+            if (root._inputLine >= 0) {
+                root._resyncPending = true;
+                root._resyncQuiet = key === Qt.Key_Up || key === Qt.Key_Down;
+                resyncTimer.restart();
+            }
+        }
     }
 
     // Las secuencias de xterm, con el mismo código de modificadores
@@ -651,8 +736,13 @@ Item {
             interactive: false
             model: root._matches
             delegate: Rectangle {
+                id: fila
                 required property var modelData
                 required property int index
+                readonly property string icono: ({folder: "folder", file: "file", parent: "back", root: "home",
+                                                  editor: "code", recent: "refresh", branch: "share",
+                                                  module: "layers", project: "book"})[modelData.kind] || ""
+                readonly property var marcas: modelData.marks || []
                 width: suggestList.width
                 height: 24
                 radius: theme.radius_small
@@ -666,9 +756,17 @@ Item {
                     height: 14
                     radius: 3
                     color: "transparent"
-                    border.width: 1
+                    border.width: fila.icono ? 0 : 1
                     border.color: theme.border_strong
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: fila.icono !== ""
+                        name: fila.icono
+                        size: 13
+                        tint: fila.modelData.kind === "folder" || fila.modelData.kind === "branch" ? theme.accent : theme.ink_dim
+                    }
                     Text {
+                        visible: fila.icono === ""
                         anchors.centerIn: parent
                         text: ({script: "bat", node: "npm", python: "py", chimera: "rq", git: "git",
                                 build: "build", history: "usado"})[modelData.kind] || modelData.kind
@@ -684,8 +782,8 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(implicitWidth, parent.width * 0.62)
                     elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: modelData.label
+                    textFormat: fila.marcas.length ? Text.StyledText : Text.PlainText
+                    text: fila.marcas.length ? root._resaltar(modelData.label, fila.marcas) : modelData.label
                     color: index === root._suggestIndex ? theme.accent : theme.ink
                     font.pixelSize: 12
                     font.family: root.fontFamily
@@ -718,7 +816,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 10
             height: 16
-            text: "Ctrl+Espacio completar  ·  Alt+↑↓ elegir  ·  Esc cerrar"
+            text: "Tab completar  ·  Alt+↑↓ elegir  ·  Esc cerrar"
             color: theme.ink_faint
             font.pixelSize: 10
             font.family: theme.ui

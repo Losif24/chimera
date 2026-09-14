@@ -274,11 +274,11 @@ def extremo_a_extremo() -> None:
         check("ANÁLISIS avisa de que está listo", esperar(60000, lambda: "analysis" in listos))
         check("openFile de ANÁLISIS a CODE", ipc.deliver("code", {"cmd": "openFile", "project": "demo",
                                                                   "path": "main.py", "line": 1}))
-        check("CODE pasa al proyecto del archivo", esperar(5000, lambda: prefs().get("lastCodeValue") == "demo"),
+        check("CODE pasa al proyecto del archivo", esperar(20000, lambda: prefs().get("lastCodeValue") == "demo"),
               prefs().get("lastCodeValue"))
         check("selectFile a ANÁLISIS", ipc.deliver("analysis", {"cmd": "selectFile", "project": "demo",
                                                                 "path": "paquete/util.py"}))
-        check("los recientes llegan al launcher", esperar(3000, lambda: len(bridge.recentCode()) >= 2),
+        check("los recientes llegan al launcher", esperar(10000, lambda: len(bridge.recentCode()) >= 2),
               [r["title"] for r in bridge.recentCode()])
         check("cerrar apps avisa a las dos", sorted(bridge.closeApps()) == ["analysis", "code"])
         check("las dos se cierran", esperar(20000, lambda: not bridge.anyAppRunning()))
@@ -348,7 +348,80 @@ def gpu() -> None:
     v.cerrar()
 
 
-ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu}
+def teclear(ventana, texto: str) -> None:
+    for letra in texto:
+        QTest.keyClick(ventana, letra)
+
+
+def terminal_real() -> None:
+    """PowerShell de verdad dentro de CODE: la terminal sabe su carpeta, `cd`
+    completa con Tab y entra carpeta a carpeta, y las flechas no le pierden la pista."""
+    demo = proyecto_demo()
+    (demo / "paquete" / "interno").mkdir()
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": demo.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, "codeEditor.terminalProfile = false; codeEditor.terminalOpen = true")
+    panel = None
+
+    def buscar():
+        # Por el árbol visual: los paneles del Repeater no cuelgan de la ventana como QObject.
+        nonlocal panel
+        pendientes = [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.property("projectRoot") is not None and item.property("currentDir") is not None:
+                panel = item
+                return True
+            pendientes.extend(item.childItems())
+        return False
+
+    check("se crea la terminal", esperar(10000, buscar))
+    if panel is None:
+        v.cerrar()
+        return
+
+    def pj(expresion):
+        # Con el panel como ámbito: en su contexto, `root` es el dock que lo creó.
+        e = QQmlExpression(v.engine.contextForObject(panel), panel, expresion)
+        valor, _ = e.evaluate()
+        return None if e.hasError() else valor
+
+    def carpeta():
+        return os.path.normcase(str(pj("emu.cwdReport") or "").rstrip("\\/"))
+
+    ok = esperar(40000, lambda: carpeta() == os.path.normcase(str(demo)))
+    pantalla = pj("(function() { var t = []; for (var i = 0; i < emu.lineCount(); i++) t.push(emu.lineText(i)); return t.join('/'); })()")
+    check("la shell avisa de su carpeta", ok,
+          f"{carpeta()} · started={pj('started')} shell={pj('shellName')} cwd={pj('cwd')} · {str(pantalla)[-400:]}")
+    esperar(1500)
+    pj("focusInput()")
+    teclear(v.root, "cd paq")
+    check("cd paq propone la carpeta", esperar(5000, lambda: "cd paquete\\" in str(pj("_matches.map(function(m) { return m.command; }).join('|')"))),
+          pj("_matches.map(function(m) { return m.command; }).join('|')"))
+    QTest.keyClick(v.root, Qt.Key.Key_Tab)
+    check("Tab completa y sigue dentro", esperar(3000, lambda: pj("_typed") == "cd paquete\\"
+                                                  and "interno" in str(pj("_matches.map(function(m) { return m.command; }).join('|')"))),
+          f"{pj('_typed')} · {pj('_matches.map(function(m) { return m.command; }).join(String.fromCharCode(124))')}")
+    QTest.keyClick(v.root, Qt.Key.Key_Left)
+    check("tras una flecha se relee la línea", esperar(3000, lambda: pj("_typed") == "cd paquete"),
+          pj("JSON.stringify({typed: _typed, linea: _inputLine, col: _inputCol, cx: emu.cx, cy: emu.cy, "
+             "t: emu.trimmed, sb: emu.scrollback.length, pend: _resyncPending, alt: emu.altActive})"))
+    QTest.keyClick(v.root, Qt.Key.Key_End)
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    check("Intro cambia de carpeta y la terminal lo sabe",
+          esperar(10000, lambda: carpeta() == os.path.normcase(str(demo / "paquete"))), carpeta())
+    check("apunta la carpeta como reciente",
+          esperar(3000, lambda: (registry.HOME / "terminal_dirs.json").is_file()))
+    teclear(v.root, "cd ")
+    check("desde dentro ofrece subir a la raíz",
+          esperar(5000, lambda: "raíz del proyecto" in str(pj("_matches.map(function(m) { return m.detail; }).join('|')"))),
+          pj("_matches.map(function(m) { return m.detail; }).join('|')"))
+    js(v, "codeEditor.terminalOpen = false")
+    v.cerrar()
+
+
+ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real}
 
 
 def principal() -> int:

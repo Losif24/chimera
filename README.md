@@ -342,6 +342,30 @@ botón derecho) y comandos rápidos de un clic: los de fábrica (`git status`,
 `git diff`, `git log`) más los que tú te añadas —«Gestionar comandos…», en
 el mismo menú—, guardados entre sesiones.
 
+**Autocompletado de la terminal.** Mientras escribes sale una lista encima del
+cursor; **Tab** acepta (si la lista está cerrada, Tab sigue siendo el de la
+shell), Alt+↑↓ elige y Esc la cierra.
+
+- **La carpeta real.** Cada shell avisa de dónde está al cambiar de carpeta
+  (PowerShell con `LocationChangedAction`, sin tocar el prompt de oh-my-posh;
+  `cmd` y Git Bash por su prompt), así que todo se completa desde ahí y no
+  desde donde se abrió la terminal.
+- **`cd`.** Subcarpetas (sin `.git`, `node_modules`…), `..` y `..\..`, la raíz
+  del proyecto, la carpeta del archivo abierto y las recientes. Búsqueda
+  aproximada (`cd srv` → `servicios\`) y, con dos letras o más, cualquier
+  carpeta del proyecto. Al aceptar una carpeta la lista sigue abierta para
+  entrar en la siguiente.
+- **Argumentos.** Ramas en `git checkout`/`switch`/`merge` (la actual al final)
+  y archivos cambiados en `git add`/`restore`; subcomandos de `git` y `npm`;
+  scripts en `npm run`; paquetes y módulos del proyecto en `python -m`; archivos
+  del tipo que toca en `python`, `node`, `pip install -r`…; proyectos de la
+  biblioteca en `ch-code` y `ch-an`.
+- Tras Tab de la shell o las flechas se relee la línea de la pantalla (también
+  si ocupa varias filas), sin contar la predicción gris de PSReadLine.
+
+Todo sale de `ui/terminal_complete.py` (sin Qt) y se prueba con carpetas
+temporales y, en `pruebas/_ventanas.py terminal`, con una PowerShell de verdad.
+
 ### Atajos del editor
 
 | | |

@@ -13,6 +13,8 @@ Item {
 
     //: Carpeta de arranque de las terminales nuevas que no piden otra.
     property string cwd: ""
+    //: La carpeta del archivo abierto en el editor (la ofrece `cd`).
+    property string editorDir: ""
     //: false = una a la vista, con pestañas; true = todas lado a lado.
     property bool split: false
     property int currentIndex: -1
@@ -323,6 +325,8 @@ Item {
                     height: body.height
                     visible: root.split || index === root.currentIndex
                     cwd: model.folder || root.cwd
+                    projectRoot: root.cwd
+                    editorDir: root.editorDir
                     shell: model.shell || ""
                     loadProfile: root.loadProfile
                     highlighted: root.split && terminalsModel.count > 1

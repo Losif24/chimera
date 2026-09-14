@@ -1568,6 +1568,20 @@ class Bridge(QObject):
         from . import terminal_suggest
         return terminal_suggest.suggestions(root, shell)
 
+    @Slot(str, str, str, str, str, result="QVariantList")
+    def terminalCompletions(self, line: str, cwd: str, root: str, shell: str, editor_dir: str) -> list:
+        """Lo que va detrás del comando que se escribe (ver `terminal_complete.py`)."""
+        from . import terminal_complete
+        try:
+            return terminal_complete.completar(line, cwd, root, shell, editor_dir)
+        except Exception:        # completar nunca debe romper la terminal
+            return []
+
+    @Slot(str, str)
+    def recordTerminalDir(self, root: str, folder: str) -> None:
+        from . import terminal_complete
+        terminal_complete.apuntar_carpeta(root, folder)
+
     @Slot(str, str)
     def recordTerminalCommand(self, root: str, command: str) -> None:
         from . import terminal_suggest

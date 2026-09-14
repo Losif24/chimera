@@ -2316,6 +2316,11 @@ ApplicationWindow {
                         SplitView.preferredHeight: 260
                         visible: root.terminalOpen
                         cwd: root.standalone ? root.standaloneRoot : root._projectRoot()
+                        editorDir: {
+                            root.currentIndex;
+                            var pane = root._activePane();
+                            return pane && pane.path ? pane.path.replace(/[\\/][^\\/]*$/, "") : "";
+                        }
                         loadProfile: root.terminalProfile
                         onOpenPathRequested: function(path, line) { root.openFile(path, line); }
                         onHideRequested: {
