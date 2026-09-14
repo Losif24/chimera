@@ -41,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -301,20 +302,55 @@ def notas_release(version: str, cambios: list[str], archivos=(), commits=(),
     return "\n".join(partes)
 
 
-def pedir_cambios(leer=input, mostrar=print) -> list[str]:
-    """Los cambios escritos en la terminal: uno por línea, línea vacía para acabar."""
-    mostrar("\n  \033[1mCambios de esta versión\033[0m: escribe uno por línea y deja una vacía para terminar.")
-    mostrar("  (Enter directo: se usan los cambios automáticos)")
-    cambios = []
+def _hay_texto_pegado(espera: float = 0.12) -> bool:
+    """Si queda texto esperando en la consola: lo que sigue de un pegado.
+
+    Al pegar, todas las líneas llegan de golpe a la cola de teclado; una línea
+    vacía escrita A MANO no deja nada detrás."""
+    try:
+        import msvcrt
+    except ImportError:
+        import select
+        try:
+            return bool(select.select([sys.stdin], [], [], espera)[0])
+        except (OSError, ValueError):
+            return False
+    limite = time.monotonic() + espera
+    while time.monotonic() < limite:
+        if msvcrt.kbhit():
+            return True
+        time.sleep(0.01)
+    return bool(msvcrt.kbhit())
+
+
+_VIÑETA = re.compile(r"^\s*(?:[-•*·–—>]+|\d+[.)])\s*")
+
+
+def pedir_cambios(leer=input, mostrar=print, hay_mas=None) -> list[str]:
+    """Los cambios escritos o PEGADOS en la terminal, uno por línea.
+
+    Se termina con Enter en una línea vacía. Las líneas vacías de un texto
+    pegado (párrafos, listas separadas) no cortan: antes cortaban en la primera
+    y el resto del texto se colaba en lo que viniera después."""
+    hay_mas = hay_mas or _hay_texto_pegado
+    mostrar("\n  \033[1mCambios de esta versión\033[0m: escríbelos o pégalos (uno por línea, puede ser mucho texto).")
+    mostrar("  Enter en una línea vacía para terminar · Enter directo: se usan los cambios automáticos.")
+    cambios: list[str] = []
+    pegando = False
     while True:
         try:
-            linea = leer("  • ")
+            linea = leer("" if pegando else "  • ")
         except EOFError:
             break
-        linea = linea.strip().lstrip("-•*").strip()
-        if not linea:
+        limpia = re.sub(r"\*\*|__|`", "", _VIÑETA.sub("", linea)).strip()     # sin viñetas ni negritas de Markdown
+        pegando = hay_mas()
+        if not limpia:
+            if pegando:
+                continue                       # un hueco dentro de lo pegado
             break
-        cambios.append(linea[0].upper() + linea[1:])
+        cambios.append(limpia[0].upper() + limpia[1:])
+    if cambios:
+        mostrar(f"  ✓ {len(cambios)} cambio{'s' if len(cambios) != 1 else ''} anotado{'s' if len(cambios) != 1 else ''}")
     return cambios
 
 

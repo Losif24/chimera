@@ -61,7 +61,7 @@ Item {
     // algo que cambie de un archivo a otro.
     property string fontFamily: "Cascadia Mono"
     property int fontPx: 13
-    property color accentColor: "#E8B339"
+    property color accentColor: theme.accent
     property string conditionalColor: ""
     property string keywordColorValue: ""
     property string commentColorValue: ""
@@ -523,7 +523,7 @@ Item {
         var marked = results.map(function(r) {
             return { path: r.path, line: r.line, text: r.text,
                      badge: r.isDefinition ? "◆" : "?",
-                     badgeColor: r.isDefinition ? theme.accent : theme.warning };
+                     badgeColor: r.isDefinition ? theme.accent : theme.ink_dim };
         });
         pane.resultsReady("¿Posibles usos de «" + word + "»?  (" + results.length + ")", marked,
                           "Conjetura, no un hecho verificado: puede fallar con una variable "
@@ -1886,7 +1886,7 @@ Item {
                         return borrada ? filaIni : pane._rowOf(modelData.line + modelData.count - 1);
                     }
                     readonly property color tinta: modelData.kind === "added" ? theme.positive
-                                                 : borrada ? theme.danger : theme.warning
+                                                 : borrada ? theme.danger : theme.info
                     x: gutter._gitX - (borrada ? 2 : 0)
                     // Un píxel de aire arriba y abajo: dos trozos seguidos no se funden en uno.
                     y: borrada ? pane._rowTop(filaIni + (modelData.atEnd ? 1 : 0)) - 4
@@ -2130,8 +2130,9 @@ Item {
                 rightPadding: 8 + _empuje
                 readOnly: false
                 selectByMouse: true
-                selectionColor: pane.accentColor
-                selectedTextColor: theme.ink_inverse
+                // La selección de un IDE: un azul oscuro con el texto de siempre encima.
+                selectionColor: theme.selection ? theme.selection : pane.accentColor
+                selectedTextColor: theme.selection ? theme.ink : theme.ink_inverse
                 color: theme.ink
                 font.pixelSize: pane.fontPx
                 font.family: pane.fontFamily
@@ -2292,6 +2293,8 @@ Item {
                     functionColor: pane.functionColorValue
                     decoratorColor: pane.decoratorColorValue
                     indentRainbow: pane.indentRainbow
+                    //: Más prieto que el 140 % de antes: caben más líneas, como en un IDE.
+                    lineSpacing: 122
                 }
 
                 EditorTools {
@@ -2637,114 +2640,102 @@ Item {
     }
 
     // ── la burbuja del error: qué pasó, por qué y qué valían las variables ──
+    // Compacta: una línea de título, el porqué y las variables en fichas.
     Rectangle {
         id: errorBubble
         readonly property var err: pane.errorEjecucion
-        readonly property real _debajo: aviso.height + pane._rowTop(pane._rowOf(pane.lineaEjecucion) + 1) - body.contentY + 4
+        readonly property real _debajo: aviso.height + pane._rowTop(pane._rowOf(pane.lineaEjecucion) + 1) - body.contentY + 3
         visible: pane.ejecucionError && err !== null && pane.lineaEjecucion > 0 && !pane._burbujaErrorCerrada
                  && _debajo > 0 && _debajo < pane.height
         z: 1001
-        x: gutter.width + 10
-        y: _debajo + height <= pane.height - 4 ? _debajo : Math.max(4, _debajo - height - pane.lineHeight - 8)
-        width: Math.min(640, pane.width - x - 16)
-        height: errorColumna.implicitHeight + 16
-        radius: theme.radius
+        x: gutter.width + 8
+        y: _debajo + height <= pane.height - 4 ? _debajo : Math.max(4, _debajo - height - pane.lineHeight - 6)
+        width: Math.min(500, pane.width - x - 16)
+        height: errorColumna.implicitHeight + 12
+        radius: 6
         color: theme.overlay
         border.width: 1
-        border.color: Qt.rgba(pane._rojo.r, pane._rojo.g, pane._rojo.b, 0.6)
+        border.color: Qt.rgba(pane._rojo.r, pane._rojo.g, pane._rojo.b, 0.55)
+
+        Rectangle {
+            width: 2
+            height: parent.height - 10
+            anchors.verticalCenter: parent.verticalCenter
+            x: 1
+            radius: 1
+            color: theme.danger
+        }
 
         ColumnLayout {
             id: errorColumna
             anchors.fill: parent
-            anchors.margins: 8
-            spacing: 6
+            anchors.leftMargin: 10
+            anchors.rightMargin: 6
+            anchors.topMargin: 6
+            anchors.bottomMargin: 6
+            spacing: 3
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 8
-                Rectangle {
-                    Layout.preferredWidth: 18
-                    Layout.preferredHeight: 18
-                    radius: 9
-                    color: Qt.rgba(pane._rojo.r, pane._rojo.g, pane._rojo.b, 0.18)
-                    Text {
-                        anchors.centerIn: parent
-                        text: "✗"
-                        color: theme.danger
-                        font.pixelSize: 11
-                        font.weight: Font.Bold
-                    }
-                }
+                spacing: 6
                 Text {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                    text: errorBubble.err ? errorBubble.err.tipo + "  ·  línea " + pane.lineaEjecucion : ""
+                    text: errorBubble.err ? errorBubble.err.tipo + "  ·  línea " + pane.lineaEjecucion
+                                            + (errorBubble.err.mensaje ? "  ·  " + errorBubble.err.mensaje : "") : ""
                     color: theme.danger
-                    font.pixelSize: theme.body
+                    font.pixelSize: theme.small
                     font.family: theme.ui
                     font.weight: Font.DemiBold
                 }
-                BotonBarra {
+                IconButton {
+                    width: 18
+                    height: 18
+                    implicitHeight: 18
+                    leftPadding: 4
+                    rightPadding: 4
                     iconName: "close"
-                    iconSize: 11
+                    iconSize: 9
+                    quiet: true
                     tip: "Ocultar la explicación (la línea sigue marcada)"
                     onClicked: pane._burbujaErrorCerrada = true
                 }
             }
             Text {
                 Layout.fillWidth: true
-                visible: text !== ""
-                text: errorBubble.err ? errorBubble.err.mensaje : ""
-                wrapMode: Text.Wrap
-                color: theme.ink_dim
-                font.pixelSize: Math.max(11, pane.fontPx - 1)
-                font.family: pane.fontFamily
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Text {
-                    text: "→"
-                    color: theme.accent
-                    font.pixelSize: theme.body
-                    Layout.alignment: Qt.AlignTop
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: errorBubble.err ? errorBubble.err.explicacion : ""
-                    wrapMode: Text.WordWrap
-                    color: theme.ink
-                    font.pixelSize: theme.body
-                    font.family: theme.ui
-                    lineHeight: 1.15
-                }
+                text: errorBubble.err ? errorBubble.err.explicacion : ""
+                wrapMode: Text.WordWrap
+                color: theme.ink
+                font.pixelSize: theme.small
+                font.family: theme.ui
             }
             Flow {
                 Layout.fillWidth: true
+                Layout.topMargin: 2
                 visible: pane.variablesEjecucion.length > 0
-                spacing: 6
+                spacing: 4
                 Repeater {
                     model: pane.variablesEjecucion.slice(0, 8)
                     delegate: Rectangle {
                         required property var modelData
-                        height: 20
-                        width: Math.min(errorColumna.width, chipTexto.implicitWidth + 12)
-                        radius: 4
+                        height: 16
+                        width: Math.min(errorColumna.width, chipTexto.implicitWidth + 10)
+                        radius: 3
                         color: theme.surface
                         border.width: 1
                         border.color: theme.border
                         Text {
                             id: chipTexto
                             anchors.left: parent.left
-                            anchors.leftMargin: 6
+                            anchors.leftMargin: 5
                             anchors.right: parent.right
-                            anchors.rightMargin: 6
+                            anchors.rightMargin: 5
                             anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: modelData.nombre + " = " + modelData.valor
                             color: theme.ink_dim
-                            font.pixelSize: theme.small
+                            font.pixelSize: theme.tiny
                             font.family: pane.fontFamily
                         }
                     }
@@ -2789,7 +2780,7 @@ Item {
                     radius: 1
                     color: !gitBubble.marca ? "transparent"
                          : gitBubble.marca.kind === "added" ? theme.positive
-                         : gitBubble.marca.kind === "deleted" ? theme.danger : theme.warning
+                         : gitBubble.marca.kind === "deleted" ? theme.danger : theme.info
                 }
                 Text {
                     Layout.fillWidth: true

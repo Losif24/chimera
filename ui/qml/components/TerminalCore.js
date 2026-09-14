@@ -12,9 +12,10 @@
 // shell espera que se contesten (DA1, posición del cursor).
 .pragma library
 
+// Los de la terminal de VS Code: git, pytest o pip se ven igual que allí.
 var ANSI = [
-    "#1E1E26", "#EF5350", "#4ADE9B", "#F2A63B", "#4C9AFF", "#E04A9B", "#2EC5C5", "#D4D4DC",
-    "#6B6B76", "#FF6E6A", "#6EE8B5", "#FFC266", "#7CB3FF", "#F27CC0", "#6FE0E0", "#FFFFFF"
+    "#000000", "#CD3131", "#0DBC79", "#E5E510", "#2472C8", "#BC3FBC", "#11A8CD", "#E5E5E5",
+    "#666666", "#F14C4C", "#23D18B", "#F5F543", "#3B8EEA", "#D670D6", "#29B8DB", "#FFFFFF"
 ];
 
 var ATTR_BOLD = 1, ATTR_DIM = 2, ATTR_ITALIC = 4, ATTR_UNDERLINE = 8,

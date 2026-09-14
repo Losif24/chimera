@@ -179,26 +179,89 @@ class Ejecucion(unittest.TestCase):
 
 
 class Interprete(unittest.TestCase):
-    def test_entorno_virtual_primero_y_nunca_la_tienda(self):
-        from chimera.ui.depuracion import buscar_python
-        raiz = Path(tempfile.mkdtemp(prefix="chimera_python_"))
-        try:
-            proyecto = raiz / "proyecto" / "ejercicios"
-            proyecto.mkdir(parents=True)
-            tienda = raiz / "WindowsApps"
-            real = raiz / "Python313"
-            for carpeta in (tienda, real):
-                carpeta.mkdir()
-                (carpeta / "python.exe").write_text("", encoding="utf-8")
-            ruta = os.pathsep.join([str(tienda), str(real)])
-            self.assertEqual(buscar_python(proyecto, ruta), [str(real / "python.exe")])
-            venv = raiz / "proyecto" / ".venv" / "Scripts"
-            venv.mkdir(parents=True)
-            (venv / "python.exe").write_text("", encoding="utf-8")
-            self.assertEqual(buscar_python(proyecto, ruta), [str(venv / "python.exe")])
-            self.assertIsNone(buscar_python(None, str(tienda)))
-        finally:
-            shutil.rmtree(raiz, ignore_errors=True)
+    def setUp(self) -> None:
+        self.raiz = Path(tempfile.mkdtemp(prefix="chimera_python_"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.raiz, ignore_errors=True)
+
+    def test_orden_de_candidatos_entorno_primero(self):
+        from chimera.ui.depuracion import candidatos
+        proyecto = self.raiz / "proyecto" / "ejercicios"
+        proyecto.mkdir(parents=True)
+        otra = self.raiz / "Python313"
+        otra.mkdir()
+        (otra / "python.exe").write_text("", encoding="utf-8")
+        venv = self.raiz / "proyecto" / ".venv" / "Scripts"
+        venv.mkdir(parents=True)
+        (venv / "python.exe").write_text("", encoding="utf-8")
+        lista = candidatos(proyecto, str(otra), entorno={})
+        self.assertEqual(lista, [[str(venv / "python.exe")], [str(otra / "python.exe")]])
+
+    def test_solo_vale_un_python_que_arranca(self):
+        from chimera.ui.depuracion import buscar_python, version_de
+        falso = self.raiz / "python.exe"
+        falso.write_text("", encoding="utf-8")
+        self.assertIsNone(version_de([str(falso)]))                 # como el acceso directo de la tienda
+        self.assertRegex(version_de([sys.executable]), r"^3\.\d+\.\d+$")
+        self.assertIsNone(buscar_python(None, str(self.raiz)))
+
+    def test_librerias_del_archivo(self):
+        from chimera.ui.depuracion import modulos_de, paquete_de, terceros
+        codigo = "import os, json\nimport numpy as np\nfrom PIL import Image\nfrom . import x\nimport utilidades\n"
+        self.assertEqual(modulos_de(codigo), ["os", "json", "numpy", "PIL", "utilidades"])
+        archivo = self.raiz / "ej.py"
+        archivo.write_text(codigo, encoding="utf-8")
+        (self.raiz / "utilidades.py").write_text("", encoding="utf-8")          # del propio proyecto
+        self.assertEqual(terceros(archivo), ["numpy", "PIL"])
+        self.assertEqual(paquete_de("PIL"), "pillow")
+
+    def test_elige_el_python_que_tiene_las_librerias(self):
+        from chimera.ui.depuracion import elegir_python
+        archivo = self.raiz / "ej.py"
+        archivo.write_text("import modulo_que_no_existe_abc\nimport json\n", encoding="utf-8")
+        falso = self.raiz / "roto" / "python.exe"
+        falso.parent.mkdir()
+        falso.write_text("", encoding="utf-8")
+        eleccion = elegir_python(archivo, None, lista=[[str(falso)], [sys.executable]])
+        self.assertEqual(eleccion["argv"], [sys.executable])
+        self.assertEqual(eleccion["faltan"], ["modulo_que_no_existe_abc"])
+        archivo.write_text("import json\n", encoding="utf-8")
+        self.assertEqual(elegir_python(archivo, None, lista=[[str(falso)], [sys.executable]])["faltan"], [])
+        self.assertEqual(elegir_python(archivo, None, lista=[[str(falso)]]), {})
+
+
+class ArchivosDeVerdad(Ejecucion):
+    """Lo que un ejercicio suele hacer y antes podía fallar."""
+
+    def test_importa_desde_la_raiz_del_proyecto(self):
+        (self.carpeta / "util").mkdir()
+        (self.carpeta / "util" / "__init__.py").write_text("", encoding="utf-8")
+        (self.carpeta / "util" / "dinero.py").write_text("def doble(x):\n    return 2 * x\n", encoding="utf-8")
+        (self.carpeta / "ejercicios").mkdir()
+        archivo = self.carpeta / "ejercicios" / "uso.py"
+        archivo.write_text("from util.dinero import doble\nprint('doble', doble(21))\n", encoding="utf-8")
+        r = subprocess.run([sys.executable, "-u", "-X", "utf8", str(RUNNER), "--modo", "seguido", "--raiz",
+                            str(self.carpeta), str(archivo)], capture_output=True, text=True, encoding="utf-8",
+                           timeout=60, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertIn("doble 42", r.stdout, r.stderr)
+
+    def test_pickle_y_multiprocessing_con_clases_del_ejercicio(self):
+        codigo = ("import pickle, multiprocessing\n"
+                  "class Punto:\n    def __init__(self, x):\n        self.x = x\n"
+                  "def cuadrado(n):\n    return n * n\n"
+                  "if __name__ == '__main__':\n"
+                  "    print('pickle', pickle.loads(pickle.dumps(Punto(3))).x)\n"
+                  "    with multiprocessing.Pool(2) as pool:\n"
+                  "        print('pool', pool.map(cuadrado, [1, 2, 3]))\n")
+        r, _ = self.correr(codigo, modo="seguido")
+        self.assertIn("pickle 3", r.stdout, r.stderr)
+        self.assertIn("pool [1, 4, 9]", r.stdout, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_libreria_que_falta_dice_como_instalarla(self):
+        error = ModuleNotFoundError("No module named 'skimage'", name="skimage")
+        self.assertIn("-m pip install scikit-image", dep.explicar(error))
 
 
 if __name__ == "__main__":

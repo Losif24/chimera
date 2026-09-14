@@ -754,20 +754,20 @@ Item {
         z: 10
         readonly property real cursorX: root._margin + root.emu.cx * root.cellW + (root._revision * 0)
         readonly property real cursorY: root._margin + root.emu.cy * root.cellH + (root._revision * 0)
-        width: Math.min(root.width - 16, 560)
-        height: suggestList.contentHeight + hintRow.height + 8
+        width: Math.min(root.width - 16, 440)
+        height: suggestList.contentHeight + hintRow.height + 6
         x: Math.max(8, Math.min(root.width - width - 8, cursorX - 8))
         y: cursorY - height - 4 > 4 ? cursorY - height - 4 : cursorY + root.cellH + 4
-        radius: theme.radius
+        radius: 5
         color: theme.overlay
         border.width: 1
         border.color: theme.border_strong
 
         ListView {
             id: suggestList
-            x: 4
-            y: 4
-            width: parent.width - 8
+            x: 3
+            y: 3
+            width: parent.width - 6
             height: contentHeight
             interactive: false
             model: root._matches
@@ -780,8 +780,8 @@ Item {
                                                   module: "layers", project: "book"})[modelData.kind] || ""
                 readonly property var marcas: modelData.marks || []
                 width: suggestList.width
-                height: 24
-                radius: theme.radius_small
+                height: 20
+                radius: 3
                 readonly property bool marcada: index === root._suggestIndex
                 // La primera sale apenas marcada (Tab la completa); al elegir con ↑↓, en ámbar.
                 color: marcada && root._suggestChosen ? theme.accent_soft
@@ -791,10 +791,10 @@ Item {
 
                 Rectangle {
                     id: kindBadge
-                    x: 6
+                    x: 4
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 34
-                    height: 14
+                    width: 26
+                    height: 12
                     radius: 3
                     color: "transparent"
                     border.width: fila.icono ? 0 : 1
@@ -803,7 +803,7 @@ Item {
                         anchors.centerIn: parent
                         visible: fila.icono !== ""
                         name: fila.icono
-                        size: 13
+                        size: 11
                         tint: fila.modelData.kind === "folder" || fila.modelData.kind === "branch" ? theme.accent : theme.ink_dim
                     }
                     Text {
@@ -812,21 +812,21 @@ Item {
                         text: ({script: "bat", node: "npm", python: "py", chimera: "rq", git: "git",
                                 build: "build", history: "usado"})[modelData.kind] || modelData.kind
                         color: modelData.kind === "history" ? theme.accent : theme.ink_faint
-                        font.pixelSize: 9
+                        font.pixelSize: 8
                         font.family: theme.ui
                     }
                 }
                 Text {
                     id: cmdText
                     anchors.left: kindBadge.right
-                    anchors.leftMargin: 8
+                    anchors.leftMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(implicitWidth, parent.width * 0.62)
                     elide: Text.ElideRight
                     textFormat: fila.marcas.length ? Text.StyledText : Text.PlainText
                     text: fila.marcas.length ? root._resaltar(modelData.label, fila.marcas) : modelData.label
                     color: fila.marcada && root._suggestChosen ? theme.accent : theme.ink
-                    font.pixelSize: 12
+                    font.pixelSize: 11
                     font.family: root.fontFamily
                 }
                 Text {
@@ -839,7 +839,7 @@ Item {
                     elide: Text.ElideRight
                     text: modelData.detail
                     color: theme.ink_faint
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                     font.family: theme.ui
                 }
                 MouseArea {
@@ -853,14 +853,14 @@ Item {
         Text {
             id: hintRow
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 4
+            anchors.bottomMargin: 3
             anchors.right: parent.right
-            anchors.rightMargin: 10
-            height: 16
+            anchors.rightMargin: 8
+            height: 13
             text: root._suggestChosen ? "Intro o Tab completar  ·  ↑↓ elegir  ·  Esc cerrar"
                                       : "↑↓ elegir  ·  Tab completar  ·  Intro ejecutar  ·  Esc cerrar"
             color: theme.ink_faint
-            font.pixelSize: 10
+            font.pixelSize: 9
             font.family: theme.ui
         }
     }

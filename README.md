@@ -178,7 +178,9 @@ falla antes del commit, la versión de `__init__.py` vuelve a la de antes.
 
 **Los cambios, a mano.** En una terminal, `publicar` pide los cambios de la versión:
 un cambio por línea y una línea vacía para acabar (Enter directo usa los
-automáticos). Van al commit, a las notas de la release y a
+automáticos). Se puede pegar mucho texto de golpe: las líneas vacías del texto
+pegado no cortan, y las viñetas (`-`, `•`, `1.`) y las negritas de Markdown se
+quitan. Van al commit, a las notas de la release y a
 `packaging/escaparate/cambios.json`, de donde `escaparate --notas` las rehace.
 
 **El escaparate.** Las notas de cada release llevan el banner, las insignias,
@@ -352,6 +354,12 @@ agregar`, con un clic a cada una), aunque haya cambios sin guardar. El esquema
 de la derecha marca el mismo símbolo, con un icono por tipo (clase, método,
 función…) y los métodos sangrados bajo su clase.
 
+**Los colores de un IDE.** CODE no usa el negro y ámbar de ANÁLISIS, sino los
+grises neutros de VS Code (Dark Modern): azul para lo activo, selección azul
+oscuro, resaltado Dark+ y los 16 colores de su terminal. Las barras son finas y
+el interlineado prieto, para que el sitio sea del código; el esquema empieza
+cerrado y se abre con su botón.
+
 **La ventana se adapta al ancho.** El árbol y el esquema crecen con la pantalla
 (con suelo y techo); en una ventana estrecha el esquema se aparta solo, el
 minimapa se estrecha o desaparece y el pie se queda con lo esencial. Sin nada
@@ -405,11 +413,25 @@ cada variable en ese momento; la terminal repite la explicación.
   de parada, y cómo terminó.
 - `Ctrl+F5` ejecuta sin pausas: el error se explica y se marca igual.
 
-Usa el Python de la carpeta: el `.venv` del proyecto si lo hay; si no, el
-`python` del PATH (nunca el acceso directo de la Microsoft Store) o el lanzador
-`py`. El ejecutor (`resources/depurador/chimera_depurar.py`) corre con ese
-Python, sólo con la biblioteca estándar (3.8 o más), y habla con CODE por un
-socket local.
+**Si tienes Python instalado, funciona.** CODE busca todos los que haya —el
+`.venv` del proyecto, el entorno activo, el PATH, el lanzador `py`, el registro de
+Windows (donde queda apuntada cada instalación aunque no esté en el PATH), las
+carpetas de siempre y Anaconda— y prueba que arranquen antes de usarlos (así se
+descarta el `python.exe` de la Microsoft Store, que sin Python de la tienda sólo
+abre la tienda). La búsqueda va en segundo plano: la ventana no se congela.
+
+**Archivos con librerías.** CODE lee los `import` del archivo: si usa librerías
+que no son de Python ni del proyecto, elige el Python que ya las tiene. Si no las
+tiene ninguno, un aviso ofrece **Instalar y ejecutar** (`python -m pip install`
+con ese mismo Python, con el nombre de pip correcto: `cv2` → `opencv-python`,
+`PIL` → `pillow`…) o **Ejecutar igual**. Los `import` del propio proyecto valen
+desde cualquier subcarpeta (la raíz entra en el camino de importación), y el
+archivo corre como `__main__` de verdad: `pickle` y `multiprocessing` funcionan.
+Sin puntos de parada no se pone la traza del depurador, así que las librerías
+pesadas cargan a su velocidad; un error se para y se explica igual.
+
+El ejecutor (`resources/depurador/chimera_depurar.py`) corre con ese Python, sólo
+con la biblioteca estándar (3.8 o más), y habla con CODE por un socket local.
 
 **La terminal integrada** abre PowerShell por defecto —completa rutas,
 parámetros y cmdlets de verdad, no como `cmd.exe`—, con `cd` directo a

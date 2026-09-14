@@ -34,7 +34,17 @@ import threading
 import time
 import types
 
-ROJO, VERDE, AMBAR, GRIS, NEGRITA, FIN = "\x1b[91m", "\x1b[92m", "\x1b[93m", "\x1b[90m", "\x1b[1m", "\x1b[0m"
+#: Módulos cuyo paquete de pip se llama distinto (el mismo dato que ui/depuracion.py).
+PAQUETES = {"cv2": "opencv-python", "PIL": "pillow", "sklearn": "scikit-learn", "skimage": "scikit-image",
+            "bs4": "beautifulsoup4", "yaml": "pyyaml", "dotenv": "python-dotenv", "docx": "python-docx",
+            "pptx": "python-pptx", "dateutil": "python-dateutil", "Crypto": "pycryptodome", "serial": "pyserial",
+            "win32api": "pywin32", "win32con": "pywin32", "win32gui": "pywin32", "jwt": "PyJWT", "fitz": "PyMuPDF",
+            "attr": "attrs", "OpenSSL": "pyOpenSSL", "MySQLdb": "mysqlclient", "psycopg2": "psycopg2-binary",
+            "speech_recognition": "SpeechRecognition", "mysql": "mysql-connector-python", "wx": "wxPython",
+            "Bio": "biopython", "telegram": "python-telegram-bot"}
+
+ROJO, VERDE, AZUL, CIAN, GRIS, NEGRITA, FIN = ("\x1b[91m", "\x1b[92m", "\x1b[94m", "\x1b[96m", "\x1b[90m",
+                                               "\x1b[1m", "\x1b[0m")
 
 
 # ── el canal con CODE ───────────────────────────────────────────────────────
@@ -44,6 +54,7 @@ class Canal:
         self.inicio: dict = {}
         self._sock = None
         self._lock = threading.Lock()
+        self._leido = threading.Event()
         self.alPuntos = None
         self.alPausar = None
         if not puerto:
@@ -90,7 +101,20 @@ class Canal:
         except (OSError, ValueError):
             pass
         self._sock = None
+        self._leido.set()
         self.ordenes.put({"c": "parar"})
+
+    def cerrar(self) -> None:
+        """Cierre ordenado: sin él, Windows corta la conexión al salir el proceso
+        y el último mensaje («fin», con el error) se perdía por el camino."""
+        sock = self._sock
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            return
+        self._leido.wait(3)                   # CODE cierra en cuanto lee «fin»
 
     def esperar(self) -> dict:
         if self._sock is None:
@@ -257,8 +281,9 @@ def explicar(error: BaseException, frame=None, codigo_linea: str = "") -> str:
             texto += " La variable vale None: seguramente una función no devolvió nada (le falta return)."
         return texto
     if isinstance(error, ModuleNotFoundError):
-        nombre = getattr(error, "name", "") or ""
-        return "No está instalado «%s». Instálalo en la terminal con: pip install %s" % (nombre, nombre.split(".")[0])
+        nombre = (getattr(error, "name", "") or "").split(".")[0]
+        return ("Este Python no tiene instalado «%s». Instálalo con: %s -m pip install %s"
+                % (nombre, os.path.basename(sys.executable), PAQUETES.get(nombre, nombre)))
     if isinstance(error, ImportError):
         return "No se pudo importar: %s. Revisa el nombre de lo que importas." % mensaje
     if isinstance(error, FileNotFoundError):
@@ -281,7 +306,6 @@ class Depurador(bdb.Bdb):
         super().__init__()
         self.canal = canal
         self.modo = modo
-        self.carpeta = os.path.normcase(os.path.dirname(os.path.abspath(archivo)))
         self._arrancado = False
         #: Se pidió parar: `Bdb.run` se traga el BdbQuit y vuelve como si nada.
         self.detenido = False
@@ -290,10 +314,14 @@ class Depurador(bdb.Bdb):
         self.poner_puntos((canal.inicio or {}).get("puntos") or {})
 
     def es_mio(self, frame) -> bool:
-        nombre = frame.f_code.co_filename
-        if nombre.startswith("<"):
-            return False
-        return os.path.normcase(os.path.abspath(nombre)).startswith(self.carpeta)
+        return es_propio(frame.f_code.co_filename)
+
+    def trace_dispatch(self, frame, event, arg):
+        # Las llamadas dentro de librerías no se siguen: sin esto, importar
+        # pandas con la traza puesta tardaba varias veces más.
+        if event == "call" and not es_propio(frame.f_code.co_filename):
+            return None
+        return super().trace_dispatch(frame, event, arg)
 
     def poner_puntos(self, puntos: dict) -> None:
         self.clear_all_breaks()
@@ -344,11 +372,25 @@ class Depurador(bdb.Bdb):
             self.set_continue()
 
 
+_PROPIOS: dict = {}
+
+
+def es_propio(nombre: str) -> bool:
+    """Código del usuario: dentro de la carpeta del proyecto y no instalado ahí (.venv)."""
+    propio = _PROPIOS.get(nombre)
+    if propio is None:
+        ruta = os.path.normcase(os.path.abspath(nombre)) if not nombre.startswith("<") else ""
+        propio = bool(ruta) and ruta.startswith(_CARPETA) and "site-packages" not in ruta \
+            and "dist-packages" not in ruta
+        _PROPIOS[nombre] = propio
+    return propio
+
+
 def pila(frame, depurador=None, carpeta: str = "") -> list:
     salida = []
     while frame is not None:
         nombre = frame.f_code.co_filename
-        if not nombre.startswith("<") and os.path.normcase(os.path.abspath(nombre)).startswith(carpeta):
+        if es_propio(nombre):
             salida.append({"archivo": os.path.abspath(nombre).replace("\\", "/"), "linea": frame.f_lineno,
                            "funcion": frame.f_code.co_name})
         frame = frame.f_back
@@ -374,7 +416,7 @@ def describir(error: BaseException, carpeta: str):
     tb = error.__traceback__
     while tb is not None:
         nombre = tb.tb_frame.f_code.co_filename
-        if not nombre.startswith("<") and os.path.normcase(os.path.abspath(nombre)).startswith(carpeta):
+        if es_propio(nombre):
             frame, linea = tb.tb_frame, tb.tb_lineno
             traza.append({"archivo": os.path.abspath(nombre).replace("\\", "/"), "linea": tb.tb_lineno,
                           "funcion": tb.tb_frame.f_code.co_name, "codigo": _codigo(nombre, tb.tb_lineno).strip()})
@@ -398,7 +440,7 @@ def imprimir_error(datos: dict, variables_: list) -> None:
     if datos["codigo"]:
         salida.write("%s  %4s │%s %s\n" % (GRIS, datos["linea"], FIN, datos["codigo"]))
     salida.write("  %s%s%s: %s\n" % (ROJO, datos["tipo"], FIN, datos["mensaje"]))
-    salida.write("  %s→ %s%s\n" % (AMBAR, datos["explicacion"], FIN))
+    salida.write("  %s→%s %s\n" % (CIAN, FIN, datos["explicacion"]))
     if variables_:
         texto = "  ·  ".join("%s = %s" % (v["nombre"], v["valor"]) for v in variables_[:6])
         salida.write("  %sVariables: %s%s\n" % (GRIS, texto, FIN))
@@ -415,6 +457,7 @@ def main(argv=None) -> int:
     parser.add_argument("--puerto", type=int, default=0)
     parser.add_argument("--token", default="")
     parser.add_argument("--modo", default="depurar")
+    parser.add_argument("--raiz", default="")
     parser.add_argument("archivo")
     parser.add_argument("resto", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
@@ -425,11 +468,26 @@ def main(argv=None) -> int:
         except (AttributeError, ValueError):
             pass
     archivo = os.path.abspath(args.archivo)
-    _CARPETA = os.path.normcase(os.path.dirname(archivo))
+    carpeta = os.path.dirname(archivo)
+    raiz = os.path.abspath(args.raiz) if args.raiz else carpeta
+    if not os.path.normcase(archivo).startswith(os.path.normcase(raiz)):
+        raiz = carpeta
+    _CARPETA = os.path.normcase(raiz)
     canal = Canal(args.puerto, args.token)
     sys.argv = [archivo] + list(args.resto)
-    sys.path[0] = os.path.dirname(archivo)          # la del ejercicio, no la de este archivo
-    globales = {"__name__": "__main__", "__file__": archivo, "__builtins__": builtins}
+    # La carpeta del archivo y la del proyecto, como al ejecutar desde la raíz:
+    # `from paquete import algo` funciona también en un archivo de una subcarpeta.
+    sys.path[0] = carpeta
+    if raiz != carpeta and raiz not in sys.path:
+        sys.path.insert(1, raiz)
+    os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [raiz, os.environ.get("PYTHONPATH", "")]))
+    # Un __main__ de verdad (como `python archivo.py`): pickle y multiprocessing
+    # buscan ahí las funciones y clases del ejercicio.
+    principal = types.ModuleType("__main__")
+    principal.__file__ = archivo
+    principal.__builtins__ = builtins
+    sys.modules["__main__"] = principal
+    globales = principal.__dict__
     inicio = time.perf_counter()
     codigo_salida, datos = 0, None
     nombre = os.path.basename(archivo)
@@ -438,7 +496,12 @@ def main(argv=None) -> int:
         with open(archivo, "rb") as f:
             fuente = f.read()
         codigo = compile(fuente, archivo, "exec")
-        if args.modo == "seguido" or not canal.conectado:
+        puntos = (canal.inicio or {}).get("puntos") or {}
+        # Sin puntos de parada no hace falta la traza: el error se atrapa igual
+        # y el programa (y lo que importe) corre a su velocidad.
+        trazar = args.modo == "paso" or (args.modo == "depurar" and any(puntos.values()))
+        canal.enviar({"t": "arranque", "trazado": bool(trazar and canal.conectado)})
+        if not trazar or not canal.conectado:
             exec(codigo, globales)
         else:
             depurador = Depurador(canal, archivo, args.modo)
@@ -464,7 +527,7 @@ def main(argv=None) -> int:
         imprimir_error(datos, vars_)
         if args.modo != "seguido" and canal.conectado and datos["linea"]:
             sys.stderr.write("  %s⏸ En pausa en la línea %s. Continúa o detén desde CODE.%s\n"
-                             % (AMBAR, datos["linea"], FIN))
+                             % (AZUL, datos["linea"], FIN))
             sys.stderr.flush()
             mensaje = {"t": "pausa", "motivo": "error", "archivo": datos["archivo"], "linea": datos["linea"],
                        "funcion": frame.f_code.co_name if frame is not None else "",
@@ -478,9 +541,10 @@ def main(argv=None) -> int:
         sys.stdout.flush()
         sys.stderr.write("\n%s✓ %s terminó sin errores%s %s· %.2f s%s\n" % (VERDE, nombre, FIN, GRIS, segundos, FIN))
     elif datos is None and codigo_salida not in (0, 130):
-        sys.stderr.write("\n%s%s terminó con código %s%s\n" % (AMBAR, nombre, codigo_salida, FIN))
+        sys.stderr.write("\n%s%s terminó con código %s%s\n" % (GRIS, nombre, codigo_salida, FIN))
     sys.stderr.flush()
     canal.enviar({"t": "fin", "codigo": codigo_salida, "segundos": round(segundos, 3), "error": datos})
+    canal.cerrar()
     return codigo_salida
 
 

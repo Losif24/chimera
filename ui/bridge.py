@@ -41,7 +41,7 @@ from ..core.store import Repository, registry
 from ..render import ColorScheme
 from ..render.layout import LAYOUTS, concept_map, layers, neighbourhood
 from ..render.painter import LANG_ICONS, _LANG_ICON_DIR, render_to_image
-from ..render.theme import ROLE_COLORS, THEME, with_alpha
+from ..render.theme import ROLE_COLORS, SINTAXIS_CODE, THEME, with_alpha
 from ..report import as_markdown, as_text, reports
 from . import git_lineas, reemplazar
 from .models import FileListModel, role_options
@@ -976,14 +976,15 @@ class ReportsBridge(QObject):
 #: todavía, lo que se ve es justo lo que ya se veía antes de que esto
 #: existiera, nada cambia solo.
 _EDITOR_THEME_FILE = registry.HOME / "editor_theme.json"
+#: Los colores de fábrica de antes (ámbar, azul chillón…): si lo guardado es
+#: esto, no lo eligió nadie, así que pasa al resaltado nuevo (`SINTAXIS_CODE`).
+_SINTAXIS_ANTERIOR: dict[str, str] = {
+    "conditional": "#E8B339", "keyword": "#4C9AFF", "comment": "#4ADE9B", "string": "#F2A63B",
+    "number": "#EF5350", "function": "#B388FF", "decorator": "#E04A9B",
+}
+
 _EDITOR_PREFS_DEFAULTS: dict[str, str] = {
-    "conditional": THEME.palette.accent,
-    "keyword": THEME.palette.info,
-    "comment": THEME.palette.positive,
-    "string": THEME.palette.warning,
-    "number": THEME.palette.danger,
-    "function": "#B388FF",
-    "decorator": "#E04A9B",
+    **SINTAXIS_CODE,
     "fontFamily": "Cascadia Mono",
     "fontScale": "1.0",
     #: Como el resto de este diccionario, se guarda como texto —"true"/
@@ -1005,7 +1006,8 @@ def _load_editor_prefs() -> dict[str, str]:
         except (OSError, ValueError):
             saved = {}
         if isinstance(saved, dict):
-            prefs.update({k: v for k, v in saved.items() if k in prefs})
+            prefs.update({k: v for k, v in saved.items() if k in prefs
+                          and str(v).upper() != _SINTAXIS_ANTERIOR.get(k, "").upper()})
     return prefs
 
 
@@ -1508,6 +1510,11 @@ class Bridge(QObject):
         return out
 
     @Slot(result="QVariantMap")
+    def editorColorDefaults(self) -> dict:
+        """El resaltado de fábrica, para «Restablecer»."""
+        return dict(SINTAXIS_CODE)
+
+    @Slot(result="QVariantMap")
     def editorPrefs(self) -> dict:
         """Cómo se ve el editor —colores del resaltado, familia de letra,
         zoom—, guardado o de fábrica."""
@@ -1639,8 +1646,14 @@ class Bridge(QObject):
         volver a asignarla es la única manera de que QML la vuelva a leer."""
         self._qml_context = context
 
+    def usar_tema(self, base: dict) -> None:
+        """El tema de esta ventana (CODE tiene el suyo): los presets van encima."""
+        self._theme_base = dict(base)
+        if self._qml_context is not None:
+            self._qml_context.setContextProperty("theme", dict(base))
+
     def _apply_theme_dict(self, colors: dict[str, str]) -> None:
-        merged = THEME.as_dict()
+        merged = dict(getattr(self, "_theme_base", None) or THEME.as_dict())
         merged.update(colors)
         merged["accent_soft"] = with_alpha(colors.get("accent", THEME.palette.accent), 0.18)
         if self._qml_context is not None:

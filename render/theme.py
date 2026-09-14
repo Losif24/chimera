@@ -223,6 +223,51 @@ class Theme:
 
 THEME = Theme()
 
+#: CODE con los colores de un IDE de siempre —grises neutros, azul para lo
+#: activo—, como el editor que el usuario tiene al lado, y no con el negro y el
+#: ámbar del resto de Chimera. Sólo cambia lo que difiere; lo demás es THEME.
+TEMA_CODE: dict[str, str] = {
+    "canvas": "#1F1F1F",
+    "background": "#1F1F1F",        # el código
+    "surface": "#181818",           # barras, árbol, pestañas, pie
+    "raised": "#2A2D2E",            # al pasar el ratón, la línea activa
+    "overlay": "#252526",           # menús y ventanitas
+    "border": "#2B2B2B",
+    "border_strong": "#3C3C3C",
+    "grid": "#1A1A1A",
+    "ink": "#CCCCCC",
+    "ink_dim": "#9D9D9D",
+    "ink_faint": "#6E7681",
+    "ink_inverse": "#FFFFFF",
+    "accent": "#0078D4",
+    "accent_soft": "#1B3A57",
+    "accent_alt": "#0078D4",
+    "positive": "#2EA043",
+    "info": "#3794FF",
+    "danger": "#F85149",
+    "warning": "#CCA700",
+    "muted": "#4D4D4D",
+    "selection": "#264F78",
+}
+
+#: El resaltado de fábrica de CODE: el de VS Code (Dark Modern).
+SINTAXIS_CODE: dict[str, str] = {
+    "conditional": "#C586C0",       # if, for, return…
+    "keyword": "#569CD6",           # def, class, import…
+    "comment": "#6A9955",
+    "string": "#CE9178",
+    "number": "#B5CEA8",
+    "function": "#DCDCAA",
+    "decorator": "#DCDCAA",
+}
+
+
+def tema_code() -> dict[str, object]:
+    """El tema entero de las ventanas de CODE."""
+    datos = THEME.as_dict()
+    datos.update(TEMA_CODE)
+    return datos
+
 
 def with_alpha(hex_color: str, alpha: float) -> str:
     """El mismo color con transparencia, en el formato `#AARRGGBB` de Qt.

@@ -58,7 +58,7 @@ class Core(unittest.TestCase):
         self.feed("a\x1b[3")
         self.feed("1mrojo\x1b[0m")
         self.assertEqual(self.line(0), "arojo")
-        self.assertEqual(self.ev("emu.screen[0][1].f"), "#EF5350")
+        self.assertEqual(self.ev("emu.screen[0][1].f"), "#CD3131")
         self.assertEqual(self.ev("emu.screen[0][0].f"), "")
 
     def test_color_de_24_bits_y_256(self):

@@ -144,11 +144,11 @@ ApplicationWindow {
     }
     //: El alto de la banda de arriba: pestañas, cabecera del árbol y del
     //: esquema miden lo mismo y se leen como una sola franja.
-    readonly property int _barHeight: 28
+    readonly property int _barHeight: 26
     readonly property int _titleHeight: 30
     //: Los paneles de los lados crecen con la ventana, con suelo y techo: en
     //: una pantalla grande el código gana el sitio, en una pequeña no se ahoga.
-    readonly property int _sidebarAncho: Math.round(Math.max(200, Math.min(290, root.width * 0.15)))
+    readonly property int _sidebarAncho: Math.round(Math.max(190, Math.min(260, root.width * 0.14)))
     readonly property int _outlineAncho: Math.round(Math.max(180, Math.min(250, root.width * 0.12)))
     //: El esquema se aparta solo si no cabe (y no hay nada que enseñar sin
     //: carpeta); vuelve al ensanchar. El árbol, sólo en ventanas muy estrechas.
@@ -179,13 +179,14 @@ ApplicationWindow {
         return "";
     }
 
-    //: Los de la barra flotante del depurador.
+    //: Los de la barra flotante del depurador: pequeños, para no tapar código.
     component BotonDepurar: IconButton {
-        width: 26
-        height: 26
-        iconSize: 13
-        leftPadding: 6
-        rightPadding: 6
+        width: 22
+        height: 22
+        implicitHeight: 22
+        iconSize: 11
+        leftPadding: 5
+        rightPadding: 5
         quiet: true
     }
 
@@ -357,7 +358,8 @@ ApplicationWindow {
     }
 
     property bool sidebarOpen: true
-    property bool outlineOpen: true
+    //: Oculto de entrada: el sitio es para el código (se abre con su botón).
+    property bool outlineOpen: false
     property bool terminalOpen: false
     property bool minimapOpen: true
     // El panel de abajo para «ir a definición» (cuando hay más de una) y
@@ -499,7 +501,15 @@ ApplicationWindow {
         id: depuracion
         onPausado: root._alPausar()
         onTerminado: root._alTerminar()
+        onPreparado: function(datos) {
+            terminalDock.runProgram("py:" + root._clave(root._ejecutando), datos.argv, datos.cwd,
+                                    root._ejecutando.replace(/\\/g, "/").split("/").pop());
+            root.terminalOpen = true;
+        }
+        onFallo: function(mensaje) { errorNote.text = mensaje; }
     }
+    //: Tras instalar librerías, lo que había que ejecutar: {ruta, modo}.
+    property var _instalando: null
     //: Para mirarlo desde fuera (las pruebas de `pruebas/_ventanas.py`).
     property alias depurador: depuracion
     //: {clave de ruta: {ruta, lineas}}: los puntos de parada de cada archivo.
@@ -510,6 +520,7 @@ ApplicationWindow {
     //: {nombre: true} de las variables que cambiaron desde la pausa anterior.
     property var _varsCambiadas: ({})
     readonly property bool depurando: depuracion.estado === "corriendo" || depuracion.estado === "pausa"
+                                      || depuracion.estado === "preparando"
     readonly property bool _panelDepuracion: depuracion.estado !== ""
     readonly property bool _esPython: /\.pyw?$/i.test(root.path)
     //: El error con el que terminó (vacío si no hubo): leerlo siempre por aquí,
@@ -573,16 +584,38 @@ ApplicationWindow {
                 if (escrito.ok) { pane.dirty = false; pane.diskStamp = escrito.stamp || ""; }
             }
         }
-        var r = depuracion.preparar(ruta, modo);
-        if (!r.ok) { errorNote.text = r.error; return; }
         errorNote.text = "";
         root._ejecutando = ruta;
         root._varsAntes = {};
         root._varsCambiadas = {};
         depuracion.ponerPuntos(root._puntosParaDepurar());
-        terminalDock.runProgram("py:" + root._clave(ruta), r.argv, r.cwd,
-                                ruta.replace(/\\/g, "/").split("/").pop());
+        // La raíz de la carpeta abierta, si el archivo está dentro: sus imports valen desde ahí.
+        var base = root._openFolderPath();
+        var dentro = base && root._clave(ruta).indexOf(root._clave(base) + "/") === 0;
+        depuracion.ejecutar(ruta, modo, dentro ? base : "");
+    }
+    //: `pip install` de lo que falta, con el mismo Python, y luego se ejecuta solo.
+    function instalarLibrerias() {
+        var orden = depuracion.ordenInstalar();
+        if (!orden.argv) return;
+        root._instalando = {ruta: root._ejecutando, modo: depuracion.modo || "depurar"};
+        depuracion.olvidar();
+        terminalDock.runProgram("pip:" + root._clave(root._ejecutando), orden.argv, orden.cwd, orden.texto);
         root.terminalOpen = true;
+    }
+    function _alTerminarPrograma(clave, codigo) {
+        if (clave.indexOf("pip:") === 0) {
+            var pendiente = root._instalando;
+            root._instalando = null;
+            if (codigo === 0 && pendiente) {
+                root.flash("Librerías instaladas: ejecutando…");
+                root.ejecutarRuta(pendiente.ruta, pendiente.modo);
+            } else if (pendiente) {
+                errorNote.text = "No se pudieron instalar las librerías. En la terminal está el motivo.";
+            }
+            return;
+        }
+        depuracion.procesoTerminado(codigo);
     }
     function continuarOEjecutar() {
         if (depuracion.estado === "pausa") depuracion.orden("seguir");
@@ -596,6 +629,7 @@ ApplicationWindow {
         if (depuracion.estado === "pausa" && depuracion.motivo !== "error") depuracion.orden(orden);
     }
     function detenerPython() {
+        if (depuracion.estado === "preparando" || depuracion.estado === "faltan") { depuracion.olvidar(); return; }
         if (!root.depurando) return;
         terminalDock.stopProgram("py:" + root._clave(root._ejecutando));
         depuracion.procesoTerminado(-1);
@@ -694,9 +728,10 @@ ApplicationWindow {
                  "método": "m", "función": "ƒ", "interfaz": "I", "trait": "T"})[kind] || "•";
     }
     function colorDeTipo(kind) {
-        var c = ({"clase": "#B388FF", "struct": "#B388FF", "registro": "#B388FF", "interfaz": "#B388FF",
-                  "trait": "#B388FF", "enum": "#4ADE9B", "namespace": "#7A7A7A", "método": "#4C9AFF",
-                  "función": "#E8B339"})[kind];
+        // Los de los iconos de símbolo de VS Code, sin su naranja.
+        var c = ({"clase": "#4EC9B0", "struct": "#4EC9B0", "registro": "#4EC9B0", "interfaz": "#75BEFF",
+                  "trait": "#75BEFF", "enum": "#4EC9B0", "namespace": "#9D9D9D", "método": "#B180D7",
+                  "función": "#B180D7"})[kind];
         return Qt.color(c || (/^título/.test(kind) ? "#B8B8B8" : "#7A7A7A"));
     }
 
@@ -737,7 +772,7 @@ ApplicationWindow {
         return "";
     }
     function gitColor(letra) {
-        return letra === "M" || letra === "R" ? theme.warning
+        return letra === "M" || letra === "R" ? theme.info
              : letra === "U" || letra === "A" ? theme.positive
              : letra === "D" ? theme.danger : theme.ink_faint;
     }
@@ -2459,7 +2494,7 @@ ApplicationWindow {
                             anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
                             text: parent._git
-                            color: modelData.isFolder ? theme.warning : root.gitColor(parent._git)
+                            color: modelData.isFolder ? theme.ink_dim : root.gitColor(parent._git)
                             opacity: modelData.isFolder ? 0.8 : 1
                             font.pixelSize: theme.tiny
                             font.family: theme.mono
@@ -2680,7 +2715,7 @@ ApplicationWindow {
                                     width: 8
                                     height: 8
                                     radius: 4
-                                    color: theme.warning
+                                    color: theme.ink_dim
                                 }
                                 Icon {
                                     visible: closeBtn.showClose
@@ -2795,7 +2830,7 @@ ApplicationWindow {
                 // ── la ruta del archivo abierto, pegada a su pestaña ────────
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 22
+                    Layout.preferredHeight: 20
                     visible: root.path !== ""
                     color: theme.background
 
@@ -2831,7 +2866,7 @@ ApplicationWindow {
                                 // Los tramos llevan a esa carpeta en el árbol.
                                 Text {
                                     text: modelData
-                                    color: isLast ? (root.dirty ? theme.warning : theme.ink_dim)
+                                    color: isLast ? (root.dirty ? theme.ink : theme.ink_dim)
                                          : crumbMouse.containsMouse ? theme.accent : theme.ink_faint
                                     font.pixelSize: theme.small
                                     font.family: theme.ui
@@ -2860,7 +2895,7 @@ ApplicationWindow {
                                 Text {
                                     visible: isLast && root.dirty
                                     text: "·  sin guardar"
-                                    color: theme.warning
+                                    color: theme.ink_faint
                                     font.pixelSize: theme.small
                                     font.family: theme.ui
                                     anchors.verticalCenter: parent.verticalCenter
@@ -3131,18 +3166,21 @@ ApplicationWindow {
                         }
 
                         // ── la barra del depurador, flotando sobre el código ──
+                        // Compacta y arriba a la derecha: el código de al lado sigue a la vista.
                         Rectangle {
                             id: barraDepurar
                             readonly property bool enPausa: depuracion.estado === "pausa"
                             readonly property bool enError: enPausa && depuracion.motivo === "error"
+                            readonly property bool preparando: depuracion.estado === "preparando"
                             visible: root.depurando
                             z: 60
-                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.right: parent.right
+                            anchors.rightMargin: root.minimapOpen ? 96 : 18
                             anchors.top: parent.top
-                            anchors.topMargin: 8
-                            height: 34
-                            width: barraFila.implicitWidth + 12
-                            radius: 8
+                            anchors.topMargin: 6
+                            height: 28
+                            width: barraFila.implicitWidth + 10
+                            radius: 6
                             color: theme.overlay
                             border.width: 1
                             border.color: enError ? theme.danger : enPausa ? theme.accent : theme.border_strong
@@ -3150,53 +3188,47 @@ ApplicationWindow {
                             Row {
                                 id: barraFila
                                 anchors.centerIn: parent
-                                spacing: 2
+                                spacing: 1
 
-                                Rectangle {
-                                    width: estadoFila.implicitWidth + 16
-                                    height: 24
-                                    radius: 5
+                                Row {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    color: barraDepurar.enError ? Qt.rgba(1, 0.33, 0.31, 0.14)
-                                         : barraDepurar.enPausa ? theme.accent_soft : theme.surface
-                                    Row {
-                                        id: estadoFila
-                                        anchors.centerIn: parent
-                                        spacing: 6
-                                        Rectangle {
-                                            width: 7
-                                            height: 7
-                                            radius: 3.5
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            color: barraDepurar.enError ? theme.danger
-                                                 : barraDepurar.enPausa ? theme.accent : theme.positive
-                                            SequentialAnimation on opacity {
-                                                running: !barraDepurar.enPausa && barraDepurar.visible
-                                                loops: Animation.Infinite
-                                                NumberAnimation { to: 0.3; duration: 500 }
-                                                NumberAnimation { to: 1; duration: 500 }
-                                            }
-                                        }
-                                        Text {
-                                            text: barraDepurar.enError ? "Error en la línea " + depuracion.linea
-                                                : barraDepurar.enPausa ? "En pausa · línea " + depuracion.linea
-                                                : "Ejecutando…"
-                                            color: barraDepurar.enError ? theme.danger : barraDepurar.enPausa ? theme.accent : theme.ink_dim
-                                            font.pixelSize: theme.small
-                                            font.family: theme.ui
-                                            font.weight: Font.DemiBold
-                                            anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 5
+                                    rightPadding: 6
+                                    leftPadding: 3
+                                    Rectangle {
+                                        width: 6
+                                        height: 6
+                                        radius: 3
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: barraDepurar.enError ? theme.danger
+                                             : barraDepurar.enPausa ? theme.accent : theme.positive
+                                        SequentialAnimation on opacity {
+                                            running: !barraDepurar.enPausa && barraDepurar.visible
+                                            loops: Animation.Infinite
+                                            NumberAnimation { to: 0.3; duration: 500 }
+                                            NumberAnimation { to: 1; duration: 500 }
                                         }
                                     }
+                                    Text {
+                                        text: barraDepurar.preparando ? "Preparando…"
+                                            : barraDepurar.enError ? "Error · línea " + depuracion.linea
+                                            : barraDepurar.enPausa ? "Pausa · línea " + depuracion.linea
+                                            : "Ejecutando"
+                                        color: barraDepurar.enError ? theme.danger : barraDepurar.enPausa ? theme.accent : theme.ink_dim
+                                        font.pixelSize: theme.tiny
+                                        font.family: theme.ui
+                                        font.weight: Font.DemiBold
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
                                 }
-                                Item { width: 4; height: 1 }
                                 BotonDepurar {
                                     anchors.verticalCenter: parent.verticalCenter
                                     iconName: barraDepurar.enPausa ? "run" : "pause"
                                     active: barraDepurar.enPausa
+                                    enabled: barraDepurar.enPausa || (depuracion.trazado && !barraDepurar.preparando)
                                     tip: barraDepurar.enError ? "Terminar: el programa acaba con este error  (F5)"
                                          : barraDepurar.enPausa ? "Continuar hasta el siguiente punto  (F5)"
-                                         : "Pausar donde vaya el programa"
+                                         : "Pausar donde vaya el programa (con puntos de parada puestos)"
                                     onClicked: depuracion.orden(barraDepurar.enPausa ? "seguir" : "pausar")
                                 }
                                 BotonDepurar {
@@ -3220,7 +3252,7 @@ ApplicationWindow {
                                     tip: "Salir: termina la función actual y para al volver  (Mayús+F11)"
                                     onClicked: depuracion.orden("salir")
                                 }
-                                Rectangle { width: 1; height: 16; color: theme.border; anchors.verticalCenter: parent.verticalCenter }
+                                Rectangle { width: 1; height: 12; color: theme.border; anchors.verticalCenter: parent.verticalCenter }
                                 BotonDepurar {
                                     anchors.verticalCenter: parent.verticalCenter
                                     iconName: "refresh"
@@ -3233,6 +3265,83 @@ ApplicationWindow {
                                     danger: true
                                     tip: "Detener  (Mayús+F5)"
                                     onClicked: root.detenerPython()
+                                }
+                            }
+                        }
+
+                        // ── faltan librerías: instalarlas con el mismo Python y ejecutar ──
+                        Rectangle {
+                            id: tarjetaLibrerias
+                            visible: depuracion.estado === "faltan"
+                            z: 60
+                            anchors.right: parent.right
+                            anchors.rightMargin: root.minimapOpen ? 96 : 18
+                            anchors.top: parent.top
+                            anchors.topMargin: 6
+                            width: Math.min(parent.width - 40, 460)
+                            height: librariasCol.implicitHeight + 16
+                            radius: 6
+                            color: theme.overlay
+                            border.width: 1
+                            border.color: theme.border_strong
+                            ColumnLayout {
+                                id: librariasCol
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                spacing: 6
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Icon { name: "warning"; size: 11; tint: theme.warning }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                        text: "A tu Python " + depuracion.version + " le falta"
+                                              + (depuracion.paquetes.length === 1 ? " " : "n ")
+                                              + depuracion.paquetes.join(", ")
+                                        color: theme.ink
+                                        font.pixelSize: theme.small
+                                        font.family: theme.ui
+                                        font.weight: Font.DemiBold
+                                    }
+                                    BarButton {
+                                        width: 18
+                                        height: 18
+                                        iconSize: 9
+                                        iconName: "close"
+                                        tip: "Cancelar"
+                                        onClicked: depuracion.olvidar()
+                                    }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: "El archivo las importa. Se instalan con pip en ese mismo Python y después se ejecuta solo."
+                                    color: theme.ink_faint
+                                    font.pixelSize: theme.tiny
+                                    font.family: theme.ui
+                                }
+                                Row {
+                                    spacing: 6
+                                    IconButton {
+                                        height: 22
+                                        implicitHeight: 22
+                                        leftPadding: 9
+                                        rightPadding: 9
+                                        iconName: "run"
+                                        iconSize: 10
+                                        text: "Instalar y ejecutar"
+                                        accent: true
+                                        onClicked: root.instalarLibrerias()
+                                    }
+                                    IconButton {
+                                        height: 22
+                                        implicitHeight: 22
+                                        leftPadding: 9
+                                        rightPadding: 9
+                                        text: "Ejecutar igual"
+                                        onClicked: depuracion.ejecutarIgual()
+                                    }
                                 }
                             }
                         }
@@ -3329,7 +3438,7 @@ ApplicationWindow {
                         }
                         loadProfile: root.terminalProfile
                         onOpenPathRequested: function(path, line) { root.openFile(path, line); }
-                        onProgramFinished: function(key, code) { depuracion.procesoTerminado(code); }
+                        onProgramFinished: function(key, code) { root._alTerminarPrograma(key, code); }
                         onRerunRequested: function(key) { root.reiniciarPython(); }
                         onHideRequested: {
                             root.terminalOpen = false;
@@ -3603,10 +3712,15 @@ ApplicationWindow {
                         }
                     }
                     Text {
-                        visible: depuracion.estado === "corriendo"
+                        visible: depuracion.estado === "corriendo" || depuracion.estado === "preparando"
+                                 || depuracion.estado === "faltan"
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: "Ejecutando… Si el programa te pide datos, escríbelos en la terminal de abajo."
+                        text: depuracion.estado === "preparando" ? "Buscando tu Python y comprobando las librerías…"
+                            : depuracion.estado === "faltan" ? "Faltan librerías: " + depuracion.paquetes.join(", ")
+                              + ". Instálalas desde el aviso de arriba."
+                            : "Ejecutando con Python " + depuracion.version
+                              + ". Si el programa te pide datos, escríbelos en la terminal de abajo."
                         color: theme.ink_faint
                         font.pixelSize: theme.small
                         font.family: theme.ui
@@ -3795,7 +3909,7 @@ ApplicationWindow {
                 Text {
                     visible: root.path !== ""
                     text: root.dirty ? "●  sin guardar" : "guardado"
-                    color: root.dirty ? theme.warning : theme.positive
+                    color: root.dirty ? theme.ink : theme.ink_faint
                     font.pixelSize: theme.tiny
                     font.family: theme.ui
                 }
@@ -3806,7 +3920,8 @@ ApplicationWindow {
                     readonly property var res: depuracion.resultado
                     readonly property color tinta: depuracion.estado === "pausa"
                         ? (depuracion.motivo === "error" ? theme.danger : theme.accent)
-                        : depuracion.estado === "corriendo" ? theme.positive
+                        : depuracion.estado === "corriendo" || depuracion.estado === "preparando" ? theme.positive
+                        : depuracion.estado === "faltan" ? theme.warning
                         : root._terminoConError ? theme.danger : res.detenido ? theme.ink_faint : theme.positive
                     visible: depuracion.estado !== ""
                     Layout.preferredWidth: estadoEjecucionFila.implicitWidth
@@ -3817,14 +3932,19 @@ ApplicationWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 5
                         Icon {
-                            name: depuracion.estado === "pausa" ? "pause" : depuracion.estado === "corriendo" ? "run"
+                            name: depuracion.estado === "pausa" ? "pause"
+                                  : depuracion.estado === "corriendo" || depuracion.estado === "preparando" ? "run"
+                                  : depuracion.estado === "faltan" ? "warning"
                                   : root._terminoConError ? "warning" : estadoEjecucion.res.detenido ? "stop" : "check"
                             size: 11
                             tint: estadoEjecucion.tinta
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
-                            text: depuracion.estado === "corriendo" ? "Ejecutando " + root._ejecutando.split("/").pop()
+                            text: depuracion.estado === "preparando" ? "Preparando Python…"
+                                : depuracion.estado === "faltan" ? "Faltan librerías: " + depuracion.paquetes.join(", ")
+                                : depuracion.estado === "corriendo" ? "Ejecutando " + root._ejecutando.split("/").pop()
+                                  + (depuracion.version ? " · Python " + depuracion.version : "")
                                 : depuracion.estado === "pausa"
                                   ? (depuracion.motivo === "error" ? "Error en la línea " : "En pausa · línea ") + depuracion.linea
                                 : root._terminoConError
@@ -3868,7 +3988,7 @@ ApplicationWindow {
                     Text {
                         visible: root.gitInfo.changes > 0
                         text: "·  " + root.gitInfo.changes + (root.gitInfo.changes === 1 ? " cambio" : " cambios")
-                        color: theme.warning
+                        color: theme.ink_faint
                         font.pixelSize: theme.tiny
                         font.family: theme.ui
                         anchors.verticalCenter: parent.verticalCenter
@@ -4397,13 +4517,14 @@ ApplicationWindow {
                     text: "Restablecer"
                     tip: "Volver a los colores de fábrica"
                     onClicked: {
-                        root.conditionalColor = theme.accent;
-                        root.keywordColorValue = theme.info;
-                        root.commentColorValue = theme.positive;
-                        root.stringColorValue = theme.warning;
-                        root.numberColorValue = theme.danger;
-                        root.functionColorValue = "#B388FF";
-                        root.decoratorColorValue = "#E04A9B";
+                        var fabrica = app.editorColorDefaults();
+                        root.conditionalColor = fabrica.conditional;
+                        root.keywordColorValue = fabrica.keyword;
+                        root.commentColorValue = fabrica.comment;
+                        root.stringColorValue = fabrica.string;
+                        root.numberColorValue = fabrica.number;
+                        root.functionColorValue = fabrica.function;
+                        root.decoratorColorValue = fabrica.decorator;
                         root.fontFamily = "Cascadia Mono";
                         root.fontScale = 1.0;
                         root._saveColors();

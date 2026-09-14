@@ -735,7 +735,11 @@ def ejecutar_python() -> None:
         return js(v, "codeEditor.depurador.estado")
 
     def escribir_en_programa(texto):
-        terminal = buscar("isProgram", lambda i: i.property("isProgram") is True and i.property("started"))
+        # La pestaña de ESTA ejecución: con Python ya elegido y el proceso vivo.
+        if estado() != "corriendo":
+            return False
+        terminal = buscar("isProgram", lambda i: i.property("isProgram") is True and i.property("started")
+                          and i.property("exited") is False)
         if terminal is None:
             return False
         e = QQmlExpression(v.engine.contextForObject(terminal), terminal, f"paste({texto!r})")
@@ -778,11 +782,28 @@ def ejecutar_python() -> None:
 
     pe("toggleBreakpoint(6)")
     js(v, "codeEditor.ejecutarPython('seguido')")
-    esperar(8000, lambda: escribir_en_programa("5\n"))
+    check("la segunda ejecución arranca", esperar(15000, lambda: escribir_en_programa("5\n")), str(estado()))
     check("sin pausas y con datos buenos termina bien",
           esperar(30000, lambda: estado() == "terminado") and js(v, "codeEditor.depurador.resultado.codigo") == 0
           and not js(v, "codeEditor.depurador.resultado.error"),
           js(v, "JSON.stringify(codeEditor.depurador.resultado)"))
+
+    # Una librería que no tiene ningún Python: aviso para instalarla (aquí no se instala).
+    otro = carpeta / "grafica.py"
+    otro.write_text("import libreria_que_no_existe_xyz\nprint('hola')\n", encoding="utf-8")
+    js(v, f"codeEditor.openFile('{otro.as_posix()}')")
+    esperar(800)
+    js(v, "codeEditor.ejecutarPython('seguido')")
+    check("falta una librería: se avisa antes de ejecutar",
+          esperar(30000, lambda: estado() == "faltan")
+          and js(v, "codeEditor.depurador.paquetes.join()") == "libreria_que_no_existe_xyz",
+          f"{estado()} · {js(v, 'JSON.stringify(codeEditor.depurador.paquetes)')}")
+    check("la orden de instalar usa el mismo Python",
+          "-m,pip,install,libreria_que_no_existe_xyz" in str(js(v, "codeEditor.depurador.ordenInstalar().argv.join()")))
+    js(v, "codeEditor.depurador.ejecutarIgual()")
+    check("«Ejecutar igual» corre y explica el error",
+          esperar(30000, lambda: estado() == "terminado")
+          and js(v, "codeEditor.depurador.resultado.error ? codeEditor.depurador.resultado.error.tipo : ''") == "ModuleNotFoundError")
     js(v, "codeEditor.terminalOpen = false")
     v.cerrar()
 

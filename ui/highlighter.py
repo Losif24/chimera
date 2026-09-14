@@ -269,10 +269,21 @@ class CodeHighlighter(QSyntaxHighlighter):
     #: El interlineado del editor, en porcentaje del tamaño de letra.
     _LINE_HEIGHT = 140.0
 
+    def _get_line_spacing(self) -> float:
+        return self.__dict__.get("_espacio", self._LINE_HEIGHT)
+
+    def _set_line_spacing(self, valor: float) -> None:
+        """Interlineado en % del alto de la letra (CODE usa uno más prieto)."""
+        self._espacio = float(valor) if valor and valor > 50 else self._LINE_HEIGHT
+        if self.document() is not None and not self.document().isEmpty():
+            self.applyLineSpacing()
+
+    lineSpacing = Property(float, _get_line_spacing, _set_line_spacing)
+
     def _spacing(self) -> QTextBlockFormat:
         fmt = QTextBlockFormat()
         fmt.setLineHeight(
-            self._LINE_HEIGHT,
+            self._get_line_spacing(),
             QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
         return fmt
 

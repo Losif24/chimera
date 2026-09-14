@@ -73,5 +73,12 @@
     "Una barra flotante sobre el código tiene los mismos botones.Panel DEPURACIÓN (en la columna del esquema): las variables, con las que acaban de cambiar en ámbar, las llamadas hasta ese punto, los puntos de parada y cómo terminó.",
     "Ctrl+F5 ejecuta sin pausas, aunque el error también se explica y se marca.",
     "Todo está también en el menú nuevo Ejecutar."
+  ],
+  "1.5.1": [
+    "Escala: más sitio para escribir",
+    "Barras más finas: pestañas de 26 px y la ruta de arriba de 20 px.",
+    "Árbol de archivos más estrecho: entre 190 y 260 px.",
+    "El esquema de la derecha empieza cerrado y se abre con su botón. Mientras depuras aparece solo con el panel de depuración.",
+    "Interlineado más prieto (122 % en vez de 140 %): caben unas 35 líneas donde antes cabían unas 28."
   ]
 }

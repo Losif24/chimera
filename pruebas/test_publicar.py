@@ -92,11 +92,21 @@ class Textos(unittest.TestCase):
         self.assertIn("versi%C3%B3n-1.3.0", notas)
         self.assertIn("ab" * 32, notas)
 
+    def test_texto_pegado_con_parrafos_no_se_corta(self):
+        # Pegado: tras cada línea queda más texto en la cola, también tras los huecos.
+        lineas = ["Cambios de la 1.3.0", "", "• Plegar bloques en CODE", "  2) **Git** en el margen", "",
+                  "- Reemplazar en el proyecto", ""]
+        pendientes = [True] * 6 + [False]
+        respuestas, quedan = iter(lineas), iter(pendientes)
+        cambios = publicar.pedir_cambios(lambda _prompt: next(respuestas), lambda *_: None, lambda: next(quedan))
+        self.assertEqual(cambios, ["Cambios de la 1.3.0", "Plegar bloques en CODE", "Git en el margen",
+                                   "Reemplazar en el proyecto"])
+
     def test_cambios_escritos_en_la_terminal(self):
         respuestas = iter(["- arregla el cursor", "  nueva vista de capas ", ""])
-        cambios = publicar.pedir_cambios(lambda _prompt: next(respuestas), lambda *_: None)
+        cambios = publicar.pedir_cambios(lambda _prompt: next(respuestas), lambda *_: None, lambda: False)
         self.assertEqual(cambios, ["Arregla el cursor", "Nueva vista de capas"])
-        self.assertEqual(publicar.pedir_cambios(lambda _prompt: "", lambda *_: None), [])
+        self.assertEqual(publicar.pedir_cambios(lambda _prompt: "", lambda *_: None, lambda: False), [])
         plan = {"accion": "publicar", "version": "1.3.0"}
         self.assertEqual(publicar.mensaje_con_cambios(plan, cambios),
                          "Chimera 1.3.0: arregla el cursor (y 1 cambio más)")

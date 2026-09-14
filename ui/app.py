@@ -24,7 +24,7 @@ from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent, QQmlContext
 from PySide6.QtQuick import QQuickWindow
 
 from .. import __version__
-from ..render.theme import THEME
+from ..render.theme import THEME, tema_code
 from . import ipc, logs
 from .bridge import Bridge
 from .iconprovider import PROVIDER_ID, IconProvider
@@ -198,8 +198,8 @@ class AnfitrionCode(QObject):
         contexto.setContextProperty("app", bridge)
         contexto.setContextProperty("ipc", canal)
         contexto.setContextProperty("hasProject", opened)
-        contexto.setContextProperty("theme", THEME.as_dict())
-        bridge.apply_saved_theme()
+        # Los colores de un IDE (ver `TEMA_CODE`), no los presets de ANÁLISIS.
+        bridge.usar_tema(tema_code())
         # La ventana de CODE nace oculta y sólo se enseña con `_present()`: la
         # reserva (y `oculta`) no necesitan `beginCreate`, que además dejaba el
         # componente imposible de destruir al salir.
