@@ -35,6 +35,11 @@ class Atajos(unittest.TestCase):
     def test_la_terminal_con_ctrl_mayus_enye(self):
         self.assertEqual(atajos.vigentes()["terminal.alternar"], ["Ctrl+Shift+Ñ"])
 
+    def test_el_arbol_con_ctrl_b_sin_chocar_con_otro(self):
+        vigentes = atajos.vigentes()
+        self.assertEqual(vigentes["vista.arbol"], ["Ctrl+B"])
+        self.assertEqual([accion for accion, secuencias in vigentes.items() if "Ctrl+B" in secuencias], ["vista.arbol"])
+
     def test_normalizar(self):
         self.assertEqual(atajos.normalizar(" ctrl+shift+ñ "), "Ctrl+Shift+Ñ")
         self.assertEqual(atajos.normalizar("ctrl+k, ctrl+o"), "Ctrl+K, Ctrl+O")

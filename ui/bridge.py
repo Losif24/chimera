@@ -43,6 +43,7 @@ from ..render.layout import LAYOUTS, concept_map, layers, neighbourhood
 from ..render.painter import LANG_ICONS, _LANG_ICON_DIR, render_to_image
 from ..render.theme import ROLE_COLORS, THEME, with_alpha
 from ..report import as_markdown, as_text, reports
+from . import git_lineas, reemplazar
 from .models import FileListModel, role_options
 
 #: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
@@ -2078,6 +2079,85 @@ class Bridge(QObject):
         hits, total = view.search_text(query, case_sensitive=caseSensitive)
         return {"hits": [{"path": h.path, "line": h.line, "text": h.text}
                          for h in hits], "total": total}
+
+    # ── git en el editor y reemplazar en el proyecto ───────────────────────
+    @Slot(str, str, result="QVariantList")
+    def gitLineMarks(self, path: str, text: str) -> list:
+        """Las marcas del margen: el texto del editor contra el último commit."""
+        absolute = self._resolve_editable_path(path)
+        return git_lineas.marcas(absolute, text) if absolute is not None else []
+
+    @Slot(str, result="QVariantMap")
+    def gitStatus(self, root: str) -> dict:
+        """Rama y estado de cada archivo del repositorio que contiene `root`
+        (vacío o sin proyecto: el del proyecto abierto)."""
+        carpeta = _local_path(root) if root else (self.session.view.root if self.session.view else None)
+        return git_lineas.estado(carpeta) if carpeta is not None else git_lineas.estado("")
+
+    #: (carpeta pedida, estado): llega del hilo de `requestGitStatus`.
+    gitStatusReady = Signal(str, "QVariantMap")
+
+    @Slot(str, bool)
+    def requestGitStatus(self, root: str, fresh: bool) -> None:
+        """`gitStatus` en un hilo: `git status` en un repositorio grande tarda
+        lo bastante para notarse si se hace en el de la ventana."""
+        import threading
+
+        if fresh:
+            git_lineas.olvidar_estado()
+        pendientes = self.__dict__.setdefault("_git_en_curso", set())
+        if root in pendientes:
+            return
+        pendientes.add(root)
+
+        def trabajo() -> None:
+            try:
+                resultado = git_lineas.estado(_local_path(root)) if root else git_lineas.estado("")
+            except Exception:  # noqa: BLE001 — un fallo de git nunca tumba el editor
+                resultado = {"branch": "", "changes": 0, "files": {}, "folders": {}}
+            finally:
+                pendientes.discard(root)
+            try:
+                self.gitStatusReady.emit(root, resultado)
+            except RuntimeError:
+                pass                                 # la ventana ya se cerró
+
+        threading.Thread(target=trabajo, name="git-status", daemon=True).start()
+
+    def _replace_root(self, root: str) -> Path | None:
+        if root:
+            return _local_path(root)
+        view = self.session.view
+        return view.root if view is not None else None
+
+    @Slot(str, str, str, bool, bool, result="QVariantMap")
+    def replacePreview(self, root: str, query: str, replacement: str, caseSensitive: bool, wholeWord: bool) -> dict:
+        carpeta = self._replace_root(root)
+        salida = reemplazar.buscar(carpeta, query, replacement, caseSensitive, wholeWord) if carpeta else \
+            {"hits": [], "total": 0, "files": 0, "truncated": False}
+        salida["root"] = carpeta.as_posix() if carpeta else ""
+        return salida
+
+    @Slot(str, str, str, bool, bool, "QVariantList", "QVariantList", result="QVariantMap")
+    def replaceApply(self, root: str, query: str, replacement: str, caseSensitive: bool, wholeWord: bool,
+                     excluded, skipPaths) -> dict:
+        carpeta = self._replace_root(root)
+        if carpeta is None:
+            return {"files": 0, "count": 0, "changed": [], "skipped": []}
+        resultado = reemplazar.aplicar(carpeta, query, replacement, caseSensitive, wholeWord,
+                                       [str(e) for e in excluded], [str(s) for s in skipPaths])
+        git_lineas.olvidar_estado()
+        return resultado
+
+    @Slot(result=bool)
+    def replaceCanUndo(self) -> bool:
+        return reemplazar.puede_deshacer()
+
+    @Slot(result="QVariantMap")
+    def replaceUndo(self) -> dict:
+        resultado = reemplazar.deshacer()
+        git_lineas.olvidar_estado()
+        return resultado
 
     @Slot(str, str, result="QVariantMap")
     def movePlan(self, path: str, newLayer: str) -> dict:

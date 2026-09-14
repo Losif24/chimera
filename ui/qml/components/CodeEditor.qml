@@ -275,6 +275,126 @@ ApplicationWindow {
         }
     }
 
+    // ── reemplazar en todo el proyecto (Ctrl+Mayús+H) ────────────────────
+    // Lee y escribe los archivos del disco (`ui/reemplazar.py`), también en
+    // una carpeta suelta. Las pestañas con cambios sin guardar no se tocan;
+    // las limpias que cambian se recargan.
+    function openReplace() {
+        var p = root._activePane();
+        var sel = p ? p.selectedText() : "";
+        root.showResults("", [], {searchable: true, mode: "replace"});
+        referencesPanel.canUndo = app.replaceCanUndo();
+        Qt.callLater(function() {
+            if (sel && sel.indexOf("\u2029") < 0) referencesPanel.searchQuery = sel;
+            referencesPanel.focusSearch();
+        });
+    }
+
+    function runReplacePreview(query, replacement) {
+        referencesPanel.excluded = ({});
+        var r = app.replacePreview(root._openFolderPath(), query, replacement,
+                                   referencesPanel.caseSensitive, referencesPanel.wholeWord);
+        root.referencesData = r.hits;
+        if (query.length === 0) {
+            root.referencesTitle = "";
+            root.referencesFooter = "";
+        } else if (r.total === 0) {
+            root.referencesTitle = "";
+            root.referencesFooter = "Sin coincidencias de «" + query + "».";
+        } else {
+            root.referencesTitle = r.total + (r.total === 1 ? " coincidencia" : " coincidencias")
+                + " en " + r.files + (r.files === 1 ? " archivo" : " archivos");
+            root.referencesFooter = r.truncated
+                ? "Se ven las primeras " + r.hits.length + "; «Reemplazar» cambia todas menos las desmarcadas." : "";
+        }
+    }
+
+    //: Los paneles abiertos de archivos reales, separados en limpios y con cambios.
+    function _panelesAbiertos() {
+        var limpios = [], sucios = [];
+        for (var i = 0; i < openTabsModel.count; i++) {
+            var pane = editorRepeater.itemAt(i);
+            if (!pane || pane.untitled) continue;
+            (pane.dirty ? sucios : limpios).push(pane);
+        }
+        return {limpios: limpios, sucios: sucios};
+    }
+    function _recargarCambiados(rutas) {
+        var cambiadas = {};
+        for (var i = 0; i < rutas.length; i++) cambiadas[rutas[i].toLowerCase()] = true;
+        var abiertos = root._panelesAbiertos().limpios;
+        for (var j = 0; j < abiertos.length; j++) {
+            if (cambiadas[abiertos[j].diskPath.replace(/\\/g, "/").toLowerCase()]) abiertos[j].reload();
+        }
+    }
+
+    function applyReplace(query, replacement) {
+        var abiertos = root._panelesAbiertos();
+        var r = app.replaceApply(root._openFolderPath(), query, replacement,
+                                 referencesPanel.caseSensitive, referencesPanel.wholeWord,
+                                 Object.keys(referencesPanel.excluded),
+                                 abiertos.sucios.map(function(p) { return p.diskPath; }));
+        root._recargarCambiados(r.changed);
+        referencesPanel.canUndo = r.files > 0;
+        root.flash(r.count + (r.count === 1 ? " reemplazo en " : " reemplazos en ") + r.files
+                   + (r.files === 1 ? " archivo" : " archivos")
+                   + (r.skipped.length ? "  ·  " + r.skipped.length + " sin tocar (cambios sin guardar)" : ""));
+        root.runReplacePreview(query, replacement);
+        root.refreshGit(true);
+    }
+
+    function undoReplace() {
+        var r = app.replaceUndo();
+        root._recargarCambiados(r.restored);
+        referencesPanel.canUndo = false;
+        root.flash("Reemplazo deshecho en " + r.restored.length + (r.restored.length === 1 ? " archivo" : " archivos")
+                   + (r.skipped.length ? "  ·  " + r.skipped.length + " cambiados después, sin tocar" : ""));
+        if (referencesPanel.searchQuery) root.runReplacePreview(referencesPanel.searchQuery, referencesPanel.replaceText);
+        root.refreshGit(true);
+    }
+
+    // ── git: rama, cuántos cambios y el estado de cada archivo del árbol ──
+    property var gitInfo: ({branch: "", changes: 0, files: {}, folders: {}, untracked: {}, stamp: ""})
+    function refreshGit(fresh) {
+        var base = root._openFolderPath();
+        if (!base) { root.gitInfo = {branch: "", changes: 0, files: {}, folders: {}, untracked: {}, stamp: ""}; return; }
+        app.requestGitStatus(base, !!fresh);
+    }
+    Connections {
+        target: app
+        function onGitStatusReady(base, info) {
+            // Sin cambios, sin reasignar: el árbol no se repinta cada 5 s.
+            if (base === root._openFolderPath() && info.stamp !== root.gitInfo.stamp) root.gitInfo = info;
+        }
+    }
+    Timer {
+        interval: 5000
+        repeat: true
+        triggeredOnStart: true
+        running: root.visible && root.active && !root._nothingOpen
+        onTriggered: root.refreshGit(false)
+    }
+    //: La letra de git de una fila del árbol ("M", "U", "A", "D"…; "•" en una carpeta con cambios).
+    function gitLetra(fila) {
+        var info = root.gitInfo;
+        if (!info.changes) return "";
+        var p = fila.path.replace(/\\/g, "/");
+        var abs = /^([A-Za-z]:\/|\/)/.test(p) ? p : root._openFolderPath() + "/" + p;
+        abs = abs.toLowerCase();
+        if (!fila.isFolder && info.files[abs]) return info.files[abs];
+        if (fila.isFolder && info.folders[abs]) return "•";
+        // Dentro de una carpeta nueva entera (git la da como una sola entrada).
+        for (var corte = abs.length; corte > 0; corte = abs.lastIndexOf("/", corte - 1)) {
+            if (info.untracked[abs.substring(0, corte)]) return fila.isFolder ? "•" : "U";
+        }
+        return "";
+    }
+    function gitColor(letra) {
+        return letra === "M" || letra === "R" ? theme.warning
+             : letra === "U" || letra === "A" ? theme.positive
+             : letra === "D" ? theme.danger : theme.ink_faint;
+    }
+
     function refreshProblems() {
         var items = app.projectDiagnostics().map(function(d) {
             var cycle = d.kinds.indexOf("ciclo") >= 0;
@@ -417,6 +537,8 @@ ApplicationWindow {
     Shortcut { sequences: root.atajo("vista.acercar"); onActivated: root.zoomIn() }
     Shortcut { sequences: root.atajo("vista.alejar"); onActivated: root.zoomOut() }
     Shortcut { sequences: root.atajo("vista.restablecer"); onActivated: root.zoomReset() }
+    // Como en VS Code: Ctrl+B esconde el explorador y deja el código a lo ancho.
+    Shortcut { sequences: root.atajo("vista.arbol"); onActivated: root.sidebarOpen = !root.sidebarOpen }
     Shortcut { sequences: root.atajo("pestana.cerrar"); onActivated: root.closeTab(root.currentIndex) }
     // Los del menú Archivo, con las teclas de VS Code.
     Shortcut { sequences: root.atajo("archivo.nuevo"); onActivated: root.newUntitled() }
@@ -447,6 +569,14 @@ ApplicationWindow {
     Shortcut { sequences: root.atajo("linea.duplicar"); onActivated: { var p = root._activePane(); if (p) p.duplicateLine(); } }
     Shortcut { sequences: root.atajo("linea.subir"); onActivated: { var p = root._activePane(); if (p) p.moveLineUp(); } }
     Shortcut { sequences: root.atajo("linea.bajar"); onActivated: { var p = root._activePane(); if (p) p.moveLineDown(); } }
+    Shortcut { sequences: root.atajo("codigo.plegar"); onActivated: { var p = root._activePane(); if (p) p.fold(); } }
+    Shortcut { sequences: root.atajo("codigo.desplegar"); onActivated: { var p = root._activePane(); if (p) p.unfold(); } }
+    Shortcut { sequences: root.atajo("codigo.plegarTodo"); onActivated: { var p = root._activePane(); if (p) p.foldAll(); } }
+    Shortcut { sequences: root.atajo("codigo.desplegarTodo"); onActivated: { var p = root._activePane(); if (p) p.unfoldAll(); } }
+    Shortcut { sequences: root.atajo("cursor.arriba"); onActivated: { var p = root._activePane(); if (p) p.addCursorVertical(-1); } }
+    Shortcut { sequences: root.atajo("cursor.abajo"); onActivated: { var p = root._activePane(); if (p) p.addCursorVertical(1); } }
+    Shortcut { sequences: root.atajo("cursor.apariciones"); onActivated: { var p = root._activePane(); if (p) p.cursorsAtOccurrences(); } }
+    Shortcut { sequences: root.atajo("buscar.reemplazarProyecto"); onActivated: root.openReplace() }
 
     function _cycleTab(direction) {
         if (openTabsModel.count < 2) return;
@@ -816,6 +946,7 @@ ApplicationWindow {
         pane.diskConflict = false;
         root._rememberSession();
         sidebar.reload();
+        root.refreshGit(true);
         root.flash("Guardado como " + shown.split("/").pop());
     }
 
@@ -837,6 +968,7 @@ ApplicationWindow {
             pane.refreshDiagnostics();
             saved++;
         }
+        if (saved > 0) root.refreshGit(true);
         root.flash(saved + (saved === 1 ? " archivo guardado" : " archivos guardados")
                    + (pending ? "  ·  " + pending + " sin título sin guardar" : ""));
     }
@@ -914,6 +1046,7 @@ ApplicationWindow {
             pane.diskStamp = result.stamp || "";
             pane.diskConflict = false;
             pane.refreshDiagnostics();
+            root.refreshGit(true);
             root.flash("Guardado");
         } else {
             errorNote.text = "No se ha podido guardar: " + result.error;
@@ -1245,6 +1378,12 @@ ApplicationWindow {
                             onTriggered: { var p = root._activePane(); if (p) p.openFind(); }
                         }
                         MenuAction { text: "Buscar en el proyecto"; hint: root.textoAtajo("buscar.proyecto"); onTriggered: root.openSearch() }
+                        MenuAction {
+                            text: "Reemplazar en el proyecto"
+                            hint: root.textoAtajo("buscar.reemplazarProyecto")
+                            enabled: !root._nothingOpen
+                            onTriggered: root.openReplace()
+                        }
                         MenuLine {}
                         MenuAction {
                             text: "Comentar línea"
@@ -1272,6 +1411,50 @@ ApplicationWindow {
                         }
                         MenuLine {}
                         MenuAction {
+                            text: "Plegar bloque"
+                            hint: root.textoAtajo("codigo.plegar")
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.fold(); }
+                        }
+                        MenuAction {
+                            text: "Desplegar bloque"
+                            hint: root.textoAtajo("codigo.desplegar")
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.unfold(); }
+                        }
+                        MenuAction {
+                            text: "Plegar todo"
+                            hint: root.textoAtajo("codigo.plegarTodo")
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.foldAll(); }
+                        }
+                        MenuAction {
+                            text: "Desplegar todo"
+                            hint: root.textoAtajo("codigo.desplegarTodo")
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.unfoldAll(); }
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Añadir cursor arriba"
+                            hint: root.textoAtajo("cursor.arriba")
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.addCursorVertical(-1); }
+                        }
+                        MenuAction {
+                            text: "Añadir cursor abajo"
+                            hint: root.textoAtajo("cursor.abajo")
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.addCursorVertical(1); }
+                        }
+                        MenuAction {
+                            text: "Un cursor en cada aparición"
+                            hint: root.textoAtajo("cursor.apariciones")
+                            enabled: root.path !== ""
+                            onTriggered: { var p = root._activePane(); if (p) p.cursorsAtOccurrences(); }
+                        }
+                        MenuLine {}
+                        MenuAction {
                             text: "Renombrar símbolo…"
                             hint: root.textoAtajo("codigo.renombrar")
                             enabled: root.path !== ""
@@ -1286,6 +1469,7 @@ ApplicationWindow {
                         checkColumn: true
                         MenuAction {
                             text: "Árbol de archivos"
+                            hint: root.textoAtajo("vista.arbol")
                             checkable: true
                             checked: root.sidebarOpen
                             onTriggered: root.sidebarOpen = !root.sidebarOpen
@@ -1438,12 +1622,14 @@ ApplicationWindow {
                         iconName: "panel-left"
                         active: root.sidebarOpen
                         tip: (root.sidebarOpen ? "Ocultar" : "Mostrar") + " el árbol de archivos"
+                             + (root.textoAtajo("vista.arbol") ? "  (" + root.textoAtajo("vista.arbol") + ")" : "")
                         onClicked: root.sidebarOpen = !root.sidebarOpen
                     }
                     BarButton {
                         iconName: "panel-bottom"
                         active: root.terminalOpen
-                        tip: (root.terminalOpen ? "Ocultar" : "Mostrar") + " la terminal  (Ctrl+`)"
+                        tip: (root.terminalOpen ? "Ocultar" : "Mostrar") + " la terminal"
+                             + (root.textoAtajo("terminal.alternar") ? "  (" + root.textoAtajo("terminal.alternar") + ")" : "")
                         onClicked: root.terminalOpen = !root.terminalOpen
                     }
                     BarButton {
@@ -1789,11 +1975,13 @@ ApplicationWindow {
                             color: theme.ink_faint
                             opacity: 0.7
                         }
+                        //: Git: la letra a la derecha (M cambiado, U nuevo…) y el nombre de su color.
+                        readonly property string _git: root.gitLetra(modelData)
                         Text {
                             anchors.left: parent.left
                             anchors.leftMargin: modelData.depth * 15 + (modelData.isFolder ? 42 : 32)
                             anchors.right: parent.right
-                            anchors.rightMargin: 8
+                            anchors.rightMargin: parent._git !== "" ? 22 : 8
                             anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideMiddle
                             text: modelData.isFolder ? modelData.name.toUpperCase() : modelData.name
@@ -1802,7 +1990,20 @@ ApplicationWindow {
                             font.weight: (modelData.isFolder || modelData.path === root.path) ? Font.DemiBold : Font.Normal
                             font.letterSpacing: modelData.isFolder ? 0.6 : 0
                             color: modelData.isFolder ? theme.ink_faint
-                                 : (modelData.path === root.path ? theme.accent : theme.ink_dim)
+                                 : modelData.path === root.path ? theme.accent
+                                 : parent._git !== "" ? root.gitColor(parent._git) : theme.ink_dim
+                        }
+                        Text {
+                            visible: parent._git !== ""
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: parent._git
+                            color: modelData.isFolder ? theme.warning : root.gitColor(parent._git)
+                            opacity: modelData.isFolder ? 0.8 : 1
+                            font.pixelSize: theme.tiny
+                            font.family: theme.mono
+                            font.weight: Font.DemiBold
                         }
                         MouseArea {
                             id: tHover
@@ -2337,11 +2538,18 @@ ApplicationWindow {
                         title: root.referencesTitle
                         results: root.referencesData
                         searchable: root.referencesSearchable
-                        searchPlaceholder: "buscar texto en el proyecto…  (Intro)"
+                        replaceMode: root.referencesMode === "replace"
+                        searchPlaceholder: replaceMode ? "buscar en todos los archivos…  (Intro)"
+                                                       : "buscar texto en el proyecto…  (Intro)"
                         footer: root.referencesFooter
-                        onJumpRequested: function(path, line) { root.openFile(path, line); }
+                        onJumpRequested: function(path, line) { root.openFile(root._pathForTab(path), line); }
                         onCloseRequested: root.referencesOpen = false
-                        onSearchSubmitted: function(query) { root.runSearch(query); }
+                        onSearchSubmitted: function(query) {
+                            if (replaceMode) root.runReplacePreview(query, replaceText);
+                            else root.runSearch(query);
+                        }
+                        onReplaceRequested: root.applyReplace(searchQuery, replaceText)
+                        onUndoRequested: root.undoReplace()
                     }
                 }
             }
@@ -2472,6 +2680,35 @@ ApplicationWindow {
                     color: root.dirty ? theme.warning : theme.positive
                     font.pixelSize: theme.tiny
                     font.family: theme.ui
+                }
+
+                // La rama de git y cuántos archivos tienen cambios sin commit.
+                Row {
+                    id: ramaGit
+                    visible: root.gitInfo.branch !== ""
+                    spacing: 5
+                    Layout.alignment: Qt.AlignVCenter
+                    Icon {
+                        name: "branch"
+                        size: 12
+                        tint: theme.ink_faint
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: root.gitInfo.branch
+                        color: theme.ink_dim
+                        font.pixelSize: theme.tiny
+                        font.family: theme.mono
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: root.gitInfo.changes > 0
+                        text: "·  " + root.gitInfo.changes + (root.gitInfo.changes === 1 ? " cambio" : " cambios")
+                        color: theme.warning
+                        font.pixelSize: theme.tiny
+                        font.family: theme.ui
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                 }
 
                 // Los avisos de ESTE archivo —capas rotas y ciclos—, que ya

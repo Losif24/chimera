@@ -8,6 +8,7 @@ el resultado en un JSON:
     python -m chimera.pruebas._ventanas carga  resultado.json   ventanas sin pantalla
     python -m chimera.pruebas._ventanas ipc    resultado.json   launcher + CODE + ANÁLISIS reales
     python -m chimera.pruebas._ventanas gpu    resultado.json   portada renderizada con la GPU
+    python -m chimera.pruebas._ventanas editor resultado.json   plegar, cursores, git y reemplazar en CODE
 
 No usa la red: `test_ventanas.py` pone `CHIMERA_SIN_RED`, y el actualizador no sale.
 """
@@ -201,6 +202,13 @@ def carga() -> None:
     check("CODE: Ctrl+Mayús+Ñ abre y cierra la terminal", js(v, "codeEditor.terminalOpen") is (not abierta))
     QTest.keyClick(v.root, Qt.Key.Key_Ntilde, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
     esperar(300)
+    abierto = js(v, "codeEditor.sidebarOpen")
+    QTest.keyClick(v.root, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+    esperar(200)
+    check("CODE: Ctrl+B oculta el árbol de archivos", js(v, "codeEditor.sidebarOpen") is (not abierto))
+    QTest.keyClick(v.root, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+    esperar(200)
+    check("CODE: Ctrl+B lo vuelve a mostrar", js(v, "codeEditor.sidebarOpen") is abierto)
     js(v, "app.cambiarAtajo('terminal.alternar', 'Ctrl+Alt+T')")
     esperar(100)
     check("CODE: un atajo cambiado se aplica al momento", js(v, "codeEditor.atajo('terminal.alternar').join(',')") == "Ctrl+Alt+T")
@@ -421,7 +429,211 @@ def terminal_real() -> None:
     v.cerrar()
 
 
-ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real}
+MOTOR = """class Motor:
+    def __init__(self):
+        self.valor = 0
+
+    def sumar(self, x):
+        for i in range(x):
+            self.valor += i
+        return self.valor
+
+
+def main():
+    print(Motor().sumar(3))
+"""
+
+
+def editor_avanzado() -> None:
+    """Plegar, varios cursores, las marcas de git y reemplazar en el proyecto,
+    sobre un repositorio de verdad en una carpeta temporal."""
+    import subprocess
+
+    repo = registry.HOME / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (repo / "motor.py").write_text(MOTOR, encoding="utf-8")
+    (repo / "sub" / "usa.py").write_text("from motor import Motor\nvalor = Motor().valor\n", encoding="utf-8")
+    (repo / "sub" / "abierto.py").write_text("valor = 1\n", encoding="utf-8")
+    hay_git = shutil.which("git") is not None
+    if hay_git:
+        for orden in (["init", "-q", "-b", "trabajo"], ["add", "-A"],
+                      ["-c", "user.name=Prueba", "-c", "user.email=p@p", "commit", "-q", "-m", "inicio"]):
+            subprocess.run(["git", *orden], cwd=repo, check=True, capture_output=True)
+
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": repo.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, f"codeEditor.openFile('{repo.as_posix()}/sub/abierto.py')")
+    esperar(300)
+    js(v, f"codeEditor.openFile('{repo.as_posix()}/motor.py')")
+    panel = None
+
+    def buscar():
+        nonlocal panel
+        pendientes = [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.property("extraCursors") is not None and item.property("isActive") \
+                    and str(item.property("path")).endswith("motor.py"):
+                panel = item
+                return True
+            pendientes.extend(item.childItems())
+        return False
+
+    check("CODE abre motor.py", esperar(5000, buscar))
+    if panel is None:
+        v.cerrar()
+        return
+
+    # El contexto de sus ids (`editor`, `tools`, `gutter`) es el del TextEdit de dentro.
+    interno = None
+    pendientes = list(panel.childItems())
+    while pendientes and interno is None:
+        item = pendientes.pop(0)
+        if item.metaObject().className().startswith("QQuickTextEdit") and item.property("readOnly") is False:
+            interno = item
+        pendientes.extend(item.childItems())
+
+    check("CODE: el texto del panel", interno is not None)
+    if interno is None:
+        v.cerrar()
+        return
+    ctx_interno = v.engine.contextForObject(interno)
+
+    def pe(expresion):
+        e = QQmlExpression(ctx_interno, panel, expresion)
+        valor, _ = e.evaluate()
+        if e.hasError():
+            avisos.append(f"JS panel ({expresion[:60]}): {e.error().toString()}")
+        return valor
+
+    esperar(400)
+    paso = pe("lineHeight")
+    alto = pe("editor.implicitHeight")
+
+    # ── plegar ──
+    pe("toggleFold(5)")
+    esperar(100)
+    check("plegar: esconde el cuerpo de sumar", pe("_hidden") == 3, pe("_hidden"))
+    check("plegar: el editor encoge y el paso de línea no cambia",
+          pe("editor.implicitHeight") < alto - 2 * paso and abs(pe("lineHeight") - paso) < 0.01,
+          f"{alto} → {pe('editor.implicitHeight')} · {paso} → {pe('lineHeight')}")
+    check("plegar: el margen salta de la 5 a la 9", pe("_filas.map(function(f) { return f.line; }).slice(3, 6).join(',')") == "4,5,9",
+          pe("_filas.map(function(f) { return f.line; }).join(',')"))
+    check("plegar: la cabecera dice cuántas líneas esconde",
+          pe("_filas.filter(function(f) { return f.folded; }).map(function(f) { return f.line + ':' + f.hidden; }).join()") == "5:3")
+    pe("jumpTo(11)")
+    esperar(100)
+    check("plegar: la línea de verdad bajo el cursor", pe("currentLine") == 11 and pe("currentRow") == 8,
+          f"{pe('currentLine')} / {pe('currentRow')}")
+    pe("jumpTo(6)")
+    esperar(100)
+    check("plegar: entrar con el cursor despliega", pe("_hidden") == 0 and pe("currentLine") == 6)
+    pe("foldAll()")
+    esperar(100)
+    check("plegar todo", pe("_hidden") >= 6, pe("_hidden"))
+    pe("unfoldAll()")
+    esperar(100)
+    check("desplegar todo", pe("_hidden") == 0 and abs(pe("editor.implicitHeight") - alto) < 0.5)
+
+    # ── varios cursores ──
+    pe("jumpTo(1); editor.cursorPosition = 0; editor.forceActiveFocus()")
+    pe("addCursorVertical(1); addCursorVertical(1)")
+    check("cursores: dos más debajo", pe("extraCursors.length") == 2)
+    QTest.keyClick(v.root, "#")
+    esperar(100)
+    check("cursores: se escribe en los tres",
+          pe("editor.text.split('\\n').slice(0, 3).map(function(l) { return l.charAt(0); }).join('')") == "###",
+          pe("editor.text.substring(0, 60)"))
+    QTest.keyClick(v.root, Qt.Key.Key_Backspace)
+    esperar(50)
+    check("cursores: retroceso en los tres", pe("editor.text") == MOTOR)
+    QTest.keyClick(v.root, "#")
+    QTest.keyClick(v.root, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    esperar(100)
+    check("cursores: Ctrl+Z deshace la pulsación entera", pe("editor.text") == MOTOR)
+    pe("jumpTo(3); editor.select(editor.text.indexOf('valor'), editor.text.indexOf('valor') + 5)")
+    pe("cursorsAtOccurrences()")
+    check("cursores: Ctrl+Mayús+L en cada «valor»", pe("extraCursors.length") == 2, pe("extraCursors.length"))
+    teclear(v.root, "total")
+    esperar(100)
+    check("cursores: renombra las tres apariciones", pe("editor.text") == MOTOR.replace("valor", "total"))
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    check("cursores: Esc los quita", pe("extraCursors.length") == 0)
+    for _ in range(6):                                           # una pulsación, un paso
+        if pe("editor.text") == MOTOR:
+            break
+        pe("editor.undo()")
+    check("cursores: deshacer letra a letra vuelve al original", pe("editor.text") == MOTOR)
+    # Alt+clic pone otro; el doble clic normal sigue eligiendo la palabra.
+    punto = pe("(function() { var r = editor.positionToRectangle(editor.text.indexOf('sumar') + 2);"
+               " var q = editor.mapToItem(null, r.x, r.y + r.height / 2); return Math.round(q.x) + ',' + Math.round(q.y); })()")
+    if punto:
+        from PySide6.QtCore import QPoint
+        punto = [int(n) for n in str(punto).split(",")]
+        pe("editor.cursorPosition = 0")
+        QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier, QPoint(int(punto[0]), int(punto[1])))
+        esperar(100)
+        check("cursores: Alt+clic añade uno", pe("extraCursors.length") == 1, pe("JSON.stringify(extraCursors)"))
+        QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(int(punto[0]), int(punto[1])))
+        esperar(100)
+        check("cursores: un clic normal los quita", pe("extraCursors.length") == 0)
+        QTest.mouseDClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(int(punto[0]), int(punto[1])))
+        esperar(100)
+        check("doble clic sigue eligiendo la palabra", pe("editor.selectedText") == "sumar", pe("editor.selectedText"))
+
+    # ── git ──
+    if hay_git:
+        pe("editor.cursorPosition = 0; editor.insert(0, 'import os\\n')")
+        esperar(1200, lambda: pe("gitMarks.length") > 0)
+        check("git: una línea nueva arriba", pe("gitMarks.map(function(m) { return m.kind + m.line; }).join()") == "added1",
+              pe("JSON.stringify(gitMarks)"))
+        pe("editor.remove(0, 10)")
+        esperar(100)
+        inicio = MOTOR.index("self.valor = 0")
+        pe(f"editor.remove({inicio}, {inicio + 14}); editor.insert({inicio}, 'self.valor = 5')")
+        esperar(1200, lambda: pe("gitMarks.length") == 1 and pe("gitMarks[0].kind") == "modified")
+        check("git: cambiada con lo que había", pe("gitMarks[0].kind + gitMarks[0].line + ':' + gitMarks[0].old.trim()")
+              == "modified3:self.valor = 0", pe("JSON.stringify(gitMarks)"))
+        pe("gitPeek = gitMarks[0]")
+        esperar(100)
+        check("git: la burbuja enseña el cambio", pe("gitBubble.visible") is True)
+        pe("revertGitChange(gitPeek)")
+        esperar(100)
+        check("git: revertir lo deja como en el commit", pe("editor.text") == MOTOR and pe("gitPeek") is None)
+        esperar(800, lambda: pe("gitMarks.length") == 0)
+        check("git: sin cambios, sin marcas", pe("gitMarks.length") == 0)
+        (repo / "nuevo.txt").write_text("hola\n", encoding="utf-8")
+        js(v, "codeEditor.refreshGit(true)")
+        check("git: la rama en la barra de estado", esperar(5000, lambda: js(v, "codeEditor.gitInfo.branch") == "trabajo"))
+        check("git: el árbol marca el archivo nuevo",
+              esperar(5000, lambda: js(v, f"codeEditor.gitLetra({{path: '{repo.as_posix()}/nuevo.txt', isFolder: false}})") == "U"),
+              js(v, "JSON.stringify(codeEditor.gitInfo)"))
+
+    # ── reemplazar en el proyecto ──
+    js(v, "codeEditor.openReplace()")
+    esperar(200)
+    pe("editor.insert(0, '# sin guardar\\n')")                 # motor.py con cambios: no se toca
+    js(v, "codeEditor.currentIndex = 0")                        # abierto.py, limpio: se recarga
+    esperar(200)
+    js(v, "codeEditor.runReplacePreview('valor', 'importe')")
+    check("reemplazar: vista previa de todo el proyecto", js(v, "codeEditor.referencesData.length") == 6,
+          js(v, "codeEditor.referencesTitle"))
+    js(v, "codeEditor.applyReplace('valor', 'importe')")
+    esperar(300)
+    usa = (repo / "sub" / "usa.py").read_text(encoding="utf-8")
+    check("reemplazar: cambia los archivos en disco", "importe = Motor().importe" in usa, usa)
+    check("reemplazar: no toca la pestaña con cambios", "self.valor" in (repo / "motor.py").read_text(encoding="utf-8"))
+    check("reemplazar: recarga la pestaña limpia", "importe" in str(js(v, "codeEditor._activePane().text")))
+    js(v, "codeEditor.undoReplace()")
+    esperar(300)
+    check("reemplazar: deshacer lo devuelve", (repo / "sub" / "usa.py").read_text(encoding="utf-8") == usa.replace("importe", "valor"))
+    js(v, "codeEditor.referencesOpen = false")
+    v.cerrar()
+
+
+ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
+              "editor": editor_avanzado}
 
 
 def principal() -> int:

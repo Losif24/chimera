@@ -32,5 +32,24 @@
     "Python: paquetes y módulos del proyecto en python -m, incluidos los anidados (pkg.util); archivos .py en python y archivos .txt en pip install -r.",
     "Otros: archivos .js en node, y los proyectos de tu biblioteca en ch-code y ch-an.",
     "La lista lleva iconos por tipo (carpeta, archivo, rama, módulo, proyecto, subir) y resalta la parte que coincide."
+  ],
+  "1.4.0": [
+    "Plegar bloques",
+    "Al pasar el ratón por el margen salen flechas en las líneas que abren un bloque. Se detecta por sangría, así que vale para cualquier lenguaje.",
+    "Un bloque plegado queda en una línea con la etiqueta ··· N líneas, y los números de línea saltan.",
+    "Si el cursor entra en lo plegado (al buscar, con ir a definición o con las flechas), el bloque se abre solo.",
+    "Atajos: Ctrl+Mayús+[ / ] para uno, Ctrl+K Ctrl+0 / Ctrl+K Ctrl+J para todo. Todo está también en el menú Editar.Varios cursores",
+    "Alt+clic añade un cursor (sobre uno que ya existe, lo quita).",
+    "Ctrl+Alt+↑/↓ añade uno arriba o abajo, y Ctrl+Mayús+L pone uno en cada aparición de lo seleccionado.",
+    "Escribir, borrar, Intro, Tab, flechas, Inicio/Fin, copiar, cortar y pegar van a todos a la vez. Si pegas tantas líneas como cursores, cada uno recibe la suya.",
+    "Una pulsación con varios cursores se deshace con un solo Ctrl+Z; si tecleas una palabra, se deshace letra a letra. Esc o un clic normal los quitan.Git en el editor",
+    "En el margen: raya verde para líneas nuevas, ámbar para cambiadas y triángulo rojo donde se borraron. Compara contra el último commit lo que tienes escrito, aunque no esté guardado.",
+    "Un clic en la raya enseña lo que había y ofrece Revertir, que se deshace con Ctrl+Z.",
+    "En el árbol, M en ámbar para cambiados y U en verde para nuevos, con un punto en las carpetas que los contienen.",
+    "La barra de estado muestra la rama y cuántos archivos tienen cambios. git status corre en segundo plano, así que escribir no espera a git.Reemplazar en el proyecto (Ctrl+Mayús+H)",
+    "Funciona también en carpetas sueltas, sin índice.",
+    "Cada coincidencia sale con casilla: lo que se va tachado en rojo y lo que entra en verde.",
+    "Al aplicar conserva la codificación y los saltos de línea de cada archivo, y se salta binarios, node_modules/dist/build y las pestañas con cambios sin guardar.",
+    "Las pestañas abiertas sin cambios se recargan, y queda un botón Deshacer."
   ]
 }

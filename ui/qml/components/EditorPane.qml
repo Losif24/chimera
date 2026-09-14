@@ -114,8 +114,14 @@ Item {
     //: columna de números y la barra de estado, así que se pagaba siempre.
     //: El editor ya sabe a qué altura está el cursor; dividir por el paso
     //: entre líneas da lo mismo sin tocar el texto.
-    readonly property int currentLine:
+    //: Con bloques plegados, la fila en pantalla no es la línea: `currentRow`
+    //: es lo que se ve (resaltado, guías) y `currentLine` el número de verdad.
+    readonly property int currentRow:
         Math.max(1, Math.round(editor.cursorRectangle.y / pane.lineHeight) + 1)
+    readonly property int currentLine: {
+        pane._foldRevision;
+        return pane._hidden > 0 ? tools.lineOfRow(pane.currentRow) : pane.currentRow;
+    }
     readonly property int currentColumn: {
         var pos = Math.min(editor.cursorPosition, editor.text.length);
         var lastBreak = editor.text.lastIndexOf("\n", pos - 1);
@@ -228,13 +234,10 @@ Item {
     // buffer que ha movido líneas por encima daría un número que ya no
     // corresponde a nada.
     //
-    // Aquí NO se pregunta por git.  El margen llevó una franja con las
-    // líneas cambiadas desde el último commit y se ha quitado: git es del
-    // apartado de ANÁLISIS —donde el historial es un dato del proyecto que
-    // se lee al indexar—, no del editor. De paso se va lo que costaba: cada
-    // apertura de pestaña y cada guardado lanzaban un `git diff` de verdad,
-    // bloqueando el hilo de la ventana mientras duraba (275 ms medidos en
-    // `MainWindow.cpp`).
+    // Git va aparte (`gitMarks`, más abajo). La franja de antes lanzaba un
+    // `git diff` en cada apertura y guardado (275 ms en `MainWindow.cpp`);
+    // ahora `git show HEAD:` se lee una vez por commit y lo demás es comparar
+    // en memoria, sólo en la pestaña activa y 400 ms después de escribir.
     property var diagnostics: []      //: [{line, kinds, message}]
 
     function refreshDiagnostics() {
@@ -272,6 +275,7 @@ Item {
             pane.refreshDiagnostics();
         }
         pane.checkDisk();
+        if (pane._gitStale) gitTimer.restart();
     }
 
     Component.onCompleted: {
@@ -300,6 +304,7 @@ Item {
         // ventana en blanco de más, y el minimapa no es lo que se mira al
         // abrir un archivo. Un fotograma no lo nota nadie en uno normal.
         minimapFirstFill.start();
+        gitTimer.restart();
     }
 
     Timer {
@@ -315,6 +320,8 @@ Item {
     // frente a un hilo escuchando el sistema de archivos para el 99 % de los
     // ratos en que no cambia nada.
     function checkDisk() {
+        // Al volver a la ventana puede haber un commit nuevo hecho por fuera.
+        gitTimer.restart();
         if (!pane.path || pane.untitled || pane.loadError || pane.diskConflict) return;
         var ahora = app.fileStamp(pane.diskPath);
         if (ahora === "" || ahora === pane.diskStamp) return;
@@ -357,7 +364,12 @@ Item {
         pane.newline = result.newline || "LF";
         pane.diskStamp = result.stamp || "";
         pane.diskConflict = false;
+        pane.clearCursors();
+        if (pane._hidden > 0) tools.unfoldAll();
         highlighter.loadText(result.text);
+        pane._hidden = 0;
+        pane._foldRevision++;
+        gitTimer.restart();
         editor.cursorPosition = 0;
         pane.dirty = false;
         pane._minimapText = pane._minimapSlice();
@@ -399,13 +411,20 @@ Item {
     // paso entre líneas da el mismo número sin preguntar nada, y de paso
     // garantiza que las marcas caen exactamente donde los números.
     function _yForLine(line) {
-        return 8 + (line - 1) * pane.lineHeight;
+        pane._foldRevision;
+        return 8 + (pane._rowOf(line) - 1) * pane.lineHeight;
+    }
+    //: La fila de una línea (la de su cabecera si está plegada).
+    function _rowOf(line) {
+        return pane._hidden > 0 ? tools.rowOfLine(line) : line;
     }
 
     // Saltar a la línea de un símbolo del esquema, con la línea centrada
     // en vez de justo en el borde.
     function jumpTo(line) {
         editor.forceActiveFocus();
+        pane.clearCursors();
+        if (pane._hidden > 0 && tools.unfoldAt(pane._offsetOfLine(line))) pane._remaquetar();
         editor.cursorPosition = pane._offsetOfLine(line);
         var rect = editor.positionToRectangle(editor.cursorPosition);
         body.contentY = Math.max(0, Math.min(body.contentHeight - body.height,
@@ -524,7 +543,10 @@ Item {
     // no genera de forma fiable su `onXxxChanged` —ahí es donde estaba
     // el problema de verdad—.
     property int completionCursorWatch: editor.cursorPosition
-    onCompletionCursorWatchChanged: pane._updateCompletion()
+    onCompletionCursorWatchChanged: {
+        pane._cursorMoved();
+        pane._updateCompletion();
+    }
 
     function _bracketNear(pos) {
         var t = editor.text;
@@ -1115,6 +1137,7 @@ Item {
         // en medio de una palabra— volvería a abrir un popup para ESA
         // misma palabra nada más cerrarse la anterior.
         if (pane._justAccepted) { pane._justAccepted = false; return; }
+        if (pane.extraCursors.length > 0) { pane._hideCompletion(); return; }
         var pos = editor.cursorPosition;
         var wordStart = pane._wordStart(pos);
         var word = editor.text.substring(wordStart, pos);
@@ -1179,6 +1202,227 @@ Item {
             : withIndent;
         editor.insert(pos, clean);
         editor.cursorPosition = pos + (markerIndex >= 0 ? markerIndex : clean.length);
+    }
+
+    // ── plegar bloques ──────────────────────────────────────────────────
+    // El texto sigue entero en el documento: `EditorTools` (ui/edicion.py)
+    // oculta bloques, y aquí se fuerza la maquetación —el TextEdit no se
+    // entera solo— y se traduce entre filas de pantalla y líneas.
+    property int _hidden: 0
+    property int _foldRevision: 0
+    readonly property int _filasDesde: Math.max(1, gutter._firstLine - 1)
+    //: Las filas del margen: [{row, line, foldable, folded, hidden, end}].
+    readonly property var _filas: {
+        pane._guidesRevision; pane._foldRevision; editor.lineCount;
+        return tools.rows(pane._filasDesde, gutter._visibleLines + 3);
+    }
+
+    function _remaquetar() {
+        // Cambiar el relleno obliga al TextEdit a maquetar de nuevo.
+        editor._empuje = editor._empuje ? 0 : 1;
+        pane._hidden = tools.hiddenCount();
+        pane._foldRevision++;
+        guidesTimer.restart();
+    }
+    function _cursorMoved() {
+        if (pane._moviendoCursores) return;
+        if (pane.extraCursors.length > 0) pane.extraCursors = [];
+        if (pane._hidden > 0 && tools.unfoldAt(editor.cursorPosition)) pane._remaquetar();
+    }
+    //: Tras plegar, el cursor no puede quedarse dentro de lo escondido.
+    function _sacarCursor() {
+        var visible = tools.visibleAt(editor.cursorPosition);
+        if (visible !== editor.cursorPosition) {
+            pane._moviendoCursores = true;
+            editor.cursorPosition = visible;
+            pane._moviendoCursores = false;
+        }
+    }
+    function toggleFold(line) {
+        if (!tools.toggle(line)) return;
+        pane._sacarCursor();
+        pane._remaquetar();
+    }
+    function fold() {
+        if (tools.fold(pane.currentLine) <= 0) return;
+        pane._sacarCursor();
+        pane._remaquetar();
+    }
+    function unfold() { if (tools.unfold(pane.currentLine)) pane._remaquetar(); }
+    function foldAll() {
+        tools.foldAll();
+        pane._sacarCursor();
+        pane._remaquetar();
+    }
+    function unfoldAll() {
+        if (pane._hidden === 0) return;
+        tools.unfoldAll();
+        pane._remaquetar();
+    }
+
+    // ── varios cursores ─────────────────────────────────────────────────
+    // El cursor del TextEdit es el principal y `extraCursors` los demás
+    // ({a: ancla, p: posición}). Cada tecla se aplica a todos en un solo
+    // paso de deshacer (`EditorTools`); lo que no se sabe repartir entre
+    // todos (Ctrl+D, deshacer…) va sólo al principal y los demás se van.
+    property var extraCursors: []
+    property bool _moviendoCursores: false
+
+    function clearCursors() { if (pane.extraCursors.length > 0) pane.extraCursors = []; }
+    function selectedText() { return editor.selectedText; }
+
+    function _primario() {
+        var p = editor.cursorPosition;
+        var a = editor.selectionStart === editor.selectionEnd ? p
+              : (p === editor.selectionStart ? editor.selectionEnd : editor.selectionStart);
+        return {a: a, p: p};
+    }
+    function _todos() { return [pane._primario()].concat(pane.extraCursors); }
+
+    //: Coloca el resultado de una operación: el primero es el principal.
+    function _colocar(lista) {
+        if (!lista || lista.length === 0) return;
+        var principal = lista[0], vistos = {}, extras = [];
+        vistos[principal.p] = true;
+        for (var i = 1; i < lista.length; i++) {
+            if (lista[i].dup || vistos[lista[i].p]) continue;
+            vistos[lista[i].p] = true;
+            extras.push({a: lista[i].a, p: lista[i].p});
+        }
+        pane._moviendoCursores = true;
+        editor.cursorPosition = principal.a;
+        if (principal.a !== principal.p) editor.moveCursorSelection(principal.p, TextEdit.SelectCharacters);
+        pane._moviendoCursores = false;
+        pane.extraCursors = extras;
+    }
+
+    function addCursorAt(pos) {
+        var extras = pane.extraCursors.slice();
+        for (var i = 0; i < extras.length; i++) {
+            if (extras[i].p === pos) {           // Alt+clic sobre uno que ya está: se quita
+                extras.splice(i, 1);
+                pane.extraCursors = extras;
+                return;
+            }
+        }
+        if (pos === editor.cursorPosition) return;
+        extras.push(pane._primario());
+        pane._moviendoCursores = true;
+        editor.cursorPosition = pos;
+        pane._moviendoCursores = false;
+        pane.extraCursors = extras;
+    }
+
+    function addCursorVertical(delta) {
+        var todos = pane._todos(), borde = todos[0].p, i;
+        for (i = 1; i < todos.length; i++)
+            borde = delta < 0 ? Math.min(borde, todos[i].p) : Math.max(borde, todos[i].p);
+        var nuevo = tools.vertical(borde, delta);
+        if (nuevo === borde) return;
+        for (i = 0; i < todos.length; i++) if (todos[i].p === nuevo) return;
+        pane.extraCursors = pane.extraCursors.concat([{a: nuevo, p: nuevo}]);
+    }
+
+    //: Ctrl+Mayús+L: un cursor en cada aparición de lo seleccionado (o de la palabra).
+    function cursorsAtOccurrences() {
+        var texto = editor.selectedText;
+        if (!texto) {
+            var s = pane._wordStart(editor.cursorPosition), e = pane._wordEnd(editor.cursorPosition);
+            if (s === e) return;
+            pane._moviendoCursores = true;
+            editor.select(s, e);
+            pane._moviendoCursores = false;
+            texto = editor.selectedText;
+        }
+        if (texto.indexOf("\u2029") >= 0 || texto.indexOf("\n") >= 0) return;   // sólo dentro de una línea
+        var lista = tools.occurrences(texto, true), extras = [];
+        for (var i = 0; i < lista.length; i++)
+            if (lista[i][0] !== editor.selectionStart) extras.push({a: lista[i][0], p: lista[i][1]});
+        pane.extraCursors = extras;
+        if (extras.length > 0) pane.notify((extras.length + 1) + " cursores");
+    }
+
+    //: Una tecla con varios cursores. `true` si se ha encargado de ella.
+    function _multiTecla(event) {
+        var mods = event.modifiers, k = event.key;
+        var ctrl = (mods & Qt.ControlModifier) !== 0, alt = (mods & Qt.AltModifier) !== 0;
+        var shift = (mods & Qt.ShiftModifier) !== 0;
+        if (k === Qt.Key_Escape) { pane.clearCursors(); return true; }
+        var flechas = {};
+        flechas[Qt.Key_Left] = "left"; flechas[Qt.Key_Right] = "right"; flechas[Qt.Key_Up] = "up";
+        flechas[Qt.Key_Down] = "down"; flechas[Qt.Key_Home] = "home"; flechas[Qt.Key_End] = "end";
+        var todos = pane._todos(), hecho = null;
+        pane._moviendoCursores = true;
+        if ((k === Qt.Key_Backspace || k === Qt.Key_Delete) && !ctrl) {
+            hecho = tools.deleteAt(todos, k === Qt.Key_Delete);
+        } else if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !ctrl) {
+            hecho = tools.newlineEach(todos);
+        } else if (k === Qt.Key_Tab && !ctrl) {
+            hecho = tools.insertAll(todos, pane._indentUnit);
+        } else if (flechas[k] !== undefined && !ctrl && !alt) {
+            hecho = tools.moveAll(todos, flechas[k], shift);
+        } else if (ctrl && !alt && (k === Qt.Key_C || k === Qt.Key_X)) {
+            var orden = todos.slice().sort(function(x, y) { return Math.min(x.a, x.p) - Math.min(y.a, y.p); });
+            tools.setClipboardText(orden.map(function(c) {
+                return editor.text.substring(Math.min(c.a, c.p), Math.max(c.a, c.p));
+            }).join("\n"));
+            if (k === Qt.Key_X) hecho = tools.insertAll(todos, "");
+            else { pane._moviendoCursores = false; return true; }
+        } else if (ctrl && !alt && k === Qt.Key_V) {
+            // Tantas líneas como cursores: una para cada uno, de arriba abajo.
+            var clip = tools.clipboardText().replace(/\r\n/g, "\n");
+            var partes = clip.split("\n");
+            if (partes.length === todos.length + 1 && partes[partes.length - 1] === "") partes.pop();
+            if (partes.length === todos.length && todos.length > 1) {
+                var indices = todos.map(function(c, i) { return i; }).sort(function(x, y) {
+                    return Math.min(todos[x].a, todos[x].p) - Math.min(todos[y].a, todos[y].p);
+                });
+                var textos = [];
+                for (var j = 0; j < indices.length; j++) textos[indices[j]] = partes[j];
+                hecho = tools.insertEach(todos, textos);
+            } else {
+                hecho = tools.insertAll(todos, clip);
+            }
+        } else if (event.text.length > 0 && event.text.charCodeAt(0) >= 32
+                   && event.text.charCodeAt(0) !== 127 && (!ctrl || alt)) {
+            // Ctrl+Alt con texto es AltGr en un teclado español ([ { @ …).
+            hecho = tools.insertAll(todos, event.text);
+        }
+        pane._moviendoCursores = false;
+        if (hecho === null) return false;
+        pane._colocar(hecho);
+        return true;
+    }
+
+    // ── git: lo cambiado desde el último commit ─────────────────────────
+    //: [{line, count, kind: added|modified|deleted, old, oldCount, atEnd}]
+    property var gitMarks: []
+    property bool _gitStale: true
+    //: La marca que se está enseñando en la burbuja (o null).
+    property var gitPeek: null
+    Timer {
+        id: gitTimer
+        interval: 400
+        onTriggered: pane.refreshGit()
+    }
+    function refreshGit() {
+        if (!pane.isActive) { pane._gitStale = true; return; }
+        pane._gitStale = false;
+        if (pane.untitled || pane.loadError || !pane.path) { pane.gitMarks = []; return; }
+        pane.gitMarks = app.gitLineMarks(pane.diskPath, editor.text);
+    }
+    function _esPeek(m) {
+        var v = pane.gitPeek;
+        return v !== null && m.line === v.line && m.kind === v.kind && m.count === v.count;
+    }
+    function revertGitChange(marca) {
+        pane.gitPeek = null;
+        pane.clearCursors();
+        if (pane._hidden > 0) { tools.unfoldAll(); pane._remaquetar(); }
+        var pos = tools.revertChange(marca);
+        if (pos >= 0) editor.cursorPosition = Math.min(pos, editor.length);
+        pane.refreshGit();
+        editor.forceActiveFocus();
     }
 
     FontMetrics {
@@ -1272,9 +1516,13 @@ Item {
             readonly property int _markerWidth: 13
             //: El ancho sale de cuántos dígitos tiene la última línea, no de
             //: medir un texto con diecisiete mil números dentro.
-            readonly property int _digits: String(Math.max(1, editor.lineCount)).length
-            Layout.preferredWidth: _digits * monoMetrics.advanceWidth("0")
-                                   + 20 + _markerWidth
+            readonly property int _digits: String(Math.max(1, editor.lineCount + pane._hidden)).length
+            readonly property real _numbersWidth: _digits * monoMetrics.advanceWidth("0") + 8
+            //: Detrás de los números: la raya de git y la flecha de plegar.
+            readonly property real _gitX: _markerWidth + _numbersWidth + 4
+            readonly property real _foldX: _gitX + 6
+            readonly property int _foldWidth: 14
+            Layout.preferredWidth: _foldX + _foldWidth + 2
             Layout.fillHeight: true
             interactive: false      // sigue al editor, no se toca sola
             clip: true
@@ -1361,27 +1609,123 @@ Item {
             // El número activo ya no reconstruye nada: sólo cambia de color el
             // que toca.  Y texto llano en vez de enriquecido, que Qt maqueta
             // mucho más rápido.
+            //: Las flechas de plegar sólo aparecen con el ratón encima del
+            //: margen (las de lo ya plegado, siempre).
+            HoverHandler { id: gutterHover }
+
+            // Filas y no líneas: con algo plegado, la fila 6 puede ser la
+            // línea 40 (`pane._filas`, de `EditorTools.rows`).
             Repeater {
                 model: gutter._visibleLines
-                delegate: Text {
+                delegate: Item {
+                    id: filaMargen
                     required property int index
-                    readonly property int line: gutter._firstLine + index
-                    visible: line <= editor.lineCount
-                    x: gutter._markerWidth
-                    y: 8 + (line - 1) * pane.lineHeight
-                    width: gutter.width - 12 - gutter._markerWidth
+                    readonly property int row: gutter._firstLine + index
+                    readonly property var info: pane._filas[row - pane._filasDesde]
+                    readonly property int line: info ? info.line : row
+                    visible: info !== undefined
+                    y: 8 + (row - 1) * pane.lineHeight
+                    width: gutter.width
                     height: pane.lineHeight
-                    verticalAlignment: Text.AlignVCenter
-                    horizontalAlignment: Text.AlignRight
-                    text: line
-                    //: El de la línea donde está el cursor, en blanco y
-                    //: negrita; el resto tenue.  De reojo se ve en qué línea
-                    //: se está sin tener que buscar el cursor primero.
-                    color: line === pane.currentLine ? theme.ink : theme.ink_faint
-                    font.pixelSize: pane.fontPx
-                    font.family: pane.fontFamily
-                    font.weight: line === pane.currentLine ? Font.DemiBold
-                                                           : Font.Normal
+
+                    Text {
+                        x: gutter._markerWidth
+                        width: gutter._numbersWidth
+                        height: parent.height
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignRight
+                        text: filaMargen.line
+                        //: El de la línea donde está el cursor, en blanco y
+                        //: negrita; el resto tenue.  De reojo se ve en qué línea
+                        //: se está sin tener que buscar el cursor primero.
+                        color: filaMargen.line === pane.currentLine ? theme.ink : theme.ink_faint
+                        font.pixelSize: pane.fontPx
+                        font.family: pane.fontFamily
+                        font.weight: filaMargen.line === pane.currentLine ? Font.DemiBold
+                                                                          : Font.Normal
+                    }
+                    Item {
+                        id: flecha
+                        readonly property bool plegada: !!filaMargen.info && filaMargen.info.folded
+                        visible: !!filaMargen.info && filaMargen.info.foldable
+                                 && (plegada || gutterHover.hovered)
+                        x: gutter._foldX
+                        width: gutter._foldWidth
+                        height: parent.height
+                        Icon {
+                            anchors.centerIn: parent
+                            name: flecha.plegada ? "chevron-right" : "chevron-down"
+                            size: 11
+                            tint: flechaMouse.containsMouse || flecha.plegada ? theme.ink : theme.ink_faint
+                        }
+                        MouseArea {
+                            id: flechaMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: pane.toggleFold(filaMargen.line)
+                        }
+                        ToolTip.visible: flechaMouse.containsMouse
+                        ToolTip.delay: 600
+                        ToolTip.text: flecha.plegada ? "Desplegar" : "Plegar"
+                    }
+                }
+            }
+
+            // Git: verde lo nuevo, ámbar lo cambiado y un triángulo rojo donde
+            // se borraron líneas. Un clic enseña lo que había y deja revertirlo.
+            Repeater {
+                model: pane.gitMarks
+                delegate: Item {
+                    id: marcaGit
+                    required property var modelData
+                    readonly property bool borrada: modelData.kind === "deleted"
+                    readonly property int filaIni: { pane._foldRevision; return pane._rowOf(modelData.line); }
+                    readonly property int filaFin: {
+                        pane._foldRevision;
+                        return borrada ? filaIni : pane._rowOf(modelData.line + modelData.count - 1);
+                    }
+                    readonly property color tinta: modelData.kind === "added" ? theme.positive
+                                                 : borrada ? theme.danger : theme.warning
+                    x: gutter._gitX - (borrada ? 2 : 0)
+                    y: 8 + (filaIni - 1 + (borrada && modelData.atEnd ? 1 : 0)) * pane.lineHeight
+                       - (borrada ? 4 : 0)
+                    width: borrada ? 7 : 3
+                    height: borrada ? 8 : (filaFin - filaIni + 1) * pane.lineHeight
+
+                    Rectangle {
+                        visible: !marcaGit.borrada
+                        anchors.fill: parent
+                        radius: 1
+                        color: marcaGit.tinta
+                        opacity: gitMouse.containsMouse || pane._esPeek(marcaGit.modelData) ? 1 : 0.8
+                    }
+                    Canvas {
+                        visible: marcaGit.borrada
+                        anchors.fill: parent
+                        property color tinta: marcaGit.tinta
+                        onTintaChanged: requestPaint()
+                        onPaint: {
+                            var ctx = getContext("2d");
+                            ctx.reset();
+                            ctx.fillStyle = tinta;
+                            ctx.beginPath();
+                            ctx.moveTo(0, 0);
+                            ctx.lineTo(width, height / 2);
+                            ctx.lineTo(0, height);
+                            ctx.closePath();
+                            ctx.fill();
+                        }
+                    }
+                    MouseArea {
+                        id: gitMouse
+                        anchors.fill: parent
+                        anchors.leftMargin: -3
+                        anchors.rightMargin: -3
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pane.gitPeek = pane._esPeek(marcaGit.modelData) ? null : marcaGit.modelData
+                    }
                 }
             }
         }
@@ -1431,6 +1775,45 @@ Item {
                 Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
             }
 
+            // La selección de cada cursor extra, detrás del texto como la del principal.
+            Repeater {
+                model: pane.extraCursors
+                delegate: Item {
+                    id: selExtra
+                    required property var modelData
+                    readonly property int ini: Math.min(modelData.a, modelData.p)
+                    readonly property int fin: Math.max(modelData.a, modelData.p)
+                    readonly property rect r1: { pane._foldRevision; pane.lineHeight; return editor.positionToRectangle(ini); }
+                    readonly property rect r2: { pane._foldRevision; pane.lineHeight; return editor.positionToRectangle(fin); }
+                    readonly property color tinta: Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b, 0.35)
+                    visible: ini !== fin
+                    Rectangle {           // primera (o única) línea
+                        x: editor.x + selExtra.r1.x
+                        y: editor.y + selExtra.r1.y
+                        width: selExtra.r1.y === selExtra.r2.y ? selExtra.r2.x - selExtra.r1.x
+                                                                : editor.width - selExtra.r1.x
+                        height: selExtra.r1.height
+                        color: selExtra.tinta
+                    }
+                    Rectangle {           // las de en medio
+                        visible: selExtra.r2.y - selExtra.r1.y > selExtra.r1.height + 0.5
+                        x: editor.x + editor.leftPadding
+                        y: editor.y + selExtra.r1.y + selExtra.r1.height
+                        width: editor.width - editor.leftPadding
+                        height: selExtra.r2.y - selExtra.r1.y - selExtra.r1.height
+                        color: selExtra.tinta
+                    }
+                    Rectangle {           // la última
+                        visible: selExtra.r2.y > selExtra.r1.y
+                        x: editor.x + editor.leftPadding
+                        y: editor.y + selExtra.r2.y
+                        width: selExtra.r2.x - editor.leftPadding
+                        height: selExtra.r2.height
+                        color: selExtra.tinta
+                    }
+                }
+            }
+
             // Las guías de sangría como hilos: una línea de un píxel por nivel,
             // casi invisible y desvanecida en los extremos. Sólo se enciende
             // la del bloque del cursor —con el color de su nivel, un nudo
@@ -1442,12 +1825,12 @@ Item {
                 property color _tinta: theme.ink
                 readonly property color reposo: Qt.rgba(_tinta.r, _tinta.g, _tinta.b, 0.12)
                 readonly property var tramos: {
-                    pane._guidesRevision; pane.lineHeight; pane.fontPx; pane.fontFamily;
+                    pane.lineHeight; pane.fontPx; pane.fontFamily;
                     if (!pane.indentRainbow || pane.path === "") return [];
-                    return highlighter.indentGuides(gutter._firstLine - 1, gutter._visibleLines + 2);
+                    return highlighter.indentGuidesRows(pane._filas);
                 }
                 readonly property int activo: {
-                    var lista = guias.tramos, cur = pane.currentLine, niveles = 0, mejor = -1, i;
+                    var lista = guias.tramos, cur = pane.currentRow, niveles = 0, mejor = -1, i;
                     for (i = 0; i < lista.length; i++) {
                         if (lista[i].line <= cur && cur < lista[i].line + lista[i].rows) {
                             niveles++;
@@ -1499,9 +1882,13 @@ Item {
 
             TextEdit {
                 id: editor
+                //: 0 o 1: ver `pane._remaquetar`. Por el relleno y no por el ancho:
+                //: el ancho depende de `implicitWidth` y avisaba de un bucle.
+                property int _empuje: 0
                 width: Math.max(body.width, implicitWidth)
                 padding: 8
                 topPadding: 8
+                rightPadding: 8 + _empuje
                 readOnly: false
                 selectByMouse: true
                 selectionColor: pane.accentColor
@@ -1521,11 +1908,24 @@ Item {
                     if (!pane._loading) pane.dirty = true;
                     minimapSyncTimer.restart();
                     guidesTimer.restart();
+                    gitTimer.restart();
                     if (pane.autosaveEnabled) autosaveTimer.restart();
+                    if (!pane._moviendoCursores && pane.extraCursors.length > 0) pane.extraCursors = [];
+                    if (pane.gitPeek !== null) pane.gitPeek = null;
+                    if (pane._hidden > 0) pane._hidden = tools.hiddenCount();
                 }
                 property bool _loading: false
 
                 Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Escape && pane.gitPeek !== null) {
+                        pane.gitPeek = null;
+                        event.accepted = true;
+                        return;
+                    }
+                    if (pane.extraCursors.length > 0 && !completionPopup.visible && pane._multiTecla(event)) {
+                        event.accepted = true;
+                        return;
+                    }
                     // Tab: si hay una sugerencia en pantalla, ESO es lo que
                     // hace Tab —aceptarla, pedido tal cual—; si no la hay
                     // pero hay algo seleccionado, indenta el BLOQUE entero
@@ -1650,6 +2050,12 @@ Item {
                     indentRainbow: pane.indentRainbow
                 }
 
+                EditorTools {
+                    id: tools
+                    textDocument: editor.textDocument
+                }
+
+
                 // El menú de las tres acciones, con el botón derecho.
                 // `acceptedButtons: Qt.RightButton` a propósito, y nada de
                 // botón izquierdo aquí: el `TextEdit` de debajo ya sabe
@@ -1689,6 +2095,29 @@ Item {
                         text: "Renombrar símbolo…   (F2)"
                         onTriggered: pane.renameSymbol()
                     }
+                }
+            }
+
+            // Alt+clic: otro cursor. Encima del texto y no dentro: dentro, el
+            // TextEdit le quita el clic. Sólo reacciona con Alt, así que el clic,
+            // el doble clic y el arrastre normales siguen yendo al texto.
+            Item {
+                anchors.fill: editor
+                TapHandler {
+                    acceptedModifiers: Qt.AltModifier
+                    acceptedButtons: Qt.LeftButton
+                    gesturePolicy: TapHandler.WithinBounds
+                    onTapped: function(eventPoint) {
+                        editor.forceActiveFocus();
+                        pane.addCursorAt(editor.positionAt(eventPoint.position.x, eventPoint.position.y));
+                    }
+                }
+                // Un clic sin Alt quita los extra aunque caiga donde ya estaba el
+                // cursor. Sólo mira (agarre pasivo): el clic sigue llegando al texto.
+                PointHandler {
+                    acceptedModifiers: Qt.NoModifier
+                    acceptedButtons: Qt.LeftButton
+                    onActiveChanged: if (active) pane.clearCursors()
                 }
             }
 
@@ -1798,6 +2227,60 @@ Item {
                 acceptedButtons: Qt.NoButton
                 cursorShape: Qt.IBeamCursor
             }
+
+            // Los carets de los cursores extra: iguales al principal y con su parpadeo.
+            Repeater {
+                model: pane.extraCursors
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property rect r: { pane._foldRevision; pane.lineHeight; return editor.positionToRectangle(modelData.p); }
+                    visible: caret.visible
+                    x: editor.x + r.x
+                    y: editor.y + r.y
+                    width: 2
+                    height: r.height
+                    color: caret.color
+                    opacity: caret.opacity
+                }
+            }
+
+            // «··· N líneas» al final de cada cabecera plegada; un clic la despliega.
+            // Después del puntero de texto para que el clic y la mano lleguen aquí.
+            Repeater {
+                model: pane._filas.filter(function(f) { return f.folded; })
+                delegate: Rectangle {
+                    id: insignia
+                    required property var modelData
+                    readonly property rect fin: { pane._foldRevision; pane.lineHeight; return editor.positionToRectangle(modelData.end); }
+                    x: editor.x + fin.x + 8
+                    y: editor.y + editor.topPadding + (modelData.row - 1) * pane.lineHeight
+                       + (pane.lineHeight - height) / 2
+                    height: Math.max(12, Math.round(pane.lineHeight * 0.8))
+                    width: etiquetaPliegue.implicitWidth + 14
+                    radius: height / 2
+                    color: insigniaMouse.containsMouse
+                           ? Qt.rgba(pane.accentColor.r, pane.accentColor.g, pane.accentColor.b, 0.22)
+                           : theme.raised
+                    border.width: 1
+                    border.color: insigniaMouse.containsMouse ? pane.accentColor : theme.border_strong
+                    Text {
+                        id: etiquetaPliegue
+                        anchors.centerIn: parent
+                        text: "···  " + insignia.modelData.hidden
+                              + (insignia.modelData.hidden === 1 ? " línea" : " líneas")
+                        color: insigniaMouse.containsMouse ? theme.ink : theme.ink_faint
+                        font.pixelSize: Math.max(10, pane.fontPx - 2)
+                        font.family: theme.ui
+                    }
+                    MouseArea {
+                        id: insigniaMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pane.toggleFold(insignia.modelData.line)
+                    }
+                }
+            }
         }
 
         Rectangle {
@@ -1901,6 +2384,99 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onEntered: completionPopup.selectedIndex = index
                     onClicked: pane._acceptCompletion()
+                }
+            }
+        }
+    }
+
+    // ── la burbuja de un cambio de git: lo que había y «Revertir» ─────────
+    Rectangle {
+        id: gitBubble
+        readonly property var marca: pane.gitPeek
+        readonly property int _filaIni: marca ? pane._rowOf(marca.line) : 1
+        readonly property int _filaFin: marca && marca.kind !== "deleted"
+                                        ? pane._rowOf(marca.line + marca.count - 1) : _filaIni
+        readonly property real _debajo: aviso.height + 8 + _filaFin * pane.lineHeight - body.contentY + 4
+        readonly property var _viejas: marca && marca.old !== "" ? marca.old.split("\n") : []
+        visible: marca !== null
+        z: 1000
+        x: gutter.width + 10
+        y: _debajo + height <= pane.height - 4 ? _debajo
+           : Math.max(4, _debajo - height - pane.lineHeight * (_filaFin - _filaIni + 1) - 8)
+        width: Math.min(560, pane.width - x - 16)
+        height: gitColumna.implicitHeight + 14
+        radius: theme.radius
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+
+        ColumnLayout {
+            id: gitColumna
+            anchors.fill: parent
+            anchors.margins: 7
+            spacing: 6
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Rectangle {
+                    Layout.preferredWidth: 3
+                    Layout.preferredHeight: 14
+                    radius: 1
+                    color: !gitBubble.marca ? "transparent"
+                         : gitBubble.marca.kind === "added" ? theme.positive
+                         : gitBubble.marca.kind === "deleted" ? theme.danger : theme.warning
+                }
+                Text {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    color: theme.ink
+                    font.pixelSize: theme.small
+                    font.family: theme.ui
+                    text: {
+                        var m = gitBubble.marca;
+                        if (!m) return "";
+                        var n = function(k) { return k + (k === 1 ? " línea" : " líneas"); };
+                        if (m.kind === "added") return n(m.count) + " nueva" + (m.count === 1 ? "" : "s") + " desde el último commit";
+                        if (m.kind === "deleted") return n(m.oldCount) + " borrada" + (m.oldCount === 1 ? "" : "s");
+                        return "Cambiado: " + n(m.oldCount) + " antes, " + n(m.count) + " ahora";
+                    }
+                }
+                IconButton {
+                    text: "Revertir"
+                    iconName: "back"
+                    iconSize: 11
+                    tip: "Dejar este trozo como está en el último commit (se deshace con Ctrl+Z)"
+                    onClicked: pane.revertGitChange(gitBubble.marca)
+                }
+                IconButton {
+                    iconName: "close"
+                    iconSize: 11
+                    tip: "Cerrar  (Esc)"
+                    onClicked: pane.gitPeek = null
+                }
+            }
+            Rectangle {
+                visible: gitBubble._viejas.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: viejasTexto.implicitHeight + 10
+                radius: theme.radius_small
+                color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.10)
+                clip: true
+                Text {
+                    id: viejasTexto
+                    x: 8
+                    y: 5
+                    width: parent.width - 16
+                    textFormat: Text.PlainText
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
+                    maximumLineCount: 15
+                    color: theme.ink_dim
+                    font.pixelSize: Math.max(10, pane.fontPx - 1)
+                    font.family: pane.fontFamily
+                    text: gitBubble._viejas.slice(0, 14).join("\n")
+                          + (gitBubble._viejas.length > 14 ? "\n… y " + (gitBubble._viejas.length - 14) + " más" : "")
                 }
             }
         }

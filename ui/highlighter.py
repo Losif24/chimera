@@ -494,8 +494,18 @@ class CodeHighlighter(QSyntaxHighlighter):
 
     @Slot(int, int, result="QVariantList")
     def indentGuides(self, first_line: int, count: int) -> list:
-        """El arcoíris de sangría de las líneas `first_line` (desde 1) a
-        `first_line + count - 1`, como columnas verticales continuas.
+        """Las guías de las líneas `first_line` (desde 1) a `first_line + count - 1`,
+        sin nada plegado: fila y línea coinciden (ver `indentGuidesRows`)."""
+        doc = self.document()
+        if doc is None:
+            return []
+        start = max(0, first_line - 1)
+        end = min(doc.blockCount(), start + count)
+        return self.indentGuidesRows([{"row": n + 1, "line": n + 1} for n in range(start, end)])
+
+    @Slot("QVariantList", result="QVariantList")
+    def indentGuidesRows(self, filas) -> list:
+        """Las guías como columnas verticales continuas, por FILAS en pantalla.
 
         Antes era un fondo de CARÁCTER: sólo cubría el alto de la letra, así
         que el interlineado dejaba una raya negra entre fila y fila, y una
@@ -503,14 +513,14 @@ class CodeHighlighter(QSyntaxHighlighter):
         rectángulo por tramo, del paso de línea entero.  Una línea en blanco
         toma los niveles comunes a la de arriba y la de abajo, como VS Code.
 
-        Devuelve `[{x, w, line, rows, color}]`: un tramo por nivel y por racha
-        de líneas seguidas con esa misma columna."""
+        `filas` = `[{row, line}]` (lo que da `EditorTools.rows`): con bloques
+        plegados la línea salta pero la fila no, y el tramo sigue entero.
+        Devuelve `[{x, w, line, rows, level, color}]`, con `line` = la fila
+        donde empieza el tramo."""
         doc = self.document()
-        if doc is None or not self._indent_rainbow or count <= 0:
+        if doc is None or not self._indent_rainbow or not filas:
             return []
         total = doc.blockCount()
-        start = max(0, first_line - 1)
-        end = min(total, start + count)
         metrics = QFontMetricsF(doc.defaultFont())
         cache: dict[int, list | None] = {}
 
@@ -533,7 +543,15 @@ class CodeHighlighter(QSyntaxHighlighter):
 
         runs: list[dict] = []
         open_runs: dict[int, dict] = {}
-        for n in range(start, end):
+        anterior = None
+        for fila in filas:
+            n, row = int(fila["line"]) - 1, int(fila["row"])
+            if n < 0 or n >= total:
+                continue
+            if anterior is not None and row != anterior + 1:
+                runs.extend(open_runs.values())
+                open_runs = {}
+            anterior = row
             own = segs(n)
             if own is None:
                 above, below = neighbour(n, -1), neighbour(n, 1)
@@ -548,7 +566,7 @@ class CodeHighlighter(QSyntaxHighlighter):
                     continue
                 if run is not None:
                     runs.append(run)
-                open_runs[level] = {"x": x, "w": w, "line": n + 1, "rows": 1, "level": level,
+                open_runs[level] = {"x": x, "w": w, "line": row, "rows": 1, "level": level,
                                     "color": self._indent_colors[level % len(self._indent_colors)]}
         runs.extend(open_runs.values())
         return runs

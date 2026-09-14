@@ -1,0 +1,206 @@
+"""
+test_edicion.py — plegar bloques y varios cursores, sobre un `QTextDocument`.
+
+Sin ventana: el mismo documento que maqueta el `TextEdit` de CODE, con el
+`EditorTools` que usa `EditorPane.qml`.
+"""
+from __future__ import annotations
+
+import os
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtGui import QGuiApplication, QTextDocument     # noqa: E402
+
+_app = QGuiApplication.instance() or QGuiApplication([])
+
+from chimera.ui.edicion import EditorTools, sangria          # noqa: E402
+
+CODIGO = """class Motor:
+    def __init__(self):
+        self.velas = []
+
+    def senales(self):
+        for vela in self.velas:
+            if vela:
+                print(vela)
+        return 1
+
+
+def main():
+    pass
+"""
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self.doc = QTextDocument()
+        self.doc.setPlainText(CODIGO)
+        self.tools = EditorTools()
+        self.tools.usar_documento(self.doc)
+
+    def visibles(self) -> list[int]:
+        return [self.doc.findBlockByNumber(n).isVisible() for n in range(self.doc.blockCount())]
+
+    def texto(self) -> str:
+        return self.doc.toPlainText()
+
+
+class Plegar(Base):
+    def test_sangria(self):
+        self.assertEqual(sangria("    x"), 4)
+        self.assertEqual(sangria("\tx"), 4)
+        self.assertIsNone(sangria("   "))
+
+    def test_que_lineas_se_pueden_plegar(self):
+        filas = {f["line"]: f["foldable"] for f in self.tools.rows(1, 20)}
+        self.assertTrue(filas[1])       # class
+        self.assertTrue(filas[2])       # def __init__
+        self.assertFalse(filas[3])
+        self.assertTrue(filas[6])       # for
+        self.assertFalse(filas[9])      # return
+        self.assertTrue(filas[12])      # def main
+
+    def test_plegar_esconde_el_cuerpo_sin_tocar_el_texto(self):
+        antes = self.texto()
+        self.assertEqual(self.tools.fold(5), 5)
+        self.assertEqual(self.visibles()[5:9], [False] * 4)
+        self.assertTrue(self.visibles()[9])           # la línea en blanco de después no
+        self.assertEqual(self.tools.hiddenCount(), 4)
+        self.assertEqual(self.texto(), antes)
+        fila = next(f for f in self.tools.rows(1, 20) if f["line"] == 5)
+        self.assertTrue(fila["folded"])
+        self.assertEqual(fila["hidden"], 4)
+
+    def test_filas_y_lineas_se_traducen(self):
+        self.tools.fold(5)
+        self.assertEqual(self.tools.lineOfRow(5), 5)
+        self.assertEqual(self.tools.lineOfRow(6), 10)
+        self.assertEqual(self.tools.rowOfLine(10), 6)
+        self.assertEqual(self.tools.rowOfLine(7), 5)        # oculta: la fila de su cabecera
+
+    def test_dentro_de_un_bloque_pliega_el_que_lo_contiene(self):
+        self.assertEqual(self.tools.fold(8), 7)             # print → su if
+        self.assertFalse(self.visibles()[7])
+
+    def test_desplegar_por_cabecera_o_por_el_cursor(self):
+        self.tools.fold(1)
+        self.assertFalse(self.visibles()[4])
+        self.assertTrue(self.tools.unfoldAt(self.doc.findBlockByNumber(6).position()))
+        self.assertTrue(all(self.visibles()))
+        self.assertEqual(self.tools.hiddenCount(), 0)
+        self.assertTrue(self.tools.toggle(12))
+        self.assertTrue(self.tools.toggle(12))
+        self.assertTrue(all(self.visibles()))
+
+    def test_plegar_y_desplegar_todo(self):
+        self.tools.foldAll()
+        filas = [f["line"] for f in self.tools.rows(1, 50)]
+        self.assertIn(1, filas)
+        self.assertIn(12, filas)
+        self.assertNotIn(3, filas)
+        self.tools.unfoldAll()
+        self.assertTrue(all(self.visibles()))
+
+    def test_escribir_con_lineas_plegadas_actualiza_el_mapa(self):
+        self.tools.fold(5)
+        cursor = self.doc.find("class")
+        cursor.insertText("clase\n")
+        # Una línea más arriba: la cabecera pasa a la 6, lo oculto a 7-10 y la 11 se ve en la fila 7.
+        self.assertEqual(self.tools.rowOfLine(11), 7)
+        self.assertEqual(self.tools.rowOfLine(8), 6)
+
+
+class Cursores(Base):
+    def posiciones(self, *lineas_columnas):
+        return [{"a": self.doc.findBlockByNumber(l - 1).position() + c,
+                 "p": self.doc.findBlockByNumber(l - 1).position() + c} for l, c in lineas_columnas]
+
+    def test_escribir_en_varios_cursores_y_deshacer_de_una_vez(self):
+        cursores = self.posiciones((3, 18), (8, 26))
+        salida = self.tools.insertAll(cursores, "_x")
+        self.assertIn("self.velas_x = []", self.texto())
+        self.assertIn("print(vela_x)", self.texto())
+        self.assertEqual(salida[0]["p"], cursores[0]["p"] + 2)
+        self.assertEqual(salida[1]["p"], cursores[1]["p"] + 4)   # se corrió 2 por el de arriba
+        self.doc.undo()
+        self.assertEqual(self.texto(), CODIGO)
+
+    def test_retroceso_supr_y_seleccion(self):
+        cursores = self.posiciones((3, 18), (8, 26))
+        self.tools.deleteAt(cursores, False)
+        self.assertIn("self.vela = []", self.texto())
+        self.assertIn("print(vel)", self.texto())
+        base = self.doc.findBlockByNumber(11).position()
+        self.tools.insertEach([{"a": base, "p": base + 3}], ["async def"])
+        self.assertIn("async def main", self.texto())
+
+    def test_cursores_en_el_mismo_sitio_se_funden(self):
+        cursores = self.posiciones((1, 0), (1, 0))
+        salida = self.tools.insertAll(cursores, "#")
+        self.assertTrue(self.texto().startswith("#class"))
+        self.assertTrue(salida[1]["dup"])
+
+    def test_intro_con_sangria_y_movimientos(self):
+        cursores = self.posiciones((3, 23))
+        salida = self.tools.newlineEach(cursores)
+        self.assertIn("self.velas = []\n        ", self.texto())
+        pos = self.doc.findBlockByNumber(1).position() + 8
+        self.assertEqual(self.tools.vertical(pos, 1), self.doc.findBlockByNumber(2).position() + 8)
+        movidos = self.tools.moveAll([{"a": pos, "p": pos}], "home", False)
+        self.assertEqual(movidos[0]["p"], self.doc.findBlockByNumber(1).position() + 4)
+        self.assertTrue(salida)
+
+    def test_apariciones(self):
+        self.assertEqual(len(self.tools.occurrences("vela", True)), 5)
+        self.assertEqual(len(self.tools.occurrences("VELA", False)), 5)
+        self.assertEqual(self.tools.occurrences("VELA", True), [])
+
+    def test_visible_y_fin_de_cabecera(self):
+        self.tools.fold(5)
+        dentro = self.doc.findBlockByNumber(6).position() + 3
+        cabecera = self.doc.findBlockByNumber(4)
+        self.assertEqual(self.tools.visibleAt(dentro), cabecera.position() + len(cabecera.text()))
+        fila = next(f for f in self.tools.rows(1, 20) if f["line"] == 5)
+        self.assertEqual(fila["end"], cabecera.position() + len(cabecera.text()))
+
+    def test_vertical_se_salta_lo_plegado(self):
+        self.tools.fold(5)
+        pos = self.doc.findBlockByNumber(4).position() + 4
+        destino = self.tools.vertical(pos, 1)
+        self.assertEqual(self.doc.findBlock(destino).blockNumber(), 9)
+
+
+class RevertirGit(unittest.TestCase):
+    """`revertChange` con las marcas reales de `git_lineas.comparar`."""
+
+    def revertir(self, base: str, actual: str) -> str:
+        from chimera.ui.git_lineas import comparar
+        doc = QTextDocument()
+        doc.setPlainText(actual)
+        tools = EditorTools()
+        tools.usar_documento(doc)
+        marcas = comparar(base, actual)
+        self.assertTrue(marcas)
+        for marca in reversed(marcas):          # de abajo arriba: las líneas de encima no se mueven
+            self.assertGreaterEqual(tools.revertChange(marca), 0)
+        return doc.toPlainText()
+
+    def test_cada_tipo_vuelve_al_commit(self):
+        casos = [
+            ("a\nb\nc\n", "a\nB\nc\n"),            # cambiada
+            ("a\nb\nc\n", "a\nb\nx\ny\nc\n"),      # nuevas en medio
+            ("a\nb\nc\n", "a\nc\n"),               # borrada en medio
+            ("a\nb", "a\nb\nc"),                   # nueva al final, sin salto final
+            ("a\nb\nc", "a"),                      # borradas al final
+            ("a\nb", "a\nz"),                      # cambiada la última, sin salto
+            ("uno\ndos\ntres\n", "cero\nuno\ntres\ncuatro\n"),
+        ]
+        for base, actual in casos:
+            with self.subTest(actual=actual):
+                self.assertEqual(self.revertir(base, actual), base)
+
+
+if __name__ == "__main__":
+    unittest.main()

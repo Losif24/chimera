@@ -34,6 +34,7 @@ from .updater import Updater
 # Importar el módulo es lo que REGISTRA `GraphItem` como tipo de QML.  Sin esta
 # línea el `import chimera 1.0` de la ventana falla con un mensaje que habla de
 # un módulo que no existe, y no de un import que falta.
+from . import edicion  # noqa: F401
 from . import graphitem  # noqa: F401
 from . import highlighter  # noqa: F401
 from . import terminal  # noqa: F401

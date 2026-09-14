@@ -11,6 +11,9 @@
 // `searchable: true` cambia el título fijo por un campo de texto: la única
 // de las cuatro preguntas de arriba que necesita que el propio panel pida
 // algo, en vez de recibirlo ya calculado.
+//
+// `replaceMode` añade el campo «reemplazar por» y deja cada coincidencia
+// con su casilla: lo tachado es lo que se va y lo verde lo que entra.
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -26,13 +29,37 @@ ColumnLayout {
     property string searchQuery: ""
     property string searchPlaceholder: "buscar…"
     //: [{path, line, text, isDefinition}] o [{path, line, text, badge, badgeColor}]
+    //: y, al reemplazar, [{path, rel, line, col, key, before, match, after}]
     property var results: []
     property string footer: ""
+
+    property bool replaceMode: false
+    property string replaceText: ""
+    property bool wholeWord: false
+    //: {clave: true} de las coincidencias desmarcadas.
+    property var excluded: ({})
+    property bool canUndo: false
+
     signal jumpRequested(string path, int line)
     signal closeRequested()
     signal searchSubmitted(string query)
+    signal replaceRequested()
+    signal undoRequested()
 
     function focusSearch() { searchField.forceActiveFocus(); searchField.selectAll(); }
+
+    readonly property int _marcadas: {
+        var n = 0;
+        for (var i = 0; i < root.results.length; i++)
+            if (!root.excluded[root.results[i].key]) n++;
+        return n;
+    }
+    function _alternar(clave) {
+        var siguiente = {};
+        for (var k in root.excluded) siguiente[k] = true;
+        if (siguiente[clave]) delete siguiente[clave]; else siguiente[clave] = true;
+        root.excluded = siguiente;
+    }
 
     spacing: 0
 
@@ -56,11 +83,12 @@ ColumnLayout {
                 text: root.searchQuery
                 color: theme.ink
                 font.pixelSize: theme.small
-                font.family: theme.ui
+                font.family: root.replaceMode ? theme.mono : theme.ui
                 leftPadding: 6
                 topPadding: 3
                 bottomPadding: 3
                 background: Item {}
+                onTextChanged: root.searchQuery = text
                 Keys.onReturnPressed: root.searchSubmitted(searchField.text)
             }
             Text {
@@ -87,10 +115,80 @@ ColumnLayout {
                 }
             }
             IconButton {
+                visible: root.replaceMode
+                text: "ab"
+                active: root.wholeWord
+                tip: root.wholeWord ? "Sólo palabras completas" : "También dentro de otras palabras"
+                onClicked: {
+                    root.wholeWord = !root.wholeWord;
+                    if (searchField.text.length > 0)
+                        root.searchSubmitted(searchField.text);
+                }
+            }
+            IconButton {
                 iconName: "close"
                 iconSize: 11
                 tip: "Cerrar"
                 onClicked: root.closeRequested()
+            }
+        }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+    }
+
+    // La segunda fila del modo reemplazar: por qué se cambia y el botón.
+    Rectangle {
+        visible: root.replaceMode
+        Layout.fillWidth: true
+        Layout.preferredHeight: 30
+        color: theme.surface
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: theme.space_2
+            anchors.rightMargin: 4
+            spacing: theme.space_2
+
+            TextField {
+                id: replaceField
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                Layout.fillWidth: true
+                placeholderText: "reemplazar por…"
+                text: root.replaceText
+                color: theme.ink
+                font.pixelSize: theme.small
+                font.family: theme.mono
+                leftPadding: 6
+                topPadding: 3
+                bottomPadding: 3
+                background: Item {}
+                onTextChanged: root.replaceText = text
+                Keys.onReturnPressed: if (root._marcadas > 0) root.replaceRequested()
+            }
+            Text {
+                visible: root.canUndo
+                text: "Deshacer"
+                color: undoMouse.containsMouse ? theme.accent : theme.ink_faint
+                font.pixelSize: theme.tiny
+                font.family: theme.ui
+                font.underline: undoMouse.containsMouse
+                MouseArea {
+                    id: undoMouse
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.undoRequested()
+                }
+                ToolTip.visible: undoMouse.containsMouse
+                ToolTip.delay: 500
+                ToolTip.text: "Devuelve los archivos a como estaban antes del último reemplazo"
+            }
+            IconButton {
+                text: "Reemplazar (" + root._marcadas + ")"
+                enabled: root._marcadas > 0
+                active: root._marcadas > 0
+                tip: "Cambia en disco las coincidencias marcadas  (Intro)"
+                onClicked: root.replaceRequested()
             }
         }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
@@ -125,9 +223,18 @@ ColumnLayout {
                                              : (modelData.isDefinition ? "◆" : "")
             readonly property color _badgeColor: modelData.badgeColor !== undefined
                                                  ? modelData.badgeColor : theme.accent
+            readonly property bool _marcada: root.replaceMode && !root.excluded[modelData.key]
             width: list.width
             height: 32
             color: rHover.containsMouse ? theme.raised : "transparent"
+
+            MouseArea {
+                id: rHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.jumpRequested(rowDelegate.modelData.path, rowDelegate.modelData.line)
+            }
 
             RowLayout {
                 anchors.fill: parent
@@ -135,6 +242,29 @@ ColumnLayout {
                 anchors.rightMargin: theme.space_2
                 spacing: theme.space_2
 
+                // La casilla: desmarcada, esa coincidencia se queda como está.
+                Rectangle {
+                    visible: root.replaceMode
+                    Layout.preferredWidth: 13
+                    Layout.preferredHeight: 13
+                    radius: 3
+                    color: rowDelegate._marcada ? theme.accent : "transparent"
+                    border.width: 1
+                    border.color: rowDelegate._marcada ? theme.accent : theme.border_strong
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: rowDelegate._marcada
+                        name: "check"
+                        size: 10
+                        tint: theme.ink_inverse
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -5
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root._alternar(rowDelegate.modelData.key)
+                    }
+                }
                 Text {
                     visible: rowDelegate._badge !== ""
                     text: rowDelegate._badge
@@ -142,13 +272,17 @@ ColumnLayout {
                     font.pixelSize: theme.tiny
                 }
                 Text {
-                    text: rowDelegate.modelData.path.split("/").pop() + ":" + rowDelegate.modelData.line
+                    text: (root.replaceMode ? rowDelegate.modelData.rel : rowDelegate.modelData.path.split("/").pop())
+                          + ":" + rowDelegate.modelData.line
                     color: theme.ink_dim
                     font.pixelSize: theme.small
                     font.family: theme.mono
                     font.weight: Font.DemiBold
+                    Layout.maximumWidth: root.replaceMode ? list.width * 0.35 : -1
+                    elide: Text.ElideLeft
                 }
                 Text {
+                    visible: !root.replaceMode
                     Layout.fillWidth: true
                     text: rowDelegate.modelData.text
                     elide: Text.ElideRight
@@ -156,13 +290,27 @@ ColumnLayout {
                     font.pixelSize: theme.small
                     font.family: theme.mono
                 }
-            }
-            MouseArea {
-                id: rHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.jumpRequested(rowDelegate.modelData.path, rowDelegate.modelData.line)
+                // Antes · lo que se va (tachado) · lo que entra · después.
+                Text {
+                    visible: root.replaceMode
+                    Layout.fillWidth: true
+                    textFormat: Text.StyledText
+                    elide: Text.ElideRight
+                    color: theme.ink_faint
+                    font.pixelSize: theme.small
+                    font.family: theme.mono
+                    opacity: rowDelegate._marcada ? 1 : 0.55
+                    function _html(s) {
+                        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/ /g, "&nbsp;");
+                    }
+                    text: !root.replaceMode ? ""
+                        : _html(rowDelegate.modelData.before)
+                          + (rowDelegate._marcada
+                             ? "<s><font color='" + theme.danger + "'>" + _html(rowDelegate.modelData.match) + "</font></s>"
+                               + "<font color='" + theme.positive + "'>" + _html(root.replaceText) + "</font>"
+                             : "<font color='" + theme.ink_dim + "'>" + _html(rowDelegate.modelData.match) + "</font>")
+                          + _html(rowDelegate.modelData.after)
+                }
             }
             ToolTip.visible: rHover.containsMouse
             ToolTip.delay: 700

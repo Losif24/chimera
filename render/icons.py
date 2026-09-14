@@ -263,6 +263,16 @@ def _info(p: QPainterPath) -> None:
     _line(p, 12, 7.6, 12, 8.2)
 
 
+def _branch(p: QPainterPath) -> None:
+    """La rama de git: un tronco y una rama que sale y se curva hacia él."""
+    _circle(p, 7, 5.5, 2.2)
+    _circle(p, 7, 18.5, 2.2)
+    _circle(p, 17, 7.5, 2.2)
+    _line(p, 7, 7.7, 7, 16.3)
+    p.moveTo(17, 9.7)
+    p.cubicTo(17, 14, 8, 11.5, 7.2, 16)
+
+
 def _chevron_down(p: QPainterPath) -> None:
     p.moveTo(6, 9.5)
     p.lineTo(12, 15.5)
@@ -511,7 +521,7 @@ ICONS: dict[str, Draw] = {
     "chevron-right": _chevron_right, "cycle": _cycle, "external": _external,
     "filter": _filter, "book": _book, "fit": _fit, "more": _more, "eye": _eye,
     "terminal": _terminal, "split": _split, "code": _code, "map": _map,
-    "home": _home, "check": _check, "run": _run,
+    "home": _home, "check": _check, "run": _run, "branch": _branch,
     "win-minimize": _win_minimize, "win-maximize": _win_maximize,
     "win-restore": _win_restore, "panel-left": _panel_left,
     "panel-bottom": _panel_bottom, "panel-right": _panel_right,

@@ -301,8 +301,41 @@ adivina por texto suelto:
 
 **El margen del editor avisa solo**: un triángulo si una línea rompe el
 orden de capas, un rombo si es parte de un ciclo —con el porqué en la
-burbuja, sin abrir Capas/Ciclos aparte—, y una franja de git a la izquierda
-con qué líneas cambiaron desde el último commit.
+burbuja, sin abrir Capas/Ciclos aparte—.
+
+**Git sin salir del editor.** Junto a los números, una raya verde marca las
+líneas nuevas desde el último commit, una ámbar las cambiadas y un triángulo
+rojo dónde se borraron. Se compara lo que hay escrito, aunque no esté
+guardado. Un clic en la raya enseña lo que había y **Revertir** devuelve ese
+trozo a como estaba (Ctrl+Z lo deshace). En el árbol, los archivos cambiados
+salen en ámbar con una `M`, los nuevos en verde con una `U`, y las carpetas
+que los contienen llevan un punto; la barra de estado dice la rama y cuántos
+archivos tienen cambios. `git status` corre en segundo plano y la versión del
+commit se lee una vez por commit, así que escribir no espera a git.
+
+**Plegar bloques.** Al pasar el ratón por el margen salen flechas en cada
+línea que abre un bloque (por sangría, como VS Code: vale para Python, C++,
+JS…). Plegado, el bloque queda en una línea con una etiqueta `··· 12 líneas`
+que lo despliega al pulsarla; los números saltan (`20, 21, 33`) para que se
+vea que hay algo dentro. El texto sigue entero: se guarda, se busca y se
+deshace igual, y si el cursor entra (una búsqueda, ir a definición, las
+flechas) el bloque se abre solo.
+
+**Varios cursores.** `Alt+clic` pone otro cursor (sobre uno que ya está, lo
+quita); `Ctrl+Alt+↑/↓` añade uno en la línea de arriba o de abajo, y
+`Ctrl+Mayús+L` uno en cada aparición de lo seleccionado. Escribir, borrar,
+Intro, Tab, las flechas, Inicio/Fin y pegar van a todos a la vez, y cada
+pulsación se deshace de una vez. Si el portapapeles trae tantas líneas como
+cursores, cada uno recibe la suya. `Esc` o un clic normal los quitan.
+
+**Reemplazar en todo el proyecto** (`Ctrl+Mayús+H`). Busca en los archivos de
+la carpeta (también en una carpeta suelta, sin índice) y enseña cada
+coincidencia con lo que se va tachado y lo que entra en verde; se desmarca la
+que no se quiera tocar. «Reemplazar» escribe en disco conservando la
+codificación y los saltos de línea de cada archivo, se salta binarios,
+dependencias (`node_modules`, `dist`, `build`…) y las pestañas con cambios
+sin guardar, recarga las que estaban limpias y deja **Deshacer** a mano
+mientras nadie haya vuelto a tocar esos archivos.
 
 **Búsqueda y problemas de todo el proyecto**: `Ctrl+Mayús+F` busca texto de
 verdad dentro de los archivos, no sólo en sus rutas; el icono de aviso
@@ -377,13 +410,20 @@ temporales y, en `pruebas/_ventanas.py terminal`, con una PowerShell de verdad.
 | `F2` | renombrar símbolo |
 | `Ctrl+F` | buscar/reemplazar en el archivo |
 | `Ctrl+Mayús+F` | buscar texto en el proyecto |
+| `Ctrl+Mayús+H` | reemplazar en el proyecto |
 | `Ctrl+/` | comentar/descomentar línea o bloque |
 | `Ctrl+D` | duplicar línea |
 | `Alt+↑` / `Alt+↓` | mover línea arriba/abajo |
+| `Ctrl+Mayús+[` / `Ctrl+Mayús+]` | plegar / desplegar el bloque |
+| `Ctrl+K Ctrl+0` / `Ctrl+K Ctrl+J` | plegar todo / desplegar todo |
+| `Alt+clic` | otro cursor |
+| `Ctrl+Alt+↑` / `Ctrl+Alt+↓` | cursor en la línea de arriba / de abajo |
+| `Ctrl+Mayús+L` | un cursor en cada aparición de la selección |
 | `Tab` / `Mayús+Tab` | indentar/desindentar (bloque, si hay selección) |
 | `Inicio` | al primer carácter no en blanco; otra vez, a la columna 0 |
 | `Ctrl+W` | cerrar pestaña |
 | `Ctrl+Tab` / `Ctrl+Mayús+Tab` | siguiente / anterior pestaña |
+| `Ctrl+B` | mostrar/ocultar el árbol de archivos |
 | `Ctrl+Mayús+Ñ` | mostrar/ocultar la terminal |
 | ``Ctrl+Mayús+` `` | nueva terminal |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | zoom del editor |
@@ -478,8 +518,10 @@ proceso y con datos temporales: las tres cargan sin avisos de QML; el launcher
 arranca CODE y ANÁLISIS como procesos reales y se pasan encargos; y la portada
 se renderiza con la GPU (ventana oculta) para comprobar que la lámina se ve.
 También recorre la página de un proyecto (crear, renombrar, F2, `ch <ruta>`),
-`ch-code archivo` y Ctrl+Mayús+Ñ en CODE; `test_biblioteca.py` y
-`test_atajos.py` prueban lo de debajo sin ventanas.
+`ch-code archivo` y Ctrl+Mayús+Ñ en CODE; el escenario `editor` pliega,
+escribe con varios cursores, lee las marcas de un repositorio git temporal y
+reemplaza en disco. `test_biblioteca.py`, `test_atajos.py`, `test_edicion.py`
+y `test_git_y_reemplazar.py` prueban lo de debajo sin ventanas.
 `CHIMERA_PRUEBAS_RAPIDAS=1` salta los dos lentos.
 
 ### Decisiones que no hay que deshacer

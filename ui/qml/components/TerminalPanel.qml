@@ -545,13 +545,14 @@ Item {
             // Casi todo va a la shell cuando la terminal tiene el foco. Se quedan
             // en la ventana los atajos que no tienen sentido dentro de una
             // consola: mostrar/ocultar terminal, cambiar de pestaña, los de
-            // Ctrl+Mayús (buscar en el proyecto, guardar como…), Ctrl+S y el zoom.
+            // Ctrl+Mayús (buscar en el proyecto, guardar como…), Ctrl+S, Ctrl+B
+            // (el árbol de archivos, como en VS Code) y el zoom.
             Keys.onShortcutOverride: function(event) {
                 var ctrl = event.modifiers & Qt.ControlModifier;
                 var shift = event.modifiers & Qt.ShiftModifier;
                 var k = event.key;
                 var keepInWindow = (ctrl && (k === Qt.Key_QuoteLeft || k === Qt.Key_Tab || k === Qt.Key_Backtab
-                                             || k === Qt.Key_S || k === Qt.Key_Equal || k === Qt.Key_Plus
+                                             || k === Qt.Key_S || k === Qt.Key_B || k === Qt.Key_Equal || k === Qt.Key_Plus
                                              || k === Qt.Key_Minus || k === Qt.Key_0))
                                    || (ctrl && shift && k !== Qt.Key_C && k !== Qt.Key_V)
                                    || ((event.modifiers & Qt.AltModifier) && k === Qt.Key_F4);

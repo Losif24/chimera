@@ -1,0 +1,472 @@
+"""
+edicion.py — plegar bloques y escribir con varios cursores en el editor.
+
+`EditorPane.qml` usa un `TextEdit` de Qt Quick, que no sabe de plegados ni de
+varios cursores. Las dos cosas se hacen aquí, sobre su `QTextDocument`.
+
+**Plegar** es ocultar bloques (`QTextBlock.setVisible`): el texto sigue ahí
+—se guarda, se busca y se deshace igual— y el `TextEdit` los salta al maquetar
+(hay que pedirle que vuelva a maquetar: `EditorPane._remaquetar`). Qué se puede
+plegar sale de la sangría, como en VS Code: una línea cuyo siguiente renglón con
+texto está más adentro abre un bloque, que acaba donde vuelve la sangría. Con
+líneas ocultas, fila en pantalla y número de línea dejan de coincidir:
+`lineOfRow` y `rowOfLine` traducen.
+
+**Varios cursores**: el panel guarda las posiciones (`{a, p}`: ancla y cursor)
+y aquí se aplica cada tecla a todos en UN bloque de edición, así que Ctrl+Z
+deshace la pulsación entera y no un cursor cada vez.
+"""
+from __future__ import annotations
+
+from bisect import bisect_right
+
+from PySide6.QtCore import Property, QObject, Slot
+from PySide6.QtGui import QGuiApplication, QTextCursor, QTextDocument
+from PySide6.QtQml import QmlElement
+
+QML_IMPORT_NAME = "chimera"
+QML_IMPORT_MAJOR_VERSION = 1
+
+TAB = 4
+
+
+def sangria(texto: str) -> int | None:
+    """Columnas de sangría de una línea, o `None` si está en blanco."""
+    n = 0
+    for c in texto:
+        if c == " ":
+            n += 1
+        elif c == "\t":
+            n += TAB - n % TAB
+        else:
+            return n
+    return None
+
+
+def _u16(texto: str) -> int:
+    """Largo en unidades de QTextDocument (UTF-16), no en caracteres de Python."""
+    return len(texto.encode("utf-16-le")) // 2
+
+
+@QmlElement
+class EditorTools(QObject):
+    """Lo que el `TextEdit` no trae: plegado y varios cursores (ver arriba)."""
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+        self._qdoc = None
+        self._doc: QTextDocument | None = None
+        self._visibles: list[int] | None = None
+        self._sucio = True
+        self._hay_ocultos = False
+
+    # ── el documento ────────────────────────────────────────────────────────
+    def _set_text_document(self, qdoc) -> None:
+        self._qdoc = qdoc
+        self.usar_documento(qdoc.textDocument() if qdoc is not None else None)
+
+    textDocument = Property(QObject, fset=_set_text_document)
+
+    def usar_documento(self, doc: QTextDocument | None) -> None:
+        if self._doc is not None:
+            try:
+                self._doc.contentsChange.disconnect(self._cambio)
+            except (RuntimeError, TypeError):
+                pass
+        self._doc = doc
+        self._hay_ocultos = False
+        self._sucio = True
+        if doc is not None:
+            doc.contentsChange.connect(self._cambio)
+
+    def _cambio(self, *_):
+        self._sucio = True
+
+    def _mapa(self) -> list[int] | None:
+        """Los números de bloque visibles, o `None` si se ven todos."""
+        if not self._hay_ocultos or self._doc is None:
+            return None
+        if self._sucio:
+            visibles, oculto = [], False
+            bloque = self._doc.begin()
+            while bloque.isValid():
+                if bloque.isVisible():
+                    visibles.append(bloque.blockNumber())
+                else:
+                    oculto = True
+                bloque = bloque.next()
+            self._visibles = visibles
+            self._hay_ocultos = oculto
+            self._sucio = False
+        return self._visibles if self._hay_ocultos else None
+
+    # ── plegado ─────────────────────────────────────────────────────────────
+    def _plegable(self, bloque) -> bool:
+        propia = sangria(bloque.text())
+        if propia is None:
+            return False
+        siguiente = bloque.next()
+        while siguiente.isValid():
+            s = sangria(siguiente.text())
+            if s is not None:
+                return s > propia
+            siguiente = siguiente.next()
+        return False
+
+    def rango(self, numero: int) -> tuple[int, int] | None:
+        """(primer, último) bloque que esconde plegar el bloque `numero`."""
+        if self._doc is None:
+            return None
+        bloque = self._doc.findBlockByNumber(numero)
+        propia = sangria(bloque.text()) if bloque.isValid() else None
+        if propia is None:
+            return None
+        fin, siguiente = None, bloque.next()
+        while siguiente.isValid():
+            s = sangria(siguiente.text())
+            if s is not None:
+                if s <= propia:
+                    break
+                fin = siguiente.blockNumber()
+            siguiente = siguiente.next()
+        return (numero + 1, fin) if fin is not None else None
+
+    def _mostrar(self, desde: int, hasta: int, visible: bool) -> None:
+        doc = self._doc
+        primero = doc.findBlockByNumber(desde)
+        if not primero.isValid():
+            return
+        bloque = ultimo = primero
+        while bloque.isValid() and bloque.blockNumber() <= hasta:
+            bloque.setVisible(visible)
+            ultimo = bloque
+            bloque = bloque.next()
+        doc.markContentsDirty(primero.position(), ultimo.position() + ultimo.length() - primero.position())
+        self._sucio = True
+        if not visible:
+            self._hay_ocultos = True
+
+    @Slot(result=int)
+    def hiddenCount(self) -> int:
+        visibles = self._mapa()
+        return 0 if visibles is None else self._doc.blockCount() - len(visibles)
+
+    @Slot(int, result=int)
+    def lineOfRow(self, fila: int) -> int:
+        visibles = self._mapa()
+        if visibles is None:
+            return fila
+        return visibles[max(0, min(fila, len(visibles)) - 1)] + 1 if visibles else 1
+
+    @Slot(int, result=int)
+    def rowOfLine(self, linea: int) -> int:
+        """La fila donde se ve una línea; si está plegada, la de su cabecera."""
+        visibles = self._mapa()
+        if visibles is None:
+            return linea
+        return max(1, bisect_right(visibles, linea - 1))
+
+    @Slot(int, int, result="QVariantList")
+    def rows(self, primera_fila: int, cuantas: int) -> list:
+        """Para el margen: número de línea, si se puede plegar y si lo está."""
+        if self._doc is None:
+            return []
+        visibles = self._mapa()
+        total = self._doc.blockCount() if visibles is None else len(visibles)
+        salida = []
+        for fila in range(max(1, primera_fila), min(total, primera_fila + cuantas - 1) + 1):
+            numero = (fila - 1) if visibles is None else visibles[fila - 1]
+            bloque = self._doc.findBlockByNumber(numero)
+            plegada = bloque.next().isValid() and not bloque.next().isVisible()
+            ocultas = 0
+            if plegada:
+                siguiente = bloque.next()
+                while siguiente.isValid() and not siguiente.isVisible():
+                    ocultas += 1
+                    siguiente = siguiente.next()
+            salida.append({"row": fila, "line": numero + 1, "foldable": plegada or self._plegable(bloque),
+                           "folded": plegada, "hidden": ocultas,
+                           "end": bloque.position() + max(0, bloque.length() - 1)})
+        return salida
+
+    @Slot(int, result=int)
+    def visibleAt(self, posicion: int) -> int:
+        """`posicion`, o el final de la línea visible de encima si está oculta."""
+        if self._doc is None:
+            return posicion
+        bloque = self._doc.findBlock(posicion)
+        if not bloque.isValid() or bloque.isVisible():
+            return posicion
+        while bloque.isValid() and not bloque.isVisible():
+            bloque = bloque.previous()
+        return bloque.position() + max(0, bloque.length() - 1) if bloque.isValid() else 0
+
+    @Slot(int, result=int)
+    def fold(self, linea: int) -> int:
+        """Pliega el bloque que abre `linea` o, si no abre ninguno, el que la
+        contiene. Devuelve la línea de la cabecera plegada (0 si nada)."""
+        if self._doc is None:
+            return 0
+        numero = linea - 1
+        rango = self.rango(numero)
+        if rango is None:
+            propia = sangria(self._doc.findBlockByNumber(numero).text())
+            bloque = self._doc.findBlockByNumber(numero).previous()
+            while bloque.isValid():
+                s = sangria(bloque.text())
+                if s is not None and (propia is None or s < propia):
+                    candidato = self.rango(bloque.blockNumber())
+                    if candidato and candidato[0] <= numero <= candidato[1]:
+                        numero, rango = bloque.blockNumber(), candidato
+                        break
+                    if s == 0:
+                        break
+                bloque = bloque.previous()
+        if rango is None:
+            return 0
+        self._mostrar(rango[0], rango[1], False)
+        return numero + 1
+
+    @Slot(int, result=bool)
+    def unfold(self, linea: int) -> bool:
+        """Despliega la cabecera `linea`, o lo plegado que esconde `linea`."""
+        if self._doc is None:
+            return False
+        bloque = self._doc.findBlockByNumber(linea - 1)
+        while bloque.isValid() and not bloque.isVisible():
+            bloque = bloque.previous()
+        if not bloque.isValid() or not bloque.next().isValid() or bloque.next().isVisible():
+            return False
+        desde = hasta = bloque.next().blockNumber()
+        siguiente = bloque.next()
+        while siguiente.isValid() and not siguiente.isVisible():
+            hasta = siguiente.blockNumber()
+            siguiente = siguiente.next()
+        self._mostrar(desde, hasta, True)
+        return True
+
+    @Slot(int, result=bool)
+    def toggle(self, linea: int) -> bool:
+        return self.unfold(linea) or self.fold(linea) > 0
+
+    @Slot(int, result=bool)
+    def unfoldAt(self, posicion: int) -> bool:
+        """Si `posicion` cae en algo plegado, lo despliega (el cursor entró)."""
+        if self._doc is None or not self._hay_ocultos:
+            return False
+        bloque = self._doc.findBlock(posicion)
+        hecho = False
+        while bloque.isValid() and not bloque.isVisible():
+            if not self.unfold(bloque.blockNumber() + 1):
+                break
+            hecho = True
+        return hecho
+
+    @Slot()
+    def foldAll(self) -> None:
+        if self._doc is None:
+            return
+        bloque = self._doc.begin()
+        while bloque.isValid():
+            if bloque.isVisible() and self._plegable(bloque):
+                rango = self.rango(bloque.blockNumber())
+                if rango:
+                    self._mostrar(rango[0], rango[1], False)
+                    bloque = self._doc.findBlockByNumber(rango[1])
+            bloque = bloque.next()
+
+    @Slot()
+    def unfoldAll(self) -> None:
+        if self._doc is None or not self._hay_ocultos:
+            return
+        self._mostrar(0, self._doc.blockCount() - 1, True)
+        self._hay_ocultos = False
+
+    # ── varios cursores ─────────────────────────────────────────────────────
+    def _limite(self) -> int:
+        return max(0, self._doc.characterCount() - 1)
+
+    def _cursores(self, cursores) -> list[tuple[int, int]]:
+        tope = self._limite()
+        return [(max(0, min(int(c["a"]), tope)), max(0, min(int(c["p"]), tope))) for c in cursores]
+
+    def _aplicar(self, cambios: list[tuple[int, int, int, str]]) -> dict[int, int]:
+        """`cambios` = (índice, inicio, fin, texto). Aplica sin solapes, del
+        final al principio y en un solo bloque de edición; devuelve la
+        posición final de cada índice."""
+        orden = sorted(cambios, key=lambda c: (c[1], c[2]))
+        limpios, destino = [], {}
+        for indice, inicio, fin, texto in orden:
+            if limpios and inicio < limpios[-1][2] or (limpios and (inicio, fin) == limpios[-1][1:3]):
+                destino[indice] = limpios[-1][0]          # se funde con el anterior
+                continue
+            limpios.append((indice, inicio, fin, texto))
+        cursor = QTextCursor(self._doc)
+        cursor.beginEditBlock()
+        for _, inicio, fin, texto in reversed(limpios):
+            cursor.setPosition(inicio)
+            cursor.setPosition(fin, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(texto)
+        cursor.endEditBlock()
+        posiciones, delta = {}, 0
+        for indice, inicio, fin, texto in limpios:
+            largo = _u16(texto)
+            posiciones[indice] = inicio + delta + largo
+            delta += largo - (fin - inicio)
+        return {i: posiciones[destino.get(i, i)] for i in [c[0] for c in cambios]}
+
+    @staticmethod
+    def _salida(posiciones: dict[int, int], cuantos: int) -> list:
+        vistos, salida = set(), []
+        for i in range(cuantos):
+            p = posiciones[i]
+            salida.append({"a": p, "p": p, "dup": p in vistos})
+            vistos.add(p)
+        return salida
+
+    @Slot("QVariantList", "QVariantList", result="QVariantList")
+    def insertEach(self, cursores, textos) -> list:
+        """Escribe `textos[i]` en el cursor `i` (sustituyendo su selección)."""
+        if self._doc is None or not cursores:
+            return []
+        pares = self._cursores(cursores)
+        cambios = [(i, min(a, p), max(a, p), str(textos[i])) for i, (a, p) in enumerate(pares)]
+        return self._salida(self._aplicar(cambios), len(pares))
+
+    @Slot("QVariantList", str, result="QVariantList")
+    def insertAll(self, cursores, texto: str) -> list:
+        return self.insertEach(cursores, [texto] * len(cursores))
+
+    @Slot("QVariantList", result="QVariantList")
+    def newlineEach(self, cursores) -> list:
+        """Intro en cada cursor, con la sangría de su línea."""
+        if self._doc is None:
+            return []
+        textos = []
+        for a, p in self._cursores(cursores):
+            linea = self._doc.findBlock(min(a, p)).text()
+            textos.append("\n" + linea[:len(linea) - len(linea.lstrip(" \t"))])
+        return self.insertEach(cursores, textos)
+
+    @Slot("QVariantList", bool, result="QVariantList")
+    def deleteAt(self, cursores, adelante: bool) -> list:
+        """Retroceso (o Supr) en cada cursor; con selección, borra la selección."""
+        if self._doc is None or not cursores:
+            return []
+        tope = self._limite()
+        cambios = []
+        for i, (a, p) in enumerate(self._cursores(cursores)):
+            if a != p:
+                cambios.append((i, min(a, p), max(a, p), ""))
+            elif adelante:
+                cambios.append((i, p, min(tope, p + 1), ""))
+            else:
+                cambios.append((i, max(0, p - 1), p, ""))
+        return self._salida(self._aplicar(cambios), len(cambios))
+
+    @Slot(int, int, result=int)
+    def vertical(self, posicion: int, delta: int) -> int:
+        """La misma columna `delta` líneas visibles más arriba o abajo."""
+        if self._doc is None:
+            return posicion
+        bloque = self._doc.findBlock(posicion)
+        columna = posicion - bloque.position()
+        destino = bloque
+        for _ in range(abs(delta)):
+            candidato = destino.next() if delta > 0 else destino.previous()
+            while candidato.isValid() and not candidato.isVisible():
+                candidato = candidato.next() if delta > 0 else candidato.previous()
+            if not candidato.isValid():
+                break
+            destino = candidato
+        return destino.position() + min(columna, destino.length() - 1)
+
+    @Slot("QVariantList", str, bool, result="QVariantList")
+    def moveAll(self, cursores, tecla: str, extender: bool) -> list:
+        if self._doc is None:
+            return []
+        tope, salida = self._limite(), []
+        for a, p in self._cursores(cursores):
+            if tecla in ("left", "right") and a != p and not extender:
+                destino = min(a, p) if tecla == "left" else max(a, p)
+            elif tecla == "left":
+                destino = max(0, p - 1)
+            elif tecla == "right":
+                destino = min(tope, p + 1)
+            elif tecla in ("up", "down"):
+                destino = self.vertical(p, -1 if tecla == "up" else 1)
+            else:
+                bloque = self._doc.findBlock(p)
+                texto = bloque.text()
+                if tecla == "home":
+                    primero = bloque.position() + len(texto) - len(texto.lstrip(" \t"))
+                    destino = bloque.position() if p == primero else primero
+                else:
+                    destino = bloque.position() + len(texto)
+            salida.append({"a": a if extender else destino, "p": destino})
+        return salida
+
+    @Slot(result=str)
+    def clipboardText(self) -> str:
+        return QGuiApplication.clipboard().text()
+
+    @Slot(str)
+    def setClipboardText(self, texto: str) -> None:
+        QGuiApplication.clipboard().setText(texto)
+
+    # ── git: devolver un trozo a como estaba en el último commit ────────────
+    @Slot("QVariantMap", result=int)
+    def revertChange(self, marca) -> int:
+        """Deshace una marca de `git_lineas.comparar` en un paso de deshacer.
+        Devuelve dónde dejar el cursor (-1 si la marca ya no cuadra)."""
+        doc = self._doc
+        if doc is None:
+            return -1
+        tipo, linea = marca.get("kind"), int(marca.get("line", 0))
+        cuantas, viejo = int(marca.get("count", 0)), str(marca.get("old", ""))
+        primero = doc.findBlockByNumber(linea - 1)
+        if not primero.isValid():
+            return -1
+        cursor = QTextCursor(doc)
+        cursor.beginEditBlock()
+        if tipo == "deleted":
+            if marca.get("atEnd"):
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                inicio = cursor.position() + 1
+                cursor.insertText("\n" + viejo)
+            else:
+                inicio = primero.position()
+                cursor.setPosition(inicio)
+                cursor.insertText(viejo + "\n")
+        else:
+            ultimo = doc.findBlockByNumber(linea + cuantas - 2)
+            if not ultimo.isValid() or cuantas < 1:
+                cursor.endEditBlock()
+                return -1
+            inicio, fin = primero.position(), ultimo.position() + ultimo.length() - 1
+            if tipo == "added":
+                if ultimo.next().isValid():
+                    fin = ultimo.next().position()
+                elif inicio > 0:
+                    inicio -= 1                      # la última: se va el salto de antes
+                viejo = ""
+            cursor.setPosition(inicio)
+            cursor.setPosition(fin, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(viejo)
+        cursor.endEditBlock()
+        return inicio
+
+    @Slot(str, bool, result="QVariantList")
+    def occurrences(self, texto: str, mayusculas: bool) -> list:
+        """[inicio, fin] de cada aparición de `texto` (hasta mil)."""
+        if self._doc is None or not texto:
+            return []
+        banderas = QTextDocument.FindFlag.FindCaseSensitively if mayusculas else QTextDocument.FindFlag(0)
+        salida, cursor = [], QTextCursor(self._doc)
+        while len(salida) < 1000:
+            cursor = self._doc.find(texto, cursor, banderas)
+            if cursor.isNull():
+                break
+            salida.append([cursor.selectionStart(), cursor.selectionEnd()])
+        return salida
+
