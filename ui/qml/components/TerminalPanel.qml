@@ -223,6 +223,9 @@ Item {
     property var _typed: ""
     property int _suggestIndex: 0
     property bool _suggestDismissed: false
+    //: Se ha elegido con ↑↓. Sólo entonces Intro completa: la lista se abre sola
+    //: al escribir, y un «git status» + Intro tiene que seguir ejecutándose.
+    property bool _suggestChosen: false
     //: Lo que va detrás del comando (carpetas, ramas, scripts…), de
     //: `app.terminalCompletions`; va antes que los comandos enteros.
     property var _contextual: null
@@ -262,12 +265,14 @@ Item {
         root._typed = item.command;
         root._contextual = null;
         root._suggestDismissed = true;
+        root._suggestChosen = false;
     }
 
     function _setTyped(value) {
         var wasEmpty = !root._typed;
         root._typed = value;
         root._suggestIndex = 0;
+        root._suggestChosen = false;
         root._suggestDismissed = false;
         root._contextual = value ? app.terminalCompletions(value, root.currentDir, root.projectRoot || root.cwd,
                                                            root.shell || root.shellName, root.editorDir) : null;
@@ -580,12 +585,23 @@ Item {
                         root.acceptSuggestion();
                         return;
                     }
-                    if (alt && (key === Qt.Key_Down || key === Qt.Key_Up)) {
+                    // ↑↓ recorren la lista (con Alt también, como antes); el
+                    // historial de la shell vuelve en cuanto se cierra con Esc.
+                    if ((key === Qt.Key_Down || key === Qt.Key_Up) && !ctrl && !shift) {
                         var n = root._matches.length;
                         root._suggestIndex = (root._suggestIndex + (key === Qt.Key_Down ? 1 : n - 1)) % n;
+                        root._suggestChosen = true;
                         return;
                     }
-                    if (key === Qt.Key_Escape) { root._suggestDismissed = true; return; }
+                    if ((key === Qt.Key_Return || key === Qt.Key_Enter) && root._suggestChosen && !ctrl && !alt) {
+                        root.acceptSuggestion();
+                        return;
+                    }
+                    if (key === Qt.Key_Escape) {
+                        root._suggestDismissed = true;
+                        root._suggestChosen = false;
+                        return;
+                    }
                 }
 
                 // Historial de la terminal.
@@ -747,7 +763,12 @@ Item {
                 width: suggestList.width
                 height: 24
                 radius: theme.radius_small
-                color: index === root._suggestIndex ? theme.accent_soft : (rowMouse.containsMouse ? theme.raised : "transparent")
+                readonly property bool marcada: index === root._suggestIndex
+                // La primera sale apenas marcada (Tab la completa); al elegir con ↑↓, en ámbar.
+                color: marcada && root._suggestChosen ? theme.accent_soft
+                     : (marcada || rowMouse.containsMouse) ? theme.raised : "transparent"
+                border.width: marcada && !root._suggestChosen ? 1 : 0
+                border.color: theme.border_strong
 
                 Rectangle {
                     id: kindBadge
@@ -785,7 +806,7 @@ Item {
                     elide: Text.ElideRight
                     textFormat: fila.marcas.length ? Text.StyledText : Text.PlainText
                     text: fila.marcas.length ? root._resaltar(modelData.label, fila.marcas) : modelData.label
-                    color: index === root._suggestIndex ? theme.accent : theme.ink
+                    color: fila.marcada && root._suggestChosen ? theme.accent : theme.ink
                     font.pixelSize: 12
                     font.family: root.fontFamily
                 }
@@ -817,7 +838,8 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 10
             height: 16
-            text: "Tab completar  ·  Alt+↑↓ elegir  ·  Esc cerrar"
+            text: root._suggestChosen ? "Intro o Tab completar  ·  ↑↓ elegir  ·  Esc cerrar"
+                                      : "↑↓ elegir  ·  Tab completar  ·  Intro ejecutar  ·  Esc cerrar"
             color: theme.ink_faint
             font.pixelSize: 10
             font.family: theme.ui

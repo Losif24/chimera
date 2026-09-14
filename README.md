@@ -392,8 +392,10 @@ botón derecho) y comandos rápidos de un clic: los de fábrica (`git status`,
 el mismo menú—, guardados entre sesiones.
 
 **Autocompletado de la terminal.** Mientras escribes sale una lista encima del
-cursor; **Tab** acepta (si la lista está cerrada, Tab sigue siendo el de la
-shell), Alt+↑↓ elige y Esc la cierra.
+cursor; **↑↓** eligen dentro de ella e **Intro** completa lo elegido, **Tab**
+completa la marcada y Esc la cierra. Si no se ha tocado ninguna flecha, Intro
+ejecuta lo escrito como siempre (la lista se abre sola al teclear), y con la
+lista cerrada ↑↓ vuelven a ser el historial de la shell.
 
 - **La carpeta real.** Cada shell avisa de dónde está al cambiar de carpeta
   (PowerShell con `LocationChangedAction`, sin tocar el prompt de oh-my-posh;

@@ -57,5 +57,11 @@
     "Números de línea: iban 3 px por debajo del texto. Ahora comparten línea base, igual que las marcas de git, las flechas de plegado, las guías y la etiqueta ⋯ N líneas.",
     "Minimapa: el recuadro de lo visible se estiraba a todo el alto y se descuadraba con bloques plegados. Ahora marca las líneas que se ven.",
     "Rayas grises a todo lo alto del árbol, el código y el esquema: eran barras de desplazamiento dibujadas aunque no hubiera nada que desplazar. Ya no salen.Bloques plegados"
+  ],
+  "1.4.2": [
+    "↑/↓ recorren las sugerencias y dan la vuelta al llegar al final.",
+    "Intro, después de elegir con las flechas, completa lo elegido sin ejecutarlo. Si es una carpeta de cd, la lista sigue abierta para bajar a la siguiente, y otro Intro ya ejecuta el cd.",
+    "Intro sin tocar las flechas ejecuta lo escrito, como siempre. La lista se abre sola al teclear, y sin esto un git status + Intro completaría una sugerencia en vez de ejecutarse.",
+    "Tab completa la opción marcada y Esc cierra la lista. Con la lista cerrada, ↑/↓ vuelven al historial de la shell."
   ]
 }

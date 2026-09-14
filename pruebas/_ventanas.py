@@ -431,6 +431,16 @@ def terminal_real() -> None:
     check("desde dentro ofrece subir a la raíz",
           esperar(5000, lambda: "raíz del proyecto" in str(pj("_matches.map(function(m) { return m.detail; }).join('|')"))),
           pj("_matches.map(function(m) { return m.detail; }).join('|')"))
+    QTest.keyClick(v.root, Qt.Key.Key_Down)
+    QTest.keyClick(v.root, Qt.Key.Key_Down)
+    QTest.keyClick(v.root, Qt.Key.Key_Up)
+    elegido = pj("_matches[_suggestIndex].command")
+    check("↓ elige en la lista (no el historial)", pj("_suggestChosen") is True and pj("_suggestIndex") == 1,
+          f"{pj('_suggestIndex')} · {elegido}")
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    check("Intro completa lo elegido sin ejecutar",
+          esperar(3000, lambda: pj("_typed") == elegido) and carpeta() == os.path.normcase(str(demo / "paquete")),
+          f"{pj('_typed')} · {elegido} · {carpeta()}")
     js(v, "codeEditor.terminalOpen = false")
     v.cerrar()
 
