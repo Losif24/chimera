@@ -179,5 +179,56 @@ class Arcoiris(unittest.TestCase):
                 self.assertFalse(_tiene_fondo(rango.format))
 
 
+class Shell(unittest.TestCase):
+    """Los `.sh`: comentarios, cadenas y variables, sin tomar `$#` por un comentario."""
+
+    def _color_en(self, linea: str, trozo: str, desde: int = 0) -> str:
+        hl, doc = _resaltador()
+        hl.language = "Shell"
+        hl.loadText(linea)
+        hl.rehighlight()
+        pos = linea.index(trozo, desde)
+        for rango in doc.firstBlock().layout().formats():
+            if rango.start <= pos < rango.start + rango.length:
+                return rango.format.foreground().color().name()
+        return ""
+
+    def _hex(self, hl_attr: str) -> str:
+        from PySide6.QtGui import QColor
+        return QColor(getattr(CodeHighlighter(), hl_attr)).name()
+
+    def test_comentario_cadena_y_variable_dentro_de_comillas_dobles(self):
+        linea = 'echo "Hola $USER" # saludo'
+        self.assertEqual(self._color_en(linea, "Hola"), self._hex("_string_hex"))
+        self.assertEqual(self._color_en(linea, "$USER"), self._hex("_decorator_hex"))
+        self.assertEqual(self._color_en(linea, "# saludo"), self._hex("_comment_hex"))
+        self.assertEqual(self._color_en(linea, "echo"), self._hex("_keyword_hex"))
+
+    def test_almohadilla_que_no_es_comentario(self):
+        self.assertEqual(self._color_en("n=${#lista[@]} && echo $#", "#"), self._hex("_decorator_hex"))
+        self.assertEqual(self._color_en("if [ $# -gt 0 ]; then", "if"), self._hex("_conditional_hex"))
+
+    def test_las_comillas_simples_no_expanden(self):
+        self.assertEqual(self._color_en("echo 'sin $expandir'", "$expandir"), self._hex("_string_hex"))
+
+    def test_el_editor_lo_reconoce(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from chimera.ui import bridge as puente
+        carpeta = Path(tempfile.mkdtemp(prefix="chimera_sh_"))
+        self.addCleanup(shutil.rmtree, carpeta, ignore_errors=True)
+        (carpeta / "desplegar.sh").write_text("#!/bin/bash\ninstalar() {\n  echo hola\n}\n"
+                                              "function limpiar {\n  rm -rf build\n}\n", encoding="utf-8")
+        objeto = puente.Bridge.__new__(puente.Bridge)
+        objeto._resolve_editable_path = lambda ruta: carpeta / ruta
+        self.assertEqual(objeto.languageForPath("desplegar.sh"), "Shell")
+        self.assertEqual(objeto.languageForPath("x.bash"), "Shell")
+        self.assertEqual(objeto.lineCommentFor("Shell"), "#")
+        self.assertTrue(puente._lang_icon_url("Shell").startswith("image://icono/terminal"))
+        self.assertEqual([(s["name"], s["line"]) for s in objeto.fileSymbols("desplegar.sh")],
+                         [("instalar", 2), ("limpiar", 5)])
+
+
 if __name__ == "__main__":
     unittest.main()

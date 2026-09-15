@@ -46,7 +46,10 @@ if getattr(sys, "frozen", False):
     # comandos de texto sigan saliendo por ahí igual que en desarrollo.
     if sys.platform == "win32":
         import ctypes
-        if ctypes.windll.kernel32.AttachConsole(-1):
+        # `CHIMERA_SIN_CONSOLA`: el arranque de prueba de `publicar`. AttachConsole
+        # se salta DETACHED_PROCESS y la captura de la salida: sin esto, los avisos
+        # de Qt del .exe salían en la terminal de quien publica (van a su registro).
+        if not os.environ.get("CHIMERA_SIN_CONSOLA") and ctypes.windll.kernel32.AttachConsole(-1):
             ctypes.windll.kernel32.SetConsoleOutputCP(65001)
             ctypes.windll.kernel32.SetConsoleCP(65001)
             sys.stdout = open("CONOUT$", "w", encoding="utf-8",

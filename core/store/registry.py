@@ -286,21 +286,26 @@ def forget(name: str) -> bool:
     return True
 
 
-def rename(old: str, new: str) -> Project | None:
-    """Cambia el nombre de un proyecto. El índice se queda donde está (el campo
-    `db` lo sigue apuntando): con ANÁLISIS abierto el archivo está en uso y
-    moverlo fallaría."""
+def rename(old: str, new: str, root: Path | None = None) -> Project | None:
+    """Cambia el nombre de un proyecto y, con `root`, también su carpeta (ya
+    renombrada en disco). El índice se queda donde está (el campo `db` lo sigue
+    apuntando): con ANÁLISIS abierto el archivo está en uso y moverlo fallaría."""
     new = new.strip()
     data = _load()
-    if old not in data or not new or new == old:
-        return _project(data[old]) if old in data and new == old else None
-    if any(k.lower() == new.lower() for k in data if k != old):
+    if old not in data or not new:
+        return None
+    if new != old and any(k.lower() == new.lower() for k in data if k != old):
         raise ValueError(f"Ya hay un proyecto llamado «{new}».")
     raw = data.pop(old)
     raw["name"] = new
+    if root is not None:
+        raw["root"] = str(Path(root).resolve())
     data[new] = raw
     _save(data)
-    return _project(raw)
+    project = _project(raw)
+    if root is not None:
+        _fijar_raiz_indice(project.db_path, project.root)
+    return project
 
 
 def relocate(name: str, root: Path) -> Project | None:
@@ -310,7 +315,68 @@ def relocate(name: str, root: Path) -> Project | None:
         return None
     data[name]["root"] = str(Path(root).resolve())
     _save(data)
-    return _project(data[name])
+    project = _project(data[name])
+    _fijar_raiz_indice(project.db_path, project.root)
+    return project
+
+
+def _fijar_raiz_indice(db: Path, root: str) -> None:
+    """La raíz guardada dentro del índice, al día. Si no, CODE y ANÁLISIS
+    seguían buscando los archivos en la carpeta vieja hasta reindexar."""
+    import sqlite3
+    if not Path(db).exists():
+        return
+    try:
+        con = sqlite3.connect(str(db), timeout=2)
+        try:
+            with con:
+                con.execute("UPDATE meta SET value = ? WHERE key = 'root'", (str(root),))
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass            # la sesión usa la del registro de todos modos (ver `Session.open`)
+
+
+def buscar_carpeta_movida(project: Project, limite: int = 400) -> Path | None:
+    """La carpeta de un proyecto que ya no está donde se indexó, si se renombró
+    en el Explorador: la hermana que tiene sus archivos. `None` si no hay una
+    clara (ninguna, o dos copias iguales: ahí no se adivina)."""
+    import sqlite3
+    raiz = project.root_path
+    if raiz.is_dir() or not project.indexed_ok or not raiz.parent.is_dir():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{project.db_path.as_posix()}?mode=ro", uri=True, timeout=2)
+        try:
+            filas = con.execute("SELECT path FROM files ORDER BY path").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    rutas = [f[0] for f in filas]
+    if len(rutas) < 3:
+        return None
+    paso = max(1, len(rutas) // 40)
+    muestra = rutas[::paso][:40]
+    ocupadas = {os.path.normcase(p.root) for p in all_projects() if p.name != project.name}
+    puntos: list[tuple[float, Path]] = []
+    try:
+        entradas = sorted(os.scandir(raiz.parent), key=lambda e: e.name)[:limite]
+    except OSError:
+        return None
+    for entrada in entradas:
+        try:
+            if not entrada.is_dir() or entrada.name.startswith(".") \
+                    or os.path.normcase(entrada.path) in ocupadas:
+                continue
+        except OSError:
+            continue
+        hay = sum(os.path.isfile(os.path.join(entrada.path, rel)) for rel in muestra)
+        puntos.append((hay / len(muestra), Path(entrada.path)))
+    puntos.sort(key=lambda p: -p[0])
+    if not puntos or puntos[0][0] < 0.8 or (len(puntos) > 1 and puntos[1][0] >= 0.8):
+        return None
+    return puntos[0][1]
 
 
 def find(name: str) -> Project | None:

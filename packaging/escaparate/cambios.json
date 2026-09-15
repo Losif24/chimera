@@ -96,5 +96,8 @@
     "En el árbol: PNG, JPG, GIF, BMP, WebP, SVG e ICO aparecen con su icono, también las de más de 2 MB (antes no salían).",
     "Al abrirlas: se ven en un visor ajustado al panel, con zoom (Ctrl+rueda o botones) y doble clic para pasar de ajustada a 100 %. La transparencia se ve sobre un damero, y abajo salen medidas, peso y formato.",
     "Protección: una imagen no se edita. Ctrl+S no la toca, y aunque algo intentara escribirla como texto, se niega"
+  ],
+  "1.7.0": [
+    "Mejoras minimas"
   ]
 }

@@ -28,6 +28,7 @@ FABRICA: dict[str, tuple[str, str, list[str]]] = {
     "archivo.guardarTodo": ("Archivo", "Guardar todo", ["Ctrl+K, S"]),
     "ventana.nueva": ("Archivo", "Nueva ventana", ["Ctrl+Shift+N"]),
     "pestana.cerrar": ("Pestañas", "Cerrar pestaña", ["Ctrl+W", "Ctrl+F4"]),
+    "pestana.cerrarTodas": ("Pestañas", "Cerrar todas las pestañas", ["Ctrl+K, W"]),
     "pestana.reabrir": ("Pestañas", "Reabrir pestaña cerrada", ["Ctrl+Shift+T"]),
     "pestana.siguiente": ("Pestañas", "Pestaña siguiente", ["Ctrl+Tab"]),
     "pestana.anterior": ("Pestañas", "Pestaña anterior", ["Ctrl+Shift+Tab"]),

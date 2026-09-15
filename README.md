@@ -148,6 +148,24 @@ carpeta del proyecto (`ui/archivos_proyecto.py`), y la Papelera va por
 `SHFileOperationW` con aviso: si algo no cabe en ella, Windows pregunta en
 vez de borrarlo para siempre en silencio.
 
+**Renombrar es de verdad.** Renombrar un archivo o una carpeta lo cambia en
+disco. Renombrar el proyecto (menú «Proyecto» o clic derecho en la biblioteca)
+ofrece, marcado de entrada, **cambiar también el nombre de su carpeta**: lo
+que ves en el Explorador, en Propiedades y en la terminal. El registro, la raíz
+guardada en el índice, los recientes de CODE y las apps abiertas siguen a la
+carpeta nueva (CODE mantiene sus pestañas; ANÁLISIS reabre el proyecto). Si
+Windows no deja porque algo la usa (una terminal dentro, un archivo abierto en
+otro programa), no se toca nada y se explica; con un `.venv` dentro avisa de
+que `pip.exe` y `activate` guardan la ruta vieja. Si la carpeta se renombró en
+el Explorador, la biblioteca la encuentra sola (la hermana que tiene sus
+archivos; con dos copias iguales no adivina y ofrece «Reubicar…»).
+
+**Copiar rutas.** Un clic en la ruta de un proyecto (biblioteca o su página) la
+copia como la escribe Windows; en los archivos, el botón de eslabones, Ctrl+Mayús+C
+(sin nada elegido, la carpeta en la que estás), «Copiar la ruta relativa» y
+Alt+Mayús+C. El árbol de CODE tiene lo mismo en su clic derecho, más «Mostrar
+en el Explorador».
+
 ### Publicar una versión
 
 Las versiones se reparten como instalador en
@@ -393,6 +411,14 @@ con Ctrl+rueda o los botones, doble clic entre ajustar y 100 %, damero detrás
 de la transparencia, y medidas, peso y formato abajo. No se editan: guardar no
 hace nada y el puente se niega a escribirlas como texto.
 
+**Scripts de shell.** Los `.sh` y `.bash` salen en el árbol (también en un
+proyecto) con su icono y se abren como «Shell»: palabras de control y órdenes
+internas, comentarios (sin confundir `$#` o `${#lista[@]}` con uno), cadenas,
+`$VARIABLES` también dentro de comillas dobles (en simples no, como en bash),
+Ctrl+/ comenta con `#` y el esquema lista sus funciones (`nombre() {` y
+`function nombre`). No entran en el grafo: el índice los cuenta como archivos de
+construcción.
+
 **Autoguardado** opcional (icono de la barra): guarda 1,2 s después de
 dejar de teclear, la pestaña que sea aunque hayas cambiado a otra mientras
 esperaba.
@@ -510,6 +536,7 @@ temporales y, en `pruebas/_ventanas.py terminal`, con una PowerShell de verdad.
 | `Tab` / `Mayús+Tab` | indentar/desindentar (bloque, si hay selección) |
 | `Inicio` | al primer carácter no en blanco; otra vez, a la columna 0 |
 | `Ctrl+W` | cerrar pestaña |
+| `Ctrl+K`, `W` | cerrar todas las pestañas (clic derecho en una pestaña: las demás, las de la derecha, las guardadas, copiar su ruta) |
 | `Ctrl+Tab` / `Ctrl+Mayús+Tab` | siguiente / anterior pestaña |
 | `Ctrl+B` | mostrar/ocultar el árbol de archivos |
 | `Ctrl+Mayús+Ñ` | mostrar/ocultar la terminal |

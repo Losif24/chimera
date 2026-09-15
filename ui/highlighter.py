@@ -123,6 +123,12 @@ _KEYWORDS: dict[str, tuple[str, ...]] = {
         "false for if in module next nil not or redo rescue retry return "
         "self super then true undef unless until when while yield"
     ).split(),
+    # Shell: las palabras de control y las órdenes internas más usadas.
+    "Shell": (
+        "if then else elif fi for while until do done case esac in function "
+        "select return break continue exit echo printf read cd export local "
+        "readonly declare unset source set shift trap exec eval test true false"
+    ).split(),
 }
 
 #: El subconjunto de arriba que decide POR DÓNDE pasa la ejecución —el
@@ -140,6 +146,7 @@ _CONDITIONALS: dict[str, tuple[str, ...]] = {
     "Dart": "if else for while switch case break continue return do rethrow".split(),
     "PHP": "if else elseif for foreach while switch case break continue return do try catch".split(),
     "Ruby": "if else elsif for while until case when break next redo retry return unless".split(),
+    "Shell": "if then else elif fi for while until do done case esac select return break continue exit".split(),
 }
 
 
@@ -626,9 +633,47 @@ class CodeHighlighter(QSyntaxHighlighter):
         for m in self._MD_CODE.finditer(text):
             self.setFormat(m.start(), m.end() - m.start(), self._string)
 
+    # ── Shell ───────────────────────────────────────────────────────────────
+    # Tampoco es del indexador (el índice lo cuenta como archivo de
+    # construcción): comentarios, cadenas y variables con su pasada propia.
+    #: `#` sólo abre un comentario al empezar una palabra: `$#` o
+    #: `${#lista[@]}` no lo son. Las comillas simples no escapan nada.
+    _SH_TOKEN = re.compile(r"(?P<comentario>(?<![^\s;&|(])#[^\n]*)"
+                           r"|(?P<simple>'[^'\n]*'?)"
+                           r"|(?P<doble>\"(?:\\.|[^\"\\\n])*\"?)"
+                           r"|(?P<variable>\$(?:\{[^}\n]*\}|[A-Za-z_]\w*|[0-9@#?$!*-]))")
+    _SH_VARIABLE = re.compile(r"\$(?:\{[^}\n]*\}|[A-Za-z_]\w*|[0-9@#?$!*-])")
+
+    def _highlight_shell(self, text: str) -> None:
+        self.setCurrentBlockState(-1)
+        for m in self._CALL.finditer(text):                 # nombre() { … }
+            self.setFormat(m.start(1), m.end(1) - m.start(1), self._function)
+        for patron, formato in ((self._keywords, self._keyword), (self._conditionals, self._conditional)):
+            if patron is not None:
+                for m in patron.finditer(text):
+                    self.setFormat(m.start(), m.end() - m.start(), formato)
+        for m in self._NUMBER.finditer(text):
+            self.setFormat(m.start(), m.end() - m.start(), self._number)
+        for m in self._SH_TOKEN.finditer(text):
+            inicio, largo = m.start(), m.end() - m.start()
+            if m.group("comentario"):
+                self.setFormat(inicio, largo, self._comment)
+            elif m.group("simple"):
+                self.setFormat(inicio, largo, self._string)
+            elif m.group("doble"):
+                # Dentro de comillas dobles las variables se expanden: se ven.
+                self.setFormat(inicio, largo, self._string)
+                for v in self._SH_VARIABLE.finditer(m.group(0)):
+                    self.setFormat(inicio + v.start(), v.end() - v.start(), self._decorator)
+            else:
+                self.setFormat(inicio, largo, self._decorator)
+
     def highlightBlock(self, text: str) -> None:
         if self._markdown:
             self._highlight_markdown(text)
+            return
+        if self._language == "Shell":
+            self._highlight_shell(text)
             return
         # El orden decide quién gana cuando dos pasadas se pisan: `_CALL`
         # va primero porque "if (" también encaja con "identificador antes

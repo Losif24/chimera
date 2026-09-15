@@ -65,6 +65,13 @@ CodeEditor {
         case "openProject":
             codeEditor.openProject(m.name);
             break;
+        // Renombrados hechos en el launcher: las pestañas y el árbol siguen al archivo.
+        case "rutaMovida":
+            codeEditor.rutaMovida(m.de, m.a);
+            break;
+        case "proyectoMovido":
+            codeEditor.proyectoMovido(m);
+            break;
         case "quit":
             codeEditor.close();
             break;

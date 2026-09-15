@@ -229,6 +229,12 @@ class AnfitrionCode(QObject):
 
     def atender(self, mensaje: dict) -> None:
         cmd = mensaje.get("cmd")
+        if cmd in ("rutaMovida", "proyectoMovido"):
+            # Un aviso de otra app (renombrados): no abre ni despierta nada, sólo
+            # lo oyen las ventanas que ya hay.
+            for ventana in list(self.ventanas):
+                ventana.canal.messageReceived.emit(mensaje)
+            return
         if self.en_reserva:
             self._despertar(mensaje)
             return

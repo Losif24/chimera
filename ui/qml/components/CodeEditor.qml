@@ -97,7 +97,8 @@ ApplicationWindow {
         } else if (root.visibility === Window.Minimized) {
             root.showNormal();
         }
-        root.raise();
+        // Sin pantalla (pruebas, capturas) Qt no sabe traer al frente y lo avisa.
+        if (Qt.platform.pluginName !== "offscreen") root.raise();
         root.requestActivate();
     }
 
@@ -922,6 +923,7 @@ ApplicationWindow {
     // Como en VS Code: Ctrl+B esconde el explorador y deja el código a lo ancho.
     Shortcut { sequences: root.atajo("vista.arbol"); onActivated: root.sidebarOpen = !root.sidebarOpen }
     Shortcut { sequences: root.atajo("pestana.cerrar"); onActivated: root.closeTab(root.currentIndex) }
+    Shortcut { sequences: root.atajo("pestana.cerrarTodas"); onActivated: root.closeAllTabs() }
     // Los del menú Archivo, con las teclas de VS Code.
     Shortcut { sequences: root.atajo("archivo.nuevo"); onActivated: root.newUntitled() }
     Shortcut { sequences: root.atajo("archivo.nuevoEnCarpeta"); onActivated: if (!root._nothingOpen) root._newEntry("file") }
@@ -1153,6 +1155,84 @@ ApplicationWindow {
 
     function _currentFileRoot() { return root.standalone ? "" : root._projectRoot(); }
 
+    // ── renombrados hechos fuera (el launcher) ──────────────────────────────
+    //: `ruta` es `de` o está dentro: la misma bajo `a`. Si no, "". Sin mayúsculas (Windows).
+    function _bajo(ruta, de, a) {
+        var r = ruta.replace(/\\/g, "/").replace(/\/+$/, "");
+        var d = de.replace(/\\/g, "/").replace(/\/+$/, "");
+        if (r.toLowerCase() === d.toLowerCase()) return a.replace(/\\/g, "/");
+        if (r.toLowerCase().indexOf(d.toLowerCase() + "/") === 0) return a.replace(/\\/g, "/") + r.slice(d.length);
+        return "";
+    }
+    //: Un archivo o carpeta cambió de nombre en disco: las pestañas de dentro
+    //: siguen abiertas con la ruta nueva (sin releer: el contenido es el mismo).
+    function rutaMovida(de, a) {
+        var tocadas = 0;
+        for (var i = 0; i < openTabsModel.count; i++) {
+            var t = openTabsModel.get(i);
+            if (t.untitled) continue;
+            var raiz = (t.fileRoot || "").replace(/\\/g, "/");
+            var raizNueva = raiz ? root._bajo(raiz, de, a) : "";
+            if (raizNueva) {                     // se movió la raíz entera: lo relativo vale igual
+                openTabsModel.setProperty(i, "fileRoot", raizNueva);
+                tocadas++;
+                continue;
+            }
+            var absoluta = raiz && !/^([A-Za-z]:[\\/]|[\\/])/.test(t.path) ? raiz + "/" + t.path : t.path;
+            var nueva = root._bajo(absoluta, de, a);
+            if (!nueva) continue;
+            var ruta = raiz && nueva.toLowerCase().indexOf(raiz.toLowerCase() + "/") === 0 ? nueva.slice(raiz.length + 1) : nueva;
+            openTabsModel.setProperty(i, "path", ruta);
+            openTabsModel.setProperty(i, "language", app.languageForPath(nueva));
+            tocadas++;
+        }
+        var carpeta = root.standaloneRoot ? root._bajo(root.standaloneRoot, de, a) : "";
+        if (carpeta) {
+            root.standaloneRoot = carpeta;
+            root._rememberSession();
+        }
+        if (tocadas > 0 || carpeta) {
+            sidebar.reload();
+            root.refreshGit(true);
+        }
+    }
+    function proyectoMovido(m) {
+        var eraActual = !root.standalone && app.projects.current === m.viejo;
+        app.projects.movido(m.viejo, m.nuevo);
+        var movida = !!m.raizVieja && !!m.raizNueva
+                     && m.raizVieja.replace(/\\/g, "/").toLowerCase() !== m.raizNueva.replace(/\\/g, "/").toLowerCase();
+        if (movida)
+            root.rutaMovida(m.raizVieja, m.raizNueva);
+        else if (!root.standalone)
+            sidebar.reload();
+        if (eraActual) {
+            root._rememberSession();
+            if (m.viejo !== m.nuevo) root.flash("«" + m.viejo + "» ahora se llama «" + m.nuevo + "»");
+        }
+    }
+
+    //: La ruta de verdad de una fila del árbol: las carpetas (y los archivos de
+    //: un proyecto) van relativas a lo abierto; los de una carpeta suelta, absolutas.
+    function _rutaDeFila(ruta) {
+        if (/^([A-Za-z]:[\\/]|[\\/])/.test(ruta)) return ruta.replace(/\\/g, "/");
+        return root._openFolderPath() + (ruta ? "/" + ruta : "");
+    }
+    //: La ruta absoluta del archivo de una pestaña (las de un proyecto van relativas a su raíz).
+    function _rutaDePestana(indice) {
+        var t = openTabsModel.get(indice);
+        var raiz = (t.fileRoot || "").replace(/\\/g, "/");
+        return raiz && !/^([A-Za-z]:[\\/]|[\\/])/.test(t.path) ? raiz + "/" + t.path : t.path.replace(/\\/g, "/");
+    }
+    function copiarRutaDeFila(ruta, relativa) {
+        var absoluta = root._rutaDeFila(ruta);
+        var base = root._openFolderPath();
+        var texto = relativa && absoluta.toLowerCase().indexOf(base.toLowerCase() + "/") === 0
+                    ? absoluta.slice(base.length + 1) : absoluta;
+        if (Qt.platform.os === "windows") texto = texto.replace(/\//g, "\\");
+        app.copyText(texto);
+        root.flash((relativa ? "Ruta relativa copiada: " : "Ruta copiada: ") + texto);
+    }
+
     // Tras un renombrado que tocó `filePath`: si hay una pestaña abierta
     // con ese archivo, releerla del disco — si no, se quedaría enseñando
     // el nombre viejo hasta que alguien la cerrara y volviera a abrirla,
@@ -1215,6 +1295,60 @@ ApplicationWindow {
             return;
         }
         root._doCloseTab(index);
+    }
+
+    //: Cerrar varias de una vez (clic derecho en una pestaña): las que tengan
+    //: cambios se preguntan UNA vez, no una por pestaña.
+    function closeTabs(indices) {
+        var lista = indices.filter(function(i) { return i >= 0 && i < openTabsModel.count; })
+                           .sort(function(a, b) { return b - a; });
+        if (lista.length === 0) return;
+        var sucias = lista.filter(function(i) { return openTabsModel.get(i).dirty; }).length;
+        if (sucias > 0) {
+            root._pendingAction = {type: "tabs", indices: lista, dirty: sucias};
+            confirmDialog.open();
+            return;
+        }
+        root._doCloseTabs(lista);
+    }
+    function _indicesDe(filtro) {
+        var salida = [];
+        for (var i = 0; i < openTabsModel.count; i++) if (filtro(i)) salida.push(i);
+        return salida;
+    }
+    function closeAllTabs() { root.closeTabs(root._indicesDe(function() { return true; })); }
+    function closeOtherTabs(index) { root.closeTabs(root._indicesDe(function(i) { return i !== index; })); }
+    function closeTabsToRight(index) { root.closeTabs(root._indicesDe(function(i) { return i > index; })); }
+    function closeSavedTabs() { root.closeTabs(root._indicesDe(function(i) { return !openTabsModel.get(i).dirty; })); }
+    //: De la última a la primera: cerrar una no mueve las que quedan por cerrar.
+    function _doCloseTabs(lista) {
+        for (var k = 0; k < lista.length; k++) root._doCloseTab(lista[k]);
+    }
+    //: «Guardar y cerrar»: guarda las que tienen ruta; las «Sin título» se quedan
+    //: abiertas (necesitan «Guardar como») y también las que no se pudieron guardar.
+    function _guardarYCerrar(lista) {
+        var cerrar = [], quedan = 0;
+        for (var k = 0; k < lista.length; k++) {
+            var pane = editorRepeater.itemAt(lista[k]);
+            if (pane && pane.dirty) {
+                if (pane.untitled) { quedan++; continue; }
+                var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
+                if (!escrito.ok) {
+                    errorNote.text = "No se ha podido guardar " + pane.path + ": " + escrito.error;
+                    quedan++;
+                    continue;
+                }
+                pane.dirty = false;
+                pane.diskStamp = escrito.stamp || "";
+                pane.diskConflict = false;
+            }
+            cerrar.push(lista[k]);
+        }
+        root._doCloseTabs(cerrar);
+        root.refreshGit(true);
+        if (quedan > 0)
+            root.flash(quedan === 1 ? "Una pestaña sigue abierta: sin título o no se pudo guardar"
+                                    : quedan + " pestañas siguen abiertas: sin título o no se pudieron guardar");
     }
 
     function _doCloseTab(index) {
@@ -1734,6 +1868,12 @@ ApplicationWindow {
                             hint: root.textoAtajo("pestana.cerrar")
                             enabled: openTabsModel.count > 0
                             onTriggered: root.closeTab(root.currentIndex)
+                        }
+                        MenuAction {
+                            text: "Cerrar todas las pestañas"
+                            hint: root.textoAtajo("pestana.cerrarTodas")
+                            enabled: openTabsModel.count > 0
+                            onTriggered: root.closeAllTabs()
                         }
                         MenuAction { text: "Cerrar carpeta"; hint: root.textoAtajo("carpeta.cerrar"); enabled: !root._nothingOpen; onTriggered: root.closeFolder() }
                         MenuAction { text: "Cerrar ventana"; hint: "Alt+F4"; onTriggered: root.close() }
@@ -2547,6 +2687,55 @@ ApplicationWindow {
                     }
                 }
 
+                //: El de una pestaña: cerrar esa, las demás, las de la derecha, las
+                //: guardadas o todas, y su ruta. No cambia de pestaña (como VS Code).
+                ThemedMenu {
+                    id: pestanaMenu
+                    property int indice: -1
+                    readonly property var datos: indice >= 0 && indice < openTabsModel.count ? openTabsModel.get(indice) : null
+
+                    MenuAction {
+                        text: "Cerrar"
+                        hint: root.textoAtajo("pestana.cerrar")
+                        onTriggered: root.closeTab(pestanaMenu.indice)
+                    }
+                    MenuAction {
+                        text: "Cerrar las demás"
+                        enabled: openTabsModel.count > 1
+                        onTriggered: root.closeOtherTabs(pestanaMenu.indice)
+                    }
+                    MenuAction {
+                        text: "Cerrar las de la derecha"
+                        enabled: pestanaMenu.indice >= 0 && pestanaMenu.indice < openTabsModel.count - 1
+                        onTriggered: root.closeTabsToRight(pestanaMenu.indice)
+                    }
+                    MenuAction {
+                        text: "Cerrar las guardadas"
+                        onTriggered: root.closeSavedTabs()
+                    }
+                    MenuAction {
+                        text: "Cerrar todas"
+                        hint: root.textoAtajo("pestana.cerrarTodas")
+                        onTriggered: root.closeAllTabs()
+                    }
+                    MenuLine {}
+                    MenuAction {
+                        text: "Copiar la ruta"
+                        enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
+                        onTriggered: root.copiarRutaDeFila(root._rutaDePestana(pestanaMenu.indice), false)
+                    }
+                    MenuAction {
+                        text: "Copiar la ruta relativa"
+                        enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
+                        onTriggered: root.copiarRutaDeFila(root._rutaDePestana(pestanaMenu.indice), true)
+                    }
+                    MenuAction {
+                        text: "Mostrar en el Explorador"
+                        enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
+                        onTriggered: app.revealInExplorer(root._rutaDePestana(pestanaMenu.indice))
+                    }
+                }
+
                 ThemedMenu {
                     id: sidebarFileMenu
                     property string targetPath: ""
@@ -2587,6 +2776,19 @@ ApplicationWindow {
                         text: "Abrir terminal aquí"
                         onTriggered: root.openTerminalAt(sidebarFileMenu.targetPath,
                                                          sidebarFileMenu.targetIsFolder)
+                    }
+                    MenuLine {}
+                    MenuItem {
+                        text: "Copiar la ruta"
+                        onTriggered: root.copiarRutaDeFila(sidebarFileMenu.targetPath, false)
+                    }
+                    MenuItem {
+                        text: "Copiar la ruta relativa"
+                        onTriggered: root.copiarRutaDeFila(sidebarFileMenu.targetPath, true)
+                    }
+                    MenuItem {
+                        text: "Mostrar en el Explorador"
+                        onTriggered: app.revealInExplorer(root._rutaDeFila(sidebarFileMenu.targetPath))
                     }
                 }
             }
@@ -2708,10 +2910,13 @@ ApplicationWindow {
                                 id: tabMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                                acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                                 onClicked: function(mouse) {
                                     if (mouse.button === Qt.MiddleButton) root.closeTab(index);
-                                    else root.currentIndex = index;
+                                    else if (mouse.button === Qt.RightButton) {
+                                        pestanaMenu.indice = index;
+                                        pestanaMenu.popup(tab, mouse.x, mouse.y);   // donde se hizo clic, no donde crea Qt que está el ratón
+                                    } else root.currentIndex = index;
                                 }
                             }
                             ToolTip.visible: tabMouse.containsMouse
@@ -4320,10 +4525,14 @@ ApplicationWindow {
 
     Dialog {
         id: confirmDialog
+        //: Cerrar pestañas deja además guardar; cerrar la ventana o la carpeta, no.
+        readonly property bool conGuardar: root._pendingAction !== null
+                                           && (root._pendingAction.type === "tab" || root._pendingAction.type === "tabs")
         anchors.centerIn: parent
         modal: true
-        width: 380
+        width: conGuardar ? 560 : 380
         title: "Hay cambios sin guardar"
+        header: CabeceraDialogo { texto: confirmDialog.title }
         padding: theme.space_3
 
         background: Rectangle {
@@ -4339,6 +4548,11 @@ ApplicationWindow {
                 if (action.type === "tab") {
                     return "Se van a perder los cambios de "
                         + openTabsModel.get(action.index).path + " si sigues.";
+                }
+                if (action.type === "tabs") {
+                    return (action.dirty === 1 ? "Una de las pestañas que se cierran tiene cambios sin guardar."
+                                               : action.dirty + " de las pestañas que se cierran tienen cambios sin guardar.")
+                        + " Guárdalos o descártalos.";
                 }
                 var n = root._dirtyCount();
                 return n === 1
@@ -4383,6 +4597,8 @@ ApplicationWindow {
                         if (!action) return;
                         if (action.type === "tab") {
                             root._doCloseTab(action.index);
+                        } else if (action.type === "tabs") {
+                            root._doCloseTabs(action.indices);
                         } else if (action.type === "closeFolder") {
                             root._doCloseFolder();
                         } else {
@@ -4400,6 +4616,20 @@ ApplicationWindow {
                         }
                     }
                 }
+                IconButton {
+                    visible: confirmDialog.conGuardar
+                    width: 168
+                    iconName: "save"
+                    text: "Guardar y cerrar"
+                    accent: true
+                    onClicked: {
+                        confirmDialog.close();
+                        var action = root._pendingAction;
+                        root._pendingAction = null;
+                        if (!action) return;
+                        root._guardarYCerrar(action.type === "tab" ? [action.index] : action.indices);
+                    }
+                }
             }
         }
     }
@@ -4411,6 +4641,7 @@ ApplicationWindow {
         modal: true
         width: 420
         title: "Apariencia del editor"
+        header: CabeceraDialogo { texto: colorsDialog.title }
         padding: theme.space_3
 
         background: Rectangle {
@@ -4577,6 +4808,7 @@ ApplicationWindow {
         modal: true
         width: 460
         title: "Renombrar «" + renameDialog.wordToRename + "»"
+        header: CabeceraDialogo { texto: renameDialog.title }
         padding: theme.space_3
 
         property string fromPath: ""
@@ -4773,6 +5005,7 @@ ApplicationWindow {
         modal: true
         width: 480
         title: "Mover «" + (moveDialog.targetPath ? moveDialog.targetPath.split("/").pop() : "") + "»"
+        header: CabeceraDialogo { texto: moveDialog.title }
         padding: theme.space_3
 
         property string targetPath: ""
@@ -4978,6 +5211,7 @@ ApplicationWindow {
         modal: true
         width: 380
         title: newEntryDialog.mode === "folder" ? "Nueva carpeta" : "Nuevo archivo"
+        header: CabeceraDialogo { texto: newEntryDialog.title }
         padding: theme.space_3
 
         property string mode: "file"          // "file" | "folder"
@@ -5091,6 +5325,7 @@ ApplicationWindow {
         modal: true
         width: 420
         title: "Comandos rápidos"
+        header: CabeceraDialogo { texto: manageCommandsDialog.title }
         padding: theme.space_3
 
         property var commands: []

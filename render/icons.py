@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QTransform
 
 GRID = 24.0
 Draw = Callable[[QPainterPath], None]
@@ -291,6 +291,15 @@ def _cycle(p: QPainterPath) -> None:
     p.moveTo(6.5, 4.5)
     p.lineTo(4.5, 8.5)
     p.lineTo(9, 9.5)
+
+
+def _link(p: QPainterPath) -> None:
+    """Dos eslabones: «copiar la ruta» (el de copiar ya es copiar el archivo)."""
+    giro = QTransform().translate(12, 12).rotate(-45)
+    for x in (-8.5, -1.5):
+        eslabon = QPainterPath()
+        eslabon.addRoundedRect(QRectF(x, -3.4, 10, 6.8), 3.4, 3.4)
+        p.addPath(giro.map(eslabon))
 
 
 def _external(p: QPainterPath) -> None:
@@ -577,7 +586,7 @@ ICONS: dict[str, Draw] = {
     "win-minimize": _win_minimize, "win-maximize": _win_maximize,
     "win-restore": _win_restore, "panel-left": _panel_left,
     "panel-bottom": _panel_bottom, "panel-right": _panel_right,
-    "expand": _expand, "compress": _compress,
+    "expand": _expand, "compress": _compress, "link": _link,
     "scatter": _scatter, "share": _share, "histogram": _histogram,
 }
 

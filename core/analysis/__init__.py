@@ -50,9 +50,12 @@ __all__ = ["ProjectView", "DependencyGraph", "Architecture", "Violation",
 class ProjectView:
     """Un proyecto indexado, con todo lo deducible a mano y calculado una vez."""
 
-    def __init__(self, repo: Repository, name: str = ""):
+    def __init__(self, repo: Repository, name: str = "", root: Path | None = None):
         self.repo = repo
         self.name = name or Path(repo.root()).name
+        if root is not None:
+            # La del registro: la carpeta pudo renombrarse después de indexar.
+            self.__dict__["root"] = Path(root)
 
     # ── lo básico ───────────────────────────────────────────────────────────
     @cached_property

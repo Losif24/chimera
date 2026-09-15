@@ -65,6 +65,8 @@ def _lang_icon_url(lang: str) -> str:
     """
     if lang == _IMAGEN:
         return _IMAGEN_ICONO
+    if lang == "Shell":
+        return "image://icono/terminal/89E051"          # el verde con el que GitHub marca Shell
     name = LANG_ICONS.get(lang) or _DOC_ICONS.get(lang)
     if not name:
         return ""
@@ -75,7 +77,7 @@ def _lang_icon_url(lang: str) -> str:
 #: Documentos que CODE enseña y abre aunque el indexador no los lea: fuera de
 #: `langs` a propósito, para que un README no entre en el grafo ni en los
 #: informes del análisis.
-_DOC_LANGS = {".md": "Markdown", ".markdown": "Markdown"}
+_DOC_LANGS = {".md": "Markdown", ".markdown": "Markdown", ".sh": "Shell", ".bash": "Shell"}
 _DOC_EXTS = frozenset(_DOC_LANGS)
 _DOC_ICONS = {"Markdown": "markdown"}
 
@@ -229,7 +231,7 @@ class Session(QObject):
             return False
         if project.name not in self._open:
             repo = Repository(project.db_path)
-            self._open[project.name] = (repo, ProjectView(repo, project.name))
+            self._open[project.name] = (repo, ProjectView(repo, project.name, project.root_path))
         self._touch(project.name)
         self._name = project.name
         self._trim()
@@ -388,6 +390,17 @@ class ProjectsBridge(QObject):
         # vaciaba, que es exactamente lo que uno no quiere ver después de
         # pulsar «reindexar» sobre el proyecto que está mirando.
         self._start(project.root_path, project.name)
+
+    @Slot(str, str)
+    def movido(self, viejo: str, nuevo: str) -> None:
+        """Otro proceso renombró o reubicó un proyecto: se suelta lo que había
+        abierto con los datos viejos y, si era el activo, se abre de nuevo."""
+        era_actual = viejo == self._session.name
+        self._session.drop(viejo)
+        self._session.drop(nuevo)
+        self.listChanged.emit()
+        if era_actual and nuevo:
+            self.open(nuevo)
 
     @Slot(str)
     def forget(self, name: str) -> None:
@@ -1249,10 +1262,9 @@ class Bridge(QObject):
         import subprocess
         import sys
 
-        view = self.session.view
-        if view is None or not path:
+        absolute = self._resolve_editable_path(path)
+        if absolute is None:
             return
-        absolute = view.root / path
         try:
             if sys.platform == "win32":
                 subprocess.Popen(["explorer", "/select,", str(absolute)])
@@ -1795,8 +1807,11 @@ class Bridge(QObject):
         forma de reconocer una función: si las dos difirieran, el esquema
         diría una cosa y «ir a definición» otra sobre el mismo archivo.
         """
-        if path and Path(path).suffix.lower() in _DOC_EXTS:
+        lenguaje = _DOC_LANGS.get(Path(path).suffix.lower(), "") if path else ""
+        if lenguaje == "Markdown":
             return self._markdown_headings(path)
+        if lenguaje == "Shell":
+            return self._shell_functions(path)
         view = self.session.view
         if view is not None and path:
             indexed = view.repo.symbols(path)
@@ -1804,6 +1819,23 @@ class Bridge(QObject):
                 return [{"name": s.name, "kind": s.kind, "line": s.line,
                          "sig": s.sig} for s in indexed]
         return self._scanned_symbols(path)
+
+    #: `nombre() {` o `function nombre {`: las dos formas de declarar una función en shell.
+    _SH_FUNCION = re.compile(r"^\s*(?:function\s+([A-Za-z_][\w.:-]*)\s*(?:\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*\{?")
+
+    def _shell_functions(self, path: str) -> list:
+        """El esquema de un script de shell: sus funciones."""
+        absolute = self._resolve_editable_path(path)
+        try:
+            lines = absolute.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, AttributeError):
+            return []
+        out = []
+        for number, line in enumerate(lines, start=1):
+            match = self._SH_FUNCION.match(line)
+            if match:
+                out.append({"name": match.group(1) or match.group(2), "kind": "función", "line": number, "sig": ""})
+        return out
 
     _MD_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
     _MD_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -1943,7 +1975,7 @@ class Bridge(QObject):
         for spec in REGISTRY:
             if spec.name == language:
                 return spec.line_comment or ""
-        return ""
+        return "#" if language == "Shell" else ""
 
     @Slot(result="QVariantList")
     def projectFiles(self) -> list:
@@ -1962,7 +1994,7 @@ class Bridge(QObject):
                  "roleColor": ROLE_COLORS.get(row.role, "#5E5E66"),
                  "langIcon": _lang_icon_url(row.lang)}
                 for row in view.files]
-        # Los .md no están en el índice (ver `_DOC_LANGS`): se buscan en disco
+        # Los .md y .sh no están en el índice (ver `_DOC_LANGS`): se buscan en disco
         # con la misma poda, y van con ruta relativa como las filas del índice.
         for file_path in walk(view.root, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS):
             if file_path.suffix.lower() not in _DOC_EXTS | _IMAGE_EXTS:

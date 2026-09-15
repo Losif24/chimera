@@ -65,7 +65,7 @@ ApplicationWindow {
 
     function _present() {
         if (window.visibility === Window.Minimized || !window.visible) window.showMaximized();
-        window.raise();
+        if (Qt.platform.pluginName !== "offscreen") window.raise();  // sin pantalla no existe «al frente»
         window.requestActivate();
     }
 
@@ -102,6 +102,12 @@ ApplicationWindow {
             window._present();
             break;
         }
+        case "proyectoMovido":
+            // Renombrado o reubicado en el launcher: el índice abierto se suelta y se reabre.
+            app.projects.movido(m.viejo, m.nuevo);
+            if (m.viejo !== m.nuevo && app.projects.current === m.nuevo)
+                window.flash("«" + m.viejo + "» ahora se llama «" + m.nuevo + "»");
+            break;
         case "addProject":
             window._present();
             projectBar.openAddProjectDialog();

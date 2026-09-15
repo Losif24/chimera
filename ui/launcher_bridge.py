@@ -54,6 +54,8 @@ class LauncherBridge(QObject):
         self._hub = hub
         self._running = {role: False for role in APPS}
         self._launching: dict[str, float] = {}
+        #: Proyectos sin carpeta ya buscados en esta sesión (nombre, ruta): una vez cada uno.
+        self._buscadas: set[tuple[str, str]] = set()
         self._inicio = time.monotonic()
         self._ultima_reserva = -1e9
         self._poll = QTimer(self)
@@ -146,6 +148,7 @@ class LauncherBridge(QObject):
     # ── biblioteca ──────────────────────────────────────────────────────────
     @Slot(result="QVariantList")
     def projects(self) -> list:
+        self._reubicar_perdidos()
         out = []
         for p in registry.all_projects():
             out.append({
@@ -222,7 +225,13 @@ class LauncherBridge(QObject):
 
     @Slot(str, str, str, result="QVariantMap")
     def renameEntry(self, raiz: str, rel: str, nuevo: str) -> dict:
-        return self._intentar(lambda: {"rel": archivos.renombrar(raiz, rel, nuevo)})
+        resultado = self._intentar(lambda: {"rel": archivos.renombrar(raiz, rel, nuevo)})
+        if resultado["ok"]:
+            # CODE con ese archivo (o algo de esa carpeta) abierto sigue en su sitio nuevo.
+            base = Path(raiz)
+            self._avisar_apps({"cmd": "rutaMovida", "de": str(base / rel), "a": str(base / resultado["rel"])},
+                              ("code",))
+        return resultado
 
     @Slot(str, str, str, bool, result="QVariantMap")
     def createEntry(self, raiz: str, rel_carpeta: str, nombre: str, carpeta: bool) -> dict:
@@ -302,27 +311,98 @@ class LauncherBridge(QObject):
         threading.Thread(target=correr, daemon=True).start()
 
     # ── gestionar proyectos ─────────────────────────────────────────────────
-    @Slot(str, str, result=str)
-    def renameProject(self, viejo: str, nuevo: str) -> str:
-        """`""` si todo fue bien; si no, por qué."""
-        try:
-            if registry.rename(viejo, nuevo) is None:
-                return "Ese proyecto ya no está en la biblioteca."
-        except ValueError as error:
-            return str(error)
-        prefs = _load_launcher_prefs()
+    @Slot(str, str, bool, result="QVariantMap")
+    def renameProject(self, viejo: str, nuevo: str, carpeta: bool) -> dict:
+        """El nombre en la biblioteca y, con `carpeta`, también el de la carpeta
+        en disco (Explorador, Propiedades, terminal: en todas partes).
+
+        Primero el disco: si Windows no deja, no se ha tocado nada. Si después
+        fallara el registro, la carpeta vuelve a su nombre."""
         nuevo = nuevo.strip()
+        proyecto = registry.get(viejo)
+        if proyecto is None:
+            return {"ok": False, "error": "Ese proyecto ya no está en la biblioteca."}
+        if nuevo != viejo and any(p.name.lower() == nuevo.lower() for p in registry.all_projects() if p.name != viejo):
+            return {"ok": False, "error": f"Ya hay un proyecto llamado «{nuevo}»."}
+        raiz_vieja = proyecto.root_path
+        raiz_nueva = raiz_vieja
+        if carpeta and raiz_vieja.is_dir() and raiz_vieja.name != nuevo:
+            try:
+                raiz_nueva = archivos.renombrar_raiz(raiz_vieja, nuevo)
+            except (OSError, ValueError) as error:
+                return {"ok": False, "error": str(error)}
+        movida = raiz_nueva != raiz_vieja
+        try:
+            if registry.rename(viejo, nuevo, raiz_nueva if movida else None) is None:
+                raise ValueError("Ese proyecto ya no está en la biblioteca.")
+        except (OSError, ValueError) as error:
+            if movida:
+                try:
+                    raiz_nueva.rename(raiz_vieja)
+                except OSError:
+                    pass
+            return {"ok": False, "error": str(error)}
+        self._proyecto_movido(viejo, nuevo, raiz_vieja, raiz_nueva)
+        aviso = ""
+        venv = archivos.entorno_virtual(raiz_nueva) if movida else ""
+        if venv:
+            aviso = (f"Tiene un entorno virtual ({venv}): python sigue funcionando, pero pip.exe y activate "
+                     "guardan la ruta vieja; si fallan, vuelve a crearlo.")
+        return {"ok": True, "error": "", "name": nuevo, "root": str(raiz_nueva), "carpeta": movida, "aviso": aviso}
+
+    def _proyecto_movido(self, viejo: str, nuevo: str, raiz_vieja: Path, raiz_nueva: Path) -> None:
+        """Lo que recuerda rutas o nombres (recientes de CODE, última sesión) y
+        las apps abiertas, al día con el nombre y la carpeta nuevos."""
+        prefs = _load_launcher_prefs()
+        vieja = os.path.normcase(str(raiz_vieja))
+
+        def mover(ruta: str) -> str:
+            normal = os.path.normcase(str(Path(ruta)))
+            if normal == vieja or normal.startswith(vieja + os.sep):
+                return str(raiz_nueva) + str(Path(ruta))[len(str(raiz_vieja)):]
+            return ruta
+
         for entrada in prefs.get("recentCode", []):
-            if isinstance(entrada, dict) and entrada.get("kind") == "project" and entrada.get("value") == viejo:
+            if not isinstance(entrada, dict):
+                continue
+            if entrada.get("kind") == "project" and entrada.get("value") == viejo:
                 entrada["value"] = nuevo
+            elif entrada.get("kind") == "folder" and entrada.get("value"):
+                entrada["value"] = mover(entrada["value"])
         if prefs.get("lastCodeKind") == "project" and prefs.get("lastCodeValue") == viejo:
             prefs["lastCodeValue"] = nuevo
+        elif prefs.get("lastCodeKind") == "folder" and prefs.get("lastCodeValue"):
+            prefs["lastCodeValue"] = mover(prefs["lastCodeValue"])
         try:
             _save_launcher_prefs(prefs)
         except OSError:
             pass
+        self._avisar_apps({"cmd": "proyectoMovido", "viejo": viejo, "nuevo": nuevo,
+                           "raizVieja": str(raiz_vieja), "raizNueva": str(raiz_nueva)})
         self.libraryChanged.emit()
-        return ""
+
+    @staticmethod
+    def _avisar_apps(mensaje: dict, roles=APPS) -> None:
+        for rol in roles:
+            if ipc.is_running(rol):
+                ipc.deliver(rol, mensaje)
+
+    def _reubicar_perdidos(self) -> None:
+        """Un proyecto cuya carpeta se renombró fuera de Chimera (en el
+        Explorador) se vuelve a encontrar solo, si su hermana tiene sus archivos."""
+        for proyecto in registry.all_projects():
+            clave = (proyecto.name, proyecto.root)
+            if proyecto.root_ok or clave in self._buscadas:
+                continue
+            self._buscadas.add(clave)
+            nueva = registry.buscar_carpeta_movida(proyecto)
+            if nueva is None or registry.relocate(proyecto.name, nueva) is None:
+                continue
+            vieja = proyecto.root_path
+            texto = f"«{proyecto.name}» estaba en {nueva}: la biblioteca ya apunta ahí."
+            # Fuera de esta llamada: `libraryChanged` vuelve a pedir la lista.
+            QTimer.singleShot(0, lambda n=proyecto.name, v=vieja, r=nueva, t=texto: (
+                self._proyecto_movido(n, n, v, r), self.notice.emit(t)))
 
     @Slot(str)
     def deleteProject(self, nombre: str) -> None:
@@ -352,9 +432,18 @@ class LauncherBridge(QObject):
     @Slot(str, str, result=bool)
     def relocateProject(self, nombre: str, carpeta_url: str) -> bool:
         ruta = _local_path(carpeta_url)
-        hecho = ruta is not None and registry.relocate(nombre, ruta) is not None
-        self.libraryChanged.emit()
+        anterior = registry.get(nombre)
+        hecho = ruta is not None and anterior is not None and registry.relocate(nombre, ruta) is not None
+        if hecho:
+            self._proyecto_movido(nombre, nombre, anterior.root_path, Path(ruta).resolve())
+        else:
+            self.libraryChanged.emit()
         return hecho
+
+    @Slot(str, result=str)
+    def rutaNativa(self, ruta: str) -> str:
+        """La ruta como la escribe Windows (barras invertidas), para copiarla."""
+        return str(Path(ruta)) if ruta else ""
 
     @Slot(str, str)
     def saveProjectCopy(self, nombre: str, destino_url: str) -> None:

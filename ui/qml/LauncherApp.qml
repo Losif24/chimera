@@ -86,6 +86,35 @@ ApplicationWindow {
         win.page = "project";
     }
 
+    //: Al portapapeles como la escribe Windows (con «\»), y dicha en el aviso.
+    function copiarRuta(ruta, etiqueta) {
+        var nativa = app.rutaNativa(ruta);
+        app.copyText(nativa);
+        win.notify((etiqueta || "Ruta copiada") + ": " + nativa);
+    }
+
+    //: Renombrar un proyecto: en la biblioteca y, marcado de entrada, también su
+    //: carpeta en disco (lo que se ve en el Explorador y en Propiedades).
+    function pedirRenombrarProyecto(info) {
+        if (!info) return;
+        var viejo = info.name;
+        var carpeta = info.exists ? info.root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
+        nombreDialog.pedir("Renombrar el proyecto", viejo, function(nuevo, conCarpeta) {
+            var r = app.renameProject(viejo, nuevo, conCarpeta);
+            if (!r.ok) { win.notify(r.error); return; }
+            if (win.proyectoSel === viejo) win.proyectoSel = r.name;
+            win.refreshLibrary();
+            if (win.page === "project") paginaProyecto.recargar();
+            win.notify((r.carpeta ? "«" + viejo + "» → «" + r.name + "», también en disco: " + r.root
+                                  : "«" + viejo + "» ahora se llama «" + r.name + "».")
+                       + (r.aviso ? "  " + r.aviso : ""));
+        }, carpeta);
+    }
+    function pedirReubicar(nombre) {
+        reubicarDialog.nombre = nombre;
+        reubicarDialog.open();
+    }
+
     // ── abrir ───────────────────────────────────────────────────────────────
     //: Qué apps arrancó ESTE launcher y aún no han dicho «lista».
     property var _awaiting: ({})
@@ -128,7 +157,7 @@ ApplicationWindow {
 
     function _present() {
         if (win.visibility === Window.Minimized || !win.visible) win.showNormal();
-        win.raise();
+        if (Qt.platform.pluginName !== "offscreen") win.raise();     // sin pantalla no existe «al frente»
         win.requestActivate();
     }
 
@@ -1022,7 +1051,13 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: win.abrirProyecto(row.modelData.name)
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: function(ev) {
+                                        if (ev.button === Qt.RightButton) {
+                                            bibliotecaMenu.info = row.modelData;
+                                            bibliotecaMenu.popup();
+                                        } else win.abrirProyecto(row.modelData.name);
+                                    }
                                 }
                                 RowLayout {
                                     anchors.fill: parent
@@ -1043,13 +1078,42 @@ ApplicationWindow {
                                                 font.pixelSize: 11
                                             }
                                         }
-                                        Text {
+                                        //: La ruta: un clic la copia (el icono sale al pasar por encima).
+                                        Item {
                                             Layout.fillWidth: true
-                                            text: row.modelData.root
-                                            color: "#8A806F"
-                                            font.family: theme.ui
-                                            font.pixelSize: 11
-                                            elide: Text.ElideMiddle
+                                            implicitHeight: rutaFila.implicitHeight
+                                            Row {
+                                                id: rutaFila
+                                                width: parent.width
+                                                spacing: 6
+                                                Text {
+                                                    id: rutaTexto
+                                                    width: Math.min(implicitWidth, rutaFila.width - 18)
+                                                    text: row.modelData.root
+                                                    color: rutaRaton.containsMouse ? "#EDE6D8" : "#8A806F"
+                                                    font.family: theme.ui
+                                                    font.pixelSize: 11
+                                                    elide: Text.ElideMiddle
+                                                }
+                                                Icon {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    name: "copy"
+                                                    size: 11
+                                                    tint: win.apps.analysis.accent
+                                                    opacity: rutaRaton.containsMouse ? 1 : (rowMouse.containsMouse ? 0.45 : 0)
+                                                }
+                                            }
+                                            MouseArea {
+                                                id: rutaRaton
+                                                width: rutaTexto.width + 18
+                                                height: parent.height
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: win.copiarRuta(row.modelData.root)
+                                                ToolTip.visible: containsMouse
+                                                ToolTip.delay: 500
+                                                ToolTip.text: "Copiar la ruta"
+                                            }
                                         }
                                     }
                                     Text {
@@ -1068,10 +1132,24 @@ ApplicationWindow {
                                         Layout.preferredWidth: 170
                                         elide: Text.ElideRight
                                     }
-                                    ActionButton { label: "ANÁLISIS"; enabled: row.modelData.exists; onClicked: win.openApp("analysis", { cmd: "openProject", name: row.modelData.name }) }
-                                    ActionButton { label: "CODE"; enabled: row.modelData.exists; onClicked: win.openApp("code", { cmd: "openProject", name: row.modelData.name }) }
+                                    ActionButton { label: "ANÁLISIS"; visible: row.modelData.exists; onClicked: win.openApp("analysis", { cmd: "openProject", name: row.modelData.name }) }
+                                    ActionButton { label: "CODE"; visible: row.modelData.exists; onClicked: win.openApp("code", { cmd: "openProject", name: row.modelData.name }) }
+                                    //: Sin carpeta: lo útil es decir dónde está, no dos botones apagados.
+                                    ActionButton { label: "Reubicar…"; visible: !row.modelData.exists; onClicked: win.pedirReubicar(row.modelData.name) }
                                 }
                             }
+                        }
+                        ThemedMenu {
+                            id: bibliotecaMenu
+                            property var info: ({})
+                            menuWidth: 250
+                            itemHeight: 28
+                            ThemedMenuItem { text: "Abrir"; onTriggered: win.abrirProyecto(bibliotecaMenu.info.name) }
+                            ThemedMenuItem { text: "Copiar la ruta"; onTriggered: win.copiarRuta(bibliotecaMenu.info.root) }
+                            ThemedMenuItem { text: "Mostrar en el Explorador"; enabled: !!bibliotecaMenu.info.exists; onTriggered: app.revealInExplorer(bibliotecaMenu.info.root) }
+                            MenuLine {}
+                            ThemedMenuItem { text: "Renombrar…"; onTriggered: win.pedirRenombrarProyecto(bibliotecaMenu.info) }
+                            ThemedMenuItem { text: "Reubicar la carpeta…"; onTriggered: win.pedirReubicar(bibliotecaMenu.info.name) }
                         }
                         Text {
                             visible: libraryList.count === 0
@@ -1453,10 +1531,21 @@ ApplicationWindow {
                                 Text {
                                     Layout.fillWidth: true
                                     text: paginaProyecto.p ? paginaProyecto.p.root : ""
-                                    color: "#8A806F"
+                                    color: raizRaton.containsMouse ? win.accentColor : "#8A806F"
                                     elide: Text.ElideMiddle
                                     font.family: theme.ui
                                     font.pixelSize: 11
+                                    MouseArea {
+                                        id: raizRaton
+                                        width: Math.min(parent.implicitWidth, parent.width)
+                                        height: parent.height
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: win.copiarRuta(paginaProyecto.p.root, "Ruta del proyecto copiada")
+                                        ToolTip.visible: containsMouse
+                                        ToolTip.delay: 500
+                                        ToolTip.text: "Copiar la ruta del proyecto"
+                                    }
                                 }
                                 Text {
                                     text: paginaProyecto.p ? paginaProyecto.p.files + " archivos · "
@@ -1504,7 +1593,7 @@ ApplicationWindow {
                                     font.family: theme.ui
                                     font.pixelSize: 12
                                 }
-                                ActionButton { label: "Reubicar…"; onClicked: reubicarDialog.open() }
+                                ActionButton { label: "Reubicar…"; onClicked: win.pedirReubicar(paginaProyecto.p.name) }
                                 ActionButton { label: "Quitar"; onClicked: paginaProyecto.pedirQuitar() }
                             }
                         }
@@ -1648,6 +1737,7 @@ ApplicationWindow {
                                             model: [
                                                 { icono: entrada.modelData.dir ? "chevron-right" : "code", tip: entrada.modelData.dir ? "Entrar" : "Abrir sólo este archivo en CODE", accion: "abrir" },
                                                 { icono: "copy", tip: "Copiar (para pegar aquí o en el Explorador)", accion: "copiar" },
+                                                { icono: "link", tip: "Copiar la ruta  (Ctrl+Mayús+C)", accion: "ruta" },
                                                 { icono: "trash", tip: "Mandar a la Papelera", accion: "borrar" },
                                                 { icono: "more", tip: "Más", accion: "mas" }
                                             ]
@@ -1668,6 +1758,7 @@ ApplicationWindow {
                                                         var e = entrada.modelData;
                                                         if (modelData.accion === "abrir") paginaProyecto.abrir(e);
                                                         else if (modelData.accion === "copiar") { app.copyPaths([paginaProyecto.ruta(e.rel)]); win.notify("Copiado «" + e.name + "»."); }
+                                                        else if (modelData.accion === "ruta") win.copiarRuta(paginaProyecto.ruta(e.rel));
                                                         else if (modelData.accion === "borrar") paginaProyecto.pedirBorrar(e);
                                                         else { entradaMenu.entrada = e; entradaMenu.popup(); }
                                                     }
@@ -1687,7 +1778,9 @@ ApplicationWindow {
                         }
                         Text {
                             visible: paginaProyecto.p !== null && paginaProyecto.p.exists && listaArchivos.count > 0
-                            text: "Doble clic abre (un archivo, sólo él en CODE)  ·  clic derecho: más  ·  F2 renombrar  ·  Supr a la Papelera  ·  Ctrl+C / Ctrl+V"
+                            text: "Doble clic abre (un archivo, sólo él en CODE)  ·  clic derecho: más  ·  F2 renombrar  ·  Supr a la Papelera  ·  Ctrl+C / Ctrl+V  ·  Ctrl+Mayús+C copia la ruta"
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                             color: "#5E5549"
                             font.family: theme.ui
                             font.pixelSize: 11
@@ -1711,6 +1804,22 @@ ApplicationWindow {
                         onActivated: { app.copyPaths([paginaProyecto.ruta(paginaProyecto.seleccion)]); win.notify("Copiado «" + paginaProyecto.elegida.name + "»."); }
                     }
                     Shortcut { sequences: [StandardKey.Paste]; enabled: paginaProyecto.teclado && paginaProyecto.p !== null && paginaProyecto.p.exists; onActivated: app.pasteInto(paginaProyecto.p.root, paginaProyecto.carpeta) }
+                    //: Sin nada elegido, la carpeta en la que se está.
+                    Shortcut {
+                        sequence: "Ctrl+Shift+C"
+                        enabled: paginaProyecto.teclado && paginaProyecto.p !== null
+                        onActivated: win.copiarRuta(paginaProyecto.ruta(paginaProyecto.elegida !== null ? paginaProyecto.seleccion : paginaProyecto.carpeta))
+                    }
+                    Shortcut {
+                        sequence: "Alt+Shift+C"
+                        enabled: paginaProyecto.teclado && paginaProyecto.elegida !== null
+                        onActivated: paginaProyecto.copiarRelativa(paginaProyecto.seleccion)
+                    }
+                    function copiarRelativa(rel) {
+                        var texto = rel.replace(/\//g, "\\");
+                        app.copyText(texto);
+                        win.notify("Ruta relativa copiada: " + texto);
+                    }
                     Shortcut { sequence: "Backspace"; enabled: paginaProyecto.teclado && paginaProyecto.carpeta !== ""; onActivated: paginaProyecto.irA(paginaProyecto.carpeta.lastIndexOf("/") > 0 ? paginaProyecto.carpeta.substring(0, paginaProyecto.carpeta.lastIndexOf("/")) : "") }
 
                     function pedirBorrar(e) {
@@ -1749,7 +1858,8 @@ ApplicationWindow {
                         }
                         ThemedMenuItem { text: "Renombrar"; onTriggered: paginaProyecto.renombrando = entradaMenu.entrada.rel }
                         ThemedMenuItem { text: "Copiar"; onTriggered: { app.copyPaths([paginaProyecto.ruta(entradaMenu.entrada.rel)]); win.notify("Copiado «" + entradaMenu.entrada.name + "»."); } }
-                        ThemedMenuItem { text: "Copiar la ruta"; onTriggered: { app.copyText(paginaProyecto.ruta(entradaMenu.entrada.rel).replace(/\//g, "\\")); win.notify("Ruta copiada."); } }
+                        ThemedMenuItem { text: "Copiar la ruta"; onTriggered: win.copiarRuta(paginaProyecto.ruta(entradaMenu.entrada.rel)) }
+                        ThemedMenuItem { text: "Copiar la ruta relativa"; onTriggered: paginaProyecto.copiarRelativa(entradaMenu.entrada.rel) }
                         ThemedMenuItem { text: "Mostrar en el Explorador"; onTriggered: app.revealInExplorer(paginaProyecto.ruta(entradaMenu.entrada.rel)) }
                         MenuLine {}
                         ThemedMenuItem { text: "Mandar a la Papelera"; onTriggered: paginaProyecto.pedirBorrar(entradaMenu.entrada) }
@@ -1759,22 +1869,12 @@ ApplicationWindow {
                         id: proyectoMenu
                         menuWidth: 260
                         itemHeight: 28
-                        ThemedMenuItem {
-                            text: "Renombrar el proyecto…"
-                            onTriggered: nombreDialog.pedir("Renombrar el proyecto", paginaProyecto.p.name, function(n) {
-                                var viejo = paginaProyecto.p.name;
-                                var error = app.renameProject(viejo, n);
-                                if (error) { win.notify(error); return; }
-                                win.refreshLibrary();
-                                win.proyectoSel = n.trim();
-                                paginaProyecto.recargar();
-                                win.notify("«" + viejo + "» ahora se llama «" + n.trim() + "».");
-                            })
-                        }
+                        ThemedMenuItem { text: "Renombrar el proyecto…"; onTriggered: win.pedirRenombrarProyecto(paginaProyecto.p) }
+                        ThemedMenuItem { text: "Copiar la ruta"; onTriggered: win.copiarRuta(paginaProyecto.p.root, "Ruta del proyecto copiada") }
                         ThemedMenuItem { text: "Copiar la carpeta entera"; enabled: paginaProyecto.p !== null && paginaProyecto.p.exists; onTriggered: { app.copyPaths([paginaProyecto.p.root]); win.notify("Carpeta copiada: pégala en el Explorador."); } }
                         ThemedMenuItem { text: "Guardar una copia en…"; enabled: paginaProyecto.p !== null && paginaProyecto.p.exists; onTriggered: copiaDialog.open() }
                         ThemedMenuItem { text: "Mostrar en el Explorador"; enabled: paginaProyecto.p !== null && paginaProyecto.p.exists; onTriggered: app.revealInExplorer(paginaProyecto.p.root) }
-                        ThemedMenuItem { text: "Reubicar la carpeta…"; onTriggered: reubicarDialog.open() }
+                        ThemedMenuItem { text: "Reubicar la carpeta…"; onTriggered: win.pedirReubicar(paginaProyecto.p.name) }
                         MenuLine {}
                         ThemedMenuItem { text: "Quitar de la biblioteca…"; onTriggered: paginaProyecto.pedirQuitar() }
                         ThemedMenuItem { text: "Eliminar el proyecto (a la Papelera)…"; onTriggered: paginaProyecto.pedirEliminar() }
@@ -1782,12 +1882,13 @@ ApplicationWindow {
 
                     FolderDialog {
                         id: reubicarDialog
-                        title: "¿Dónde está ahora la carpeta del proyecto?"
+                        property string nombre: ""
+                        title: "¿Dónde está ahora la carpeta de «" + reubicarDialog.nombre + "»?"
                         onAccepted: {
-                            if (app.relocateProject(paginaProyecto.p.name, selectedFolder.toString())) {
+                            if (app.relocateProject(reubicarDialog.nombre, selectedFolder.toString())) {
                                 win.refreshLibrary();
-                                paginaProyecto.irA("");
-                                win.notify("Proyecto reubicado.");
+                                if (win.page === "project") paginaProyecto.irA("");
+                                win.notify("«" + reubicarDialog.nombre + "» reubicado.");
                             } else win.notify("Esa carpeta no existe.");
                         }
                     }
@@ -1892,8 +1993,13 @@ ApplicationWindow {
         id: nombreDialog
         property string titulo: ""
         property var alAceptar: null
-        function pedir(titulo, inicial, alAceptar) {
+        //: Con valor, sale la casilla «también la carpeta en disco» (su nombre actual).
+        property string carpeta: ""
+        property bool conCarpeta: true
+        function pedir(titulo, inicial, alAceptar, carpeta) {
             nombreDialog.titulo = titulo;
+            nombreDialog.carpeta = carpeta || "";
+            nombreDialog.conCarpeta = true;
             nombreDialog.alAceptar = alAceptar;
             campoDialogo.text = inicial;
             nombreDialog.open();
@@ -1904,7 +2010,7 @@ ApplicationWindow {
             var texto = campoDialogo.text.trim();
             if (!texto) return;
             nombreDialog.close();
-            if (nombreDialog.alAceptar) nombreDialog.alAceptar(texto);
+            if (nombreDialog.alAceptar) nombreDialog.alAceptar(texto, nombreDialog.carpeta !== "" && nombreDialog.conCarpeta);
         }
         anchors.centerIn: parent
         width: 440
@@ -1923,6 +2029,62 @@ ApplicationWindow {
                 selectByMouse: true
                 background: Rectangle { implicitHeight: 36; radius: 6; color: "#0E0C0A"; border.width: 1; border.color: win.accentColor }
                 onAccepted: nombreDialog.aceptar()
+            }
+            Rectangle {
+                visible: nombreDialog.carpeta !== ""
+                Layout.fillWidth: true
+                implicitHeight: casillaFila.implicitHeight + 14
+                radius: 6
+                color: casillaRaton.containsMouse ? "#1D1914" : "#110F0C"
+                border.width: 1
+                border.color: "#2A241C"
+                RowLayout {
+                    id: casillaFila
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 10
+                    Rectangle {
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 1
+                        width: 16; height: 16; radius: 3
+                        color: nombreDialog.conCarpeta ? win.accentColor : "transparent"
+                        border.width: 1
+                        border.color: nombreDialog.conCarpeta ? win.accentColor : "#6A6052"
+                        Icon { anchors.centerIn: parent; name: "check"; size: 11; tint: "#0A0A0C"; visible: nombreDialog.conCarpeta }
+                    }
+                    Column {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            width: parent.width
+                            text: "Cambiar también el nombre de la carpeta en disco"
+                            color: "#EDE6D8"
+                            font.family: theme.ui
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            width: parent.width
+                            text: campoDialogo.text.trim() === nombreDialog.carpeta
+                                  ? "La carpeta ya se llama «" + nombreDialog.carpeta + "»."
+                                  : "«" + nombreDialog.carpeta + "»  →  «" + campoDialogo.text.trim() + "»   (Explorador, Propiedades y terminal)"
+                            color: "#9A9080"
+                            font.family: theme.ui
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+                MouseArea {
+                    id: casillaRaton
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: nombreDialog.conCarpeta = !nombreDialog.conCarpeta
+                }
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight

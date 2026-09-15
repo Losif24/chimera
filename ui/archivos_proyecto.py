@@ -18,6 +18,9 @@ from PySide6.QtCore import QFile
 #: Lo que no se enseña: ruido de herramientas, nunca código del usuario.
 OCULTOS = frozenset({".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".idea", ".vs"})
 _PROHIBIDOS = re.compile(r'[\\/:*?"<>|]')
+#: Windows no deja crear ni renombrar a estos (con o sin extensión).
+_RESERVADOS = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
+                         *(f"lpt{i}" for i in range(1, 10))})
 
 
 def dentro(raiz: str | Path, rel: str = "") -> Path:
@@ -73,6 +76,10 @@ def validar_nombre(nombre: str) -> str:
     nombre = (nombre or "").strip()
     if not nombre or nombre in (".", "..") or _PROHIBIDOS.search(nombre):
         raise ValueError('Nombre no válido: no puede estar vacío ni llevar \\ / : * ? " < > |')
+    if nombre.endswith("."):
+        raise ValueError("Nombre no válido: Windows no admite un punto al final.")
+    if nombre.split(".")[0].lower() in _RESERVADOS:
+        raise ValueError(f"«{nombre}» es un nombre reservado de Windows.")
     return nombre
 
 
@@ -87,6 +94,49 @@ def renombrar(raiz: str | Path, rel: str, nuevo: str) -> str:
         raise ValueError(f"Ya existe «{nuevo}» en esa carpeta.")
     origen.rename(destino)
     return _relativa(raiz, destino)
+
+
+def renombrar_raiz(raiz: str | Path, nuevo: str) -> Path:
+    """Renombra la carpeta del proyecto EN DISCO (lo que ve el Explorador).
+
+    Windows no deja si algo trabaja dentro —una terminal con esa carpeta como
+    directorio actual, un archivo abierto en otro programa—; se reintenta un
+    momento por si es algo pasajero (un antivirus, git) y luego se explica."""
+    origen = Path(raiz).resolve()
+    if not origen.is_dir():
+        raise ValueError("La carpeta del proyecto ya no existe: reubícala primero.")
+    if origen.parent == origen or origen == Path.home().resolve():
+        raise ValueError("Esa carpeta no se renombra desde Chimera.")
+    nuevo = validar_nombre(nuevo)
+    destino = origen.with_name(nuevo)
+    if destino.name == origen.name:
+        return origen
+    if destino.exists() and destino.name.lower() != origen.name.lower():
+        raise ValueError(f"Ya existe una carpeta «{nuevo}» en {origen.parent}.")
+    for intento in range(6):
+        try:
+            origen.rename(destino)
+            return destino
+        except PermissionError:
+            if intento == 5:
+                raise ValueError(
+                    "Windows no deja renombrar la carpeta porque algo la está usando: una terminal abierta "
+                    "dentro (también la de CODE), un archivo abierto en otro programa o un proceso que "
+                    "corre desde ahí. Ciérralo y vuelve a intentarlo.") from None
+            time.sleep(0.3)
+    return destino
+
+
+def entorno_virtual(raiz: str | Path) -> str:
+    """El nombre de un entorno virtual de Python dentro (`.venv`…), o `""`. Sus
+    scripts (`pip.exe`, `activate`) guardan la ruta de la carpeta al crearlo."""
+    try:
+        for hijo in Path(raiz).iterdir():
+            if hijo.is_dir() and (hijo / "pyvenv.cfg").is_file():
+                return hijo.name
+    except OSError:
+        pass
+    return ""
 
 
 def crear(raiz: str | Path, rel_carpeta: str, nombre: str, carpeta: bool) -> str:

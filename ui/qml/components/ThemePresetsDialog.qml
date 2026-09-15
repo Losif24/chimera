@@ -24,6 +24,7 @@ Dialog {
     modal: true
     width: 480
     title: "Tema de la interfaz"
+    header: CabeceraDialogo { texto: root.title }
     padding: theme.space_3
 
     readonly property var fields: ["accent", "accent_alt", "positive", "info",

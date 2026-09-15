@@ -22,7 +22,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QtMsgType, qInstallMessageHandler
+from PySide6.QtCore import QCoreApplication, QEventLoop, QPoint, QPointF, Qt, QtMsgType, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlExpression
 from PySide6.QtTest import QTest
@@ -145,12 +145,33 @@ def carga() -> None:
     esperar(300)
     check("ch <ruta>: abre el proyecto en la carpeta del archivo",
           js(v, "win.page + ':' + paginaProyecto.carpeta") == "project:paquete", js(v, "win.page + ':' + paginaProyecto.carpeta"))
-    check("proyecto: se renombra", js(v, "app.renameProject('demo', 'demo-2')") == ""
-          and registry.get("demo-2") is not None)
+    js(v, "win.pedirRenombrarProyecto(paginaProyecto.p)")
+    esperar(200)
+    check("proyecto: renombrar ofrece cambiar también la carpeta",
+          js(v, "nombreDialog.opened && nombreDialog.carpeta === 'demo' && nombreDialog.conCarpeta") is True)
+    js(v, "nombreDialog.close()")
+    renombrado = json.loads(js(v, "JSON.stringify(app.renameProject('demo', 'demo-2', true))"))
+    check("proyecto: se renombra, también la carpeta en disco",
+          renombrado["ok"] and registry.get("demo-2") is not None and not Path(demo).exists()
+          and Path(registry.get("demo-2").root).name == "demo-2", renombrado)
     js(v, "win.refreshLibrary(); win.proyectoSel = 'demo-2'; paginaProyecto.recargar()")
     check("proyecto: la página sigue tras renombrar", js(v, "paginaProyecto.entradas.length") == 3)
-    app_renombra = js(v, "app.renameProject('demo-2', 'demo')")
-    check("proyecto: vuelve a su nombre", app_renombra == "" and registry.get("demo") is not None, app_renombra)
+    js(v, "win.copiarRuta(paginaProyecto.p.root)")
+    check("proyecto: copia su ruta como la escribe Windows",
+          QGuiApplication.clipboard().text() == str(Path(registry.get("demo-2").root)), QGuiApplication.clipboard().text())
+    renombrado = json.loads(js(v, "JSON.stringify(app.renameProject('demo-2', 'demo', true))"))
+    check("proyecto: vuelve a su nombre y a su carpeta", renombrado["ok"] and registry.get("demo") is not None
+          and Path(demo).is_dir(), renombrado)
+    # Renombrada en el Explorador: la biblioteca la encuentra sola al refrescarse.
+    Path(demo).rename(demo + "_movida")
+    js(v, "win.refreshLibrary()")
+    check("proyecto: renombrada fuera, se encuentra sola",
+          Path(registry.get("demo").root).name == "demo_movida"
+          and js(v, "win.projectList.filter(function(p) { return p.name === 'demo'; })[0].exists") is True,
+          registry.get("demo").root)
+    Path(demo + "_movida").rename(demo)
+    js(v, "win.refreshLibrary()")
+    check("proyecto: y vuelve a encontrarse", Path(registry.get("demo").root).name == "demo")
 
     # Eliminar un proyecto: la carpeta «a la Papelera» (aquí se borra de
     # verdad, para no llenar la del usuario) y fuera de la biblioteca.
@@ -740,6 +761,85 @@ def editor_avanzado() -> None:
     check("imágenes: guardar no las toca", (repo / "logo.png").read_bytes() == antes)
     check("imágenes: el puente se niega a escribirlas como texto",
           js(v, f"app.writeFile('{carpeta}/logo.png', '', 'LF').ok") is False)
+
+    # ── renombrado en el launcher: las pestañas siguen al archivo y a su carpeta ──
+    viejo, nuevo = repo / "sub" / "abierto.py", repo / "sub" / "abierto_2.py"
+    viejo.rename(nuevo)
+    v.hub.messageReceived.emit({"cmd": "rutaMovida", "de": str(viejo), "a": str(nuevo)})
+    check("renombrado fuera: la pestaña sigue al archivo",
+          esperar(2000, lambda: js(v, f"codeEditor._tabIndexFor('{nuevo.as_posix()}')") >= 0)
+          and js(v, f"codeEditor._tabIndexFor('{viejo.as_posix()}')") < 0)
+    (repo / "sub").rename(repo / "sub2")
+    v.hub.messageReceived.emit({"cmd": "rutaMovida", "de": str(repo / "sub"), "a": str(repo / "sub2")})
+    movido = (repo / "sub2" / "abierto_2.py").as_posix()
+    check("renombrado fuera: y a su carpeta, sin avisos de cambio en disco",
+          esperar(2000, lambda: js(v, f"codeEditor._tabIndexFor('{movido}')") >= 0)
+          and js(v, f"(function() {{ codeEditor.currentIndex = codeEditor._tabIndexFor('{movido}'); var p = codeEditor._activePane();"
+                    " p.checkDisk(); return !p.loadError && !p.diskConflict && p.text.length > 0; })()") is True)
+
+    # ── clic derecho en una pestaña: cerrar las de la derecha, todas… ──
+    def items(condicion):
+        pendientes, salida = [v.root.contentItem()], []
+        while pendientes:
+            item = pendientes.pop()
+            if condicion(item):
+                salida.append(item)
+            pendientes.extend(item.childItems())
+        return salida
+
+    def en(item, expresion):
+        e = QQmlExpression(v.engine.contextForObject(item), item, expresion)
+        valor, _ = e.evaluate()
+        if e.hasError():
+            avisos.append(f"JS ({expresion[:60]}): {e.error().toString()}")
+        return valor
+
+    cuantas = "codeEditor._indicesDe(function() { return true; }).length"
+    # Las de antes fuera sin preguntar (alguna tiene cambios y el diálogo, modal, taparía los clics).
+    js(v, "codeEditor.referencesOpen = false; codeEditor._doCloseTabs(codeEditor._indicesDe(function() { return true; }).reverse())")
+    esperar(200)
+    for nombre in ("t1.py", "t2.py", "t3.py"):
+        (repo / nombre).write_text(f"# {nombre}\n", encoding="utf-8")
+        js(v, f"codeEditor.openFile('{repo.as_posix()}/{nombre}')")
+        esperar(250)
+    check("pestañas: tres abiertas", js(v, cuantas) == 3, js(v, cuantas))
+    pestanas = sorted(items(lambda it: it.property("iconSource") is not None and it.property("hint") is not None
+                            and it.property("current") is not None), key=lambda it: it.mapToScene(QPointF(0, 0)).x())
+    if pestanas:
+        centro = pestanas[0].mapToScene(QPointF(pestanas[0].width() / 2, pestanas[0].height() / 2))
+        QTest.mouseClick(v.root, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(int(centro.x()), int(centro.y())))
+        esperar(300)
+    # Un menú es un Popup (no un Item): se busca entre los objetos de la ventana.
+    from PySide6.QtCore import QObject
+    menus = [o for o in v.root.findChildren(QObject)
+             if o.property("indice") is not None and o.property("opened") is not None and o.property("menuWidth") is not None]
+    check("pestañas: clic derecho abre su menú sin cambiar de pestaña",
+          bool(menus) and menus[0].property("opened") is True and menus[0].property("indice") == 0
+          and js(v, "codeEditor.currentIndex") == 2, f"{len(pestanas)} pestañas · {[(m.property('indice'), m.property('opened')) for m in menus]}")
+    for m in menus:
+        en(m, "close()")
+    js(v, "codeEditor.currentIndex = 1; codeEditor._activePane().text = codeEditor._activePane().text + 'x = 1\\n'")
+    esperar(200, lambda: js(v, "codeEditor._activePane().dirty") is True)
+    js(v, "codeEditor.closeTabsToRight(0)")
+    esperar(300)
+    check("pestañas: con cambios, una sola pregunta que deja guardar",
+          js(v, "codeEditor._pendingAction !== null && codeEditor._pendingAction.type === 'tabs' && codeEditor._pendingAction.dirty === 1") is True)
+    guardar = items(lambda it: it.property("text") == "Guardar y cerrar" and it.property("accent") is True)
+    if guardar:
+        en(guardar[0], "clicked()")
+    esperar(300)
+    check("pestañas: «Guardar y cerrar» guarda y cierra las de la derecha",
+          js(v, cuantas) == 1 and "x = 1" in (repo / "t2.py").read_text(encoding="utf-8")
+          and str(js(v, "codeEditor.path")).endswith("t1.py"), js(v, cuantas))
+    js(v, f"codeEditor.openFile('{repo.as_posix()}/t3.py')")
+    esperar(300)
+    v.root.requestActivate()
+    js(v, "codeEditor._activePane().focusEditor()")
+    QTest.keyClick(v.root, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(v.root, Qt.Key.Key_W)
+    esperar(300)
+    check("pestañas: Ctrl+K, W las cierra todas", js(v, cuantas) == 0, js(v, cuantas))
     v.cerrar()
 
 

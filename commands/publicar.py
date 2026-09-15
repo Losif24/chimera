@@ -524,6 +524,7 @@ def probar_exes() -> None:
         home = Path(tempfile.mkdtemp(prefix="chimera_publicar_"))
         env = {**os.environ, "CHIMERA_HOME": str(home), "QT_QPA_PLATFORM": "offscreen",
                "CHIMERA_SMOKE_MS": "4000", "CHIMERA_SIN_RED": "1", "CHIMERA_SIN_RESERVA": "1",
+               "CHIMERA_SIN_CONSOLA": "1",
                "QT_QPA_FONTDIR": os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")}
         # «gui» explícito: desde una consola y sin argumentos, Chimera.exe
         # enseña la ayuda y sale con 0 sin abrir nada (prueba en falso).
