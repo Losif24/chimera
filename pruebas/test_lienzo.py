@@ -18,6 +18,7 @@ from PySide6.QtGui import QGuiApplication, QImage, QPainter  # noqa: E402
 
 from chimera.render.painter import MIN_LABEL_PX, ScenePainter  # noqa: E402
 from chimera.render.scene import Emphasis, Label, Link, Node, Scene  # noqa: E402
+from chimera.render.theme import THEME                      # noqa: E402
 
 _app = QGuiApplication.instance() or QGuiApplication([])
 
@@ -103,8 +104,8 @@ class Capas(unittest.TestCase):
             self.painter.paint(p, self.scene, 1.0, force=Emphasis.MUTED)
         finally:
             p.end()
-        # Con todo apagado no puede aparecer el ámbar del foco.
-        vivos = {"#e8b339", "#4ade9b"}
+        # Con todo apagado no puede aparecer el color del foco (hoy, blanco).
+        vivos = {THEME.palette.accent.lower(), "#4ade9b"}
         pintados = {f"#{self.image.pixel(x, y) & 0xFFFFFF:06x}"
                     for y in range(0, 300, 2) for x in range(0, 400, 2)}
         self.assertFalse(pintados & vivos)

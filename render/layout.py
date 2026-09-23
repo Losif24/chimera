@@ -1,50 +1,26 @@
-"""
-layout.py — dónde va cada cosa.  Matemáticas puras, sin una línea de Qt.
+"""layout.py — dónde va cada cosa, en matemáticas puras sin Qt; cada vista contesta UNA pregunta.
 
-Cuatro vistas, y ninguna es «todo a la vez y ya te apañarás»: un grafo con todos
-los archivos de un proyecto grande es una bola de pelo — bonita, ilegible,
-inútil.  Cada vista contesta UNA pregunta.
-
-RAMA      ¿cómo se organiza el proyecto, y qué se sale de su carpeta?  El
-          arranque en el centro; una carpeta por bloque alrededor, y sus
-          archivos dentro.  La mayoría de las dependencias se quedan
-          dentro del propio bloque —lo esperable, casi no se ve—; las
-          que cruzan a otra carpeta son acoplamiento de verdad, y se
-          pintan encendidas y curvas hacia el centro para saltar a la
-          vista sin tener que seguir cada línea una a una.
-CAPAS     ¿la arquitectura se respeta?  Una columna por carpeta, ordenadas por
-          quién depende de quién.  Las flechas hacia atrás en rojo son lo único
-          que hay que mirar.
-VECINDARIO ¿qué toco si cambio ESTO?  Un archivo en el centro y sus vecinos a N
-          saltos.  Es la vista que se usa el noventa por ciento del tiempo.
-PESO      ¿dónde está el volumen del proyecto?  Un mapa de bloques anidado que
-          se calcula recursivamente sobre el árbol de carpetas.  Es la única
-          vista que contesta «¿por dónde se me ha ido el proyecto de las manos?»
-          sin abrir un solo archivo.
-
-Que esto no importe Qt no es purismo: es lo que permite probar una posición con
-una aserción en lugar de con una captura de pantalla.
+RAMA ¿cómo se organiza y qué se sale de su carpeta? · CAPAS ¿se respeta la arquitectura?
+VECINDARIO ¿qué toco si cambio esto? · PESO ¿dónde está el volumen del proyecto?
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from ..core.analysis import ProjectView
 from ..core.model import FolderNode
-from .scene import Emphasis, Frame, Label, Link, Node, NodeShape, Scene
+from .scene import (Emphasis, Frame, Label, Link, Node, NodeShape, Scene,
+                    files_text, text_width)
 from .theme import THEME, ROLE_COLORS, categorical_palette
 
 CARD_W, CARD_H = 172.0, 30.0
+CARD_HALF = (CARD_W / 2, CARD_H / 2)
 
 
 class ColorScheme:
-    """Cómo se elige el color de un nodo.
-
-    Existe como objeto y no como parámetro suelto porque las cuatro vistas
-    tienen que colorear IGUAL: cuando cada una decidía por su cuenta, la
-    leyenda decía una cosa y una de las vistas pintaba otra.
-    """
+    """Cómo se elige el color de un nodo: el mismo criterio en las cuatro vistas y la leyenda."""
 
     def __init__(self, view: ProjectView, by_role: bool = True):
         self.view = view
@@ -72,34 +48,20 @@ class ColorScheme:
 
 
 # ── 1 · el mapa conceptual ───────────────────────────────────────────────────
-#: La tarjeta mide lo mismo que en `layers()`/`neighbourhood()` (CARD_W,
-#: CARD_H) para que las vistas de tarjetas compartan proporción.
 ORBIT_GAP = 10.0           # entre tarjetas dentro del bloque de una carpeta
 ORBIT_BLOCK_GAP = 60.0     # entre el bloque de una carpeta y el siguiente
-ORBIT_MIN_RADIUS = 340.0   # el anillo de carpetas nunca es más pequeño que esto
+ORBIT_HUB_GAP = 90.0       # aire mínimo entre el nudo y el bloque más cercano
 HUB_RADIUS = 62.0          # el nudo del arranque, en el centro
 
 
 def concept_map(view: ProjectView, painter: ColorScheme) -> Scene:
-    """Todo el proyecto como un mapa: el arranque en el centro, una carpeta
-    por bloque alrededor y sus archivos dentro.  Sin arcos —la carpeta se
-    reconoce porque sus archivos están juntos y rotulados, no porque tengan
-    una banda de color rodeándolos—.
-
-    Lo que importa mirar son las flechas que SALEN de un bloque.  Una
-    dependencia entre dos archivos de la misma carpeta es lo esperable —ahí
-    vive, para eso está la carpeta— y se dibuja casi invisible, de fondo.
-    Una que cruza a otra carpeta es acoplamiento real, y se pinta encendida
-    y curva hacia el centro, igual que las conexiones del propio arranque:
-    todo lo que de verdad importa acaba pasando cerca del medio del mapa.
-    """
+    """El arranque en el centro y una carpeta por bloque alrededor; lo que cruza de carpeta se enciende."""
     scene = Scene(mode="rama")
     files = view.files
     if not files:
         return scene.index()
 
-    entry = view.entry or max(
-        files, key=lambda f: len(view.graph.depends_on(f.path)))
+    entry = view.entry or max(files, key=lambda f: len(view.graph.depends_on(f.path)))
     root_path = entry.path
 
     folders: dict[str, list] = {}
@@ -119,160 +81,254 @@ def concept_map(view: ProjectView, painter: ColorScheme) -> Scene:
         bubble = math.hypot(width, height) / 2 + ORBIT_BLOCK_GAP / 2
         blocks.append((name, members, cols, width, height, bubble))
 
-    # El anillo mide lo que hace falta para que ningún bloque choque con el
-    # siguiente —tratando cada bloque como si fuera redondo, que desperdicia
-    # un poco de sitio en las esquinas pero evita calcular la superposición
-    # real de dos rectángulos a distintos ángulos—, con un mínimo para que un
-    # proyecto pequeño no quede todo apelotonado contra el arranque.
-    circumference = sum(bubble * 2 for *_, bubble in blocks)
-    radius = max(ORBIT_MIN_RADIUS, HUB_RADIUS + 200.0,
-                 circumference / (2 * math.pi))
-
-    angle = -math.pi / 2
+    # Bloques tratados como círculos en el anillo; el primero centrado arriba para que el mapa quede simétrico.
+    ring = sum(bubble * 2 for *_, bubble in blocks) / (2 * math.pi)
+    angle = -math.pi / 2 - (blocks[0][5] * 2 / ring) / 2 if blocks else 0.0
     for name, members, cols, width, height, bubble in blocks:
-        span = (bubble * 2) / radius
+        span = (bubble * 2) / ring
         centre_angle = angle + span / 2
-        cx = math.cos(centre_angle) * radius
-        cy = math.sin(centre_angle) * radius
         angle += span
+        c, s = math.cos(centre_angle), math.sin(centre_angle)
+        # Cada bloque tan cerca del nudo como permite su propio lado, no el del más grande.
+        reach = abs(c) * width / 2 + abs(s) * height / 2
+        radius = max(ring, HUB_RADIUS + ORBIT_HUB_GAP + reach)
+        cx, cy = c * radius, s * radius
 
         colour = painter.group(name, order)
         left, top = cx - width / 2, cy - height / 2
-        bottom = top + height
-        # El título va SIEMPRE alejándose del centro, no siempre arriba: para
-        # un bloque de la mitad de abajo del anillo, "arriba" apunta hacia el
-        # propio arranque —y hacia lo que haya de camino—, no hacia fuera.
-        label_y = top - 30 if cy < 0 else bottom + 30
+        # El título se aleja del centro: arriba en la mitad de arriba, abajo en la de abajo.
+        label_y = top - 30 if cy < 0 else top + height + 30
         scene.labels.append(Label(
             text=(name.upper() if name else "(RAÍZ)"), x=cx, y=label_y,
             color=colour, size=THEME.typography.small, bold=True,
             align="center", max_width=width))
 
         for i, row in enumerate(members):
-            r, c = divmod(i, cols)
-            x = left + c * (CARD_W + ORBIT_GAP) + CARD_W / 2
-            y = top + r * (CARD_H + ORBIT_GAP) + CARD_H / 2
+            r, col = divmod(i, cols)
             scene.add_node(Node(
-                path=row.path, label=row.name, x=x, y=y,
+                path=row.path, label=row.name,
+                x=left + col * (CARD_W + ORBIT_GAP) + CARD_W / 2,
+                y=top + r * (CARD_H + ORBIT_GAP) + CARD_H / 2,
                 color=painter.of(row.path), shape=NodeShape.CARD,
                 width=CARD_W, height=CARD_H, group=name, role=row.role.value,
                 detail=f"{row.lines} líneas"))
 
-        link = _orbit_link(0.0, 0.0, cx, cy, root_path, "", False, 0.0, 0.0)
-        link.decorative = True
-        scene.add_link(link)
+        trunk = _orbit_link(0.0, 0.0, cx, cy, root_path, "", False, 0.0)
+        trunk.decorative = True
+        scene.add_link(trunk)
 
     scene.hub = Node(
         path=root_path, label=entry.name, x=0.0, y=0.0,
         color=THEME.palette.accent, shape=NodeShape.HUB, radius=HUB_RADIUS,
         lang=entry.lang, detail=f"{entry.lines} líneas")
 
+    cruzan = sum(1 for src, dst in view.simple_edges
+                 if src != root_path and dst != root_path and scene.node(src) and scene.node(dst)
+                 and scene.node(src).group != scene.node(dst).group)
+    tinta_cruce = _tinta_por_cantidad(cruzan)
     for src, dst in view.simple_edges:
         if src == root_path or dst == root_path:
             continue
         a, b = scene.node(src), scene.node(dst)
         if a is None or b is None:
             continue
-        backward = view.is_backward(src, dst)
-        if backward:
+        if view.is_backward(src, dst):
             scene.add_link(_card_link(a, b, True))
         elif a.group != b.group:
-            link = _orbit_link(a.x, a.y, b.x, b.y, src, dst, False, 0.35,
-                               CARD_H / 2 + 3)
-            link.color = THEME.palette.accent
+            link = _orbit_link(a.x, a.y, b.x, b.y, src, dst, False, 0.35, half=CARD_HALF)
+            link.color = tinta_cruce
             scene.add_link(link)
         else:
             link = _card_link(a, b, False)
             link.decorative = True
             scene.add_link(link)
 
+    # Lo que el arranque pone en marcha: en blanco, es por donde se empieza a leer.
     for other in sorted(view.graph.depends_on(root_path)):
         node = scene.node(other)
         if node is None:
             continue
-        scene.add_link(_orbit_link(0.0, 0.0, node.x, node.y, root_path, other,
-                                   view.is_backward(root_path, other), 0.0,
-                                   CARD_H / 2 + 3))
+        backward = view.is_backward(root_path, other)
+        link = _orbit_link(0.0, 0.0, node.x, node.y, root_path, other, backward, 0.0,
+                           half=CARD_HALF)
+        if not backward:
+            link.color = THEME.palette.accent
+        scene.add_link(link)
     for other in sorted(view.graph.used_by(root_path)):
         node = scene.node(other)
         if node is None:
             continue
         scene.add_link(_orbit_link(node.x, node.y, 0.0, 0.0, other, root_path,
                                    view.is_backward(other, root_path), 0.0,
-                                   HUB_RADIUS + 4))
+                                   inset=HUB_RADIUS + 4))
 
     return scene.index()
 
 
+def _tinta_por_cantidad(n: int) -> str:
+    """Blanco hasta ~30 aristas y un gris cada vez más hondo hasta 500: mil blancas son una maraña."""
+    if n <= 30:
+        return THEME.palette.accent
+    t = min(1.0, math.log(n / 30) / math.log(500 / 30))
+    nivel = round(255 - (255 - 0x3A) * t)
+    return f"#{nivel:02X}{nivel:02X}{nivel:02X}"
+
+
 def _orbit_link(x0: float, y0: float, x1: float, y1: float, src: str, dst: str,
-                backward: bool, bow: float, arrow_inset: float) -> Link:
-    """Una conexión del mapa: recta si `bow` es cero, curva hacia el centro
-    si no —el rasgo que hace que cruzar de carpeta se note incluso antes de
-    leer una sola etiqueta: la línea se despega de la recta directa y pasa
-    cerca del arranque, como si todo el mapa colgara de ahí.
-    """
-    cx1, cy1 = x0 - x0 * bow, y0 - y0 * bow
-    cx2, cy2 = x1 - x1 * bow, y1 - y1 * bow
+                backward: bool, bow: float, *, inset: float = 0.0,
+                half: tuple[float, float] = (0.0, 0.0)) -> Link:
+    """Recta si `bow` es cero; si no, curva hacia el centro (cruzar de carpeta se ve antes de leer)."""
+    if bow:
+        cx1, cy1 = x0 - x0 * bow, y0 - y0 * bow
+        cx2, cy2 = x1 - x1 * bow, y1 - y1 * bow
+    else:
+        # Controles a 1/3 y 2/3: sobre el destino, la punta no sabría hacia dónde mira.
+        cx1, cy1 = x0 + (x1 - x0) / 3, y0 + (y1 - y0) / 3
+        cx2, cy2 = x0 + (x1 - x0) * 2 / 3, y0 + (y1 - y0) * 2 / 3
     return Link(
         src=src, dst=dst, points=(x0, y0, cx1, cy1, cx2, cy2, x1, y1),
         color=THEME.palette.danger if backward else THEME.palette.muted,
         width=1.6 if backward else 1.0, backward=backward, arrow=True,
-        arrow_inset=arrow_inset)
+        arrow_inset=inset, target_half=half)
 
 
 # ── 2 · capas ───────────────────────────────────────────────────────────────
-#: Cuántas tarjetas caben en alto antes de que la columna deje de leerse.
+#: Tarjetas en alto antes de doblar la columna bajo la misma etiqueta (por omisión).
 COLUMN_ROWS = 26
+COLUMN_GAP_X = 130.0
+STRIP_GAP = 18.0
+#: Topes de tarjetas por columna que se prueban al maquetar a medida.
+_TOPES = (80, 60, 44, 34, 26, 20, 16, 12, 10, 8, 6)
+#: Cada banda de más tiene que ganar al menos esto de zoom: un proyecto pequeño se queda en una fila.
+_PREMIO_BANDA = 0.93
 
 
-def layers(view: ProjectView, painter: ColorScheme,
-           only_backward: bool = False) -> Scene:
-    """Una columna por capa, ordenadas de cimiento a cúspide.
+@dataclass(frozen=True)
+class _Cabecera:
+    """Título y cuenta encima de cada columna, medidos para el zoom al que se van a ver."""
 
-    Una capa con cien archivos no cabe en una columna: son cuatro mil píxeles
-    de alto, y al encajarlo en la pantalla las tarjetas quedan del tamaño de
-    una mota.  Cuando una capa pasa del tope, se parte en varias columnas
-    pegadas bajo la MISMA etiqueta: sigue siendo una capa, sólo que doblada.
-    """
+    title_size: float
+    count_size: float
+    title_y: float
+    count_y: float
+    head: float                     # alto que ocupan encima de la banda
+    gap: float                      # de una banda a la siguiente
+
+
+#: La de siempre (PNG, una sola fila): renglones a -66 y -36, sin techo de letra propio.
+_CABECERA_FIJA = _Cabecera(0.0, 0.0, -66.0, -36.0, 80.0, 110.0)
+
+
+def _cabecera(zoom: float) -> _Cabecera:
+    """La cabecera para ese zoom: el título se ve a 11 px en pantalla y nunca toca la banda de encima."""
+    title = max(13.0, min(64.0, 11.0 / zoom))
+    count = max(10.0, min(48.0, 10.0 / zoom))
+    count_y = -(21.0 + count * 0.65)
+    title_y = count_y - (count * 0.65 + title * 0.65 + 4.0)
+    head = -title_y + title * 0.65
+    return _Cabecera(title, count, title_y, count_y, head, head + 10.0)
+
+
+def _columna(n: int, tope: int) -> tuple[int, int, float, float]:
+    """(tiras, filas por tira, ancho, alto) de una capa de `n` archivos con ese tope de filas."""
+    strips = math.ceil(n / tope)
+    rows_each = math.ceil(n / strips)
+    return (strips, rows_each, strips * CARD_W + (strips - 1) * STRIP_GAP,
+            rows_each * (CARD_H + 12) - 12)
+
+
+def _bandas(columnas: list[tuple], objetivo: float) -> list[list[int]]:
+    """Reparte las columnas en bandas, en orden, como renglones de texto de ese ancho."""
+    bandas: list[list[int]] = [[]]
+    ancho = 0.0
+    for i, (_, _, w, _) in enumerate(columnas):
+        if bandas[-1] and ancho + COLUMN_GAP_X + w > objetivo + 1.0:
+            bandas.append([])
+            ancho = 0.0
+        ancho = w if not bandas[-1] else ancho + COLUMN_GAP_X + w
+        bandas[-1].append(i)
+    return bandas
+
+
+def _medidas(columnas: list[tuple], bandas: list[list[int]], cab: _Cabecera) -> tuple[float, float]:
+    """Ancho y alto de la escena con ese reparto y esa cabecera."""
+    ancho = max(sum(columnas[i][2] for i in b) + COLUMN_GAP_X * (len(b) - 1) for b in bandas)
+    alto = cab.head + sum(max(columnas[i][3] for i in b) for b in bandas) + cab.gap * (len(bandas) - 1)
+    return ancho, alto
+
+
+def _plan_capas(tamaños: list[int], size: tuple[float, float] | None
+                ) -> tuple[int, list[list[int]], _Cabecera]:
+    """Tope de filas, bandas y cabecera que dejan el dibujo más grande en el lienzo (sin lienzo, una fila)."""
+    if size is None or not tamaños:
+        return COLUMN_ROWS, [list(range(len(tamaños)))], _CABECERA_FIJA
+    mejor, plan = -1.0, (COLUMN_ROWS, [list(range(len(tamaños)))], _CABECERA_FIJA)
+    for tope in _TOPES:
+        columnas = [_columna(n, tope) for n in tamaños]
+        total = sum(c[2] for c in columnas) + COLUMN_GAP_X * (len(columnas) - 1)
+        vistas: set[tuple] = set()
+        for k in range(1, len(columnas) + 1):
+            bandas = _bandas(columnas, total / k)
+            firma = tuple(len(b) for b in bandas)
+            if firma in vistas:
+                continue
+            vistas.add(firma)
+            # Dos pasadas: el zoom decide la cabecera y la cabecera mueve un poco el zoom.
+            ancho, alto = _medidas(columnas, bandas, _CABECERA_FIJA)
+            cab = _cabecera(min(size[0] / ancho, size[1] / alto))
+            ancho, alto = _medidas(columnas, bandas, cab)
+            zoom = min(size[0] / ancho, size[1] / alto)
+            nota = zoom * _PREMIO_BANDA ** (len(bandas) - 1)
+            if nota > mejor * 1.03:
+                mejor, plan = nota, (tope, bandas, _cabecera(zoom))
+    return plan
+
+
+def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
+           size: tuple[float, float] | None = None) -> Scene:
+    """Una columna por capa, de cimiento a cúspide; a medida del lienzo, las capas se parten en bandas."""
     scene = Scene(mode="capas")
     order = view.layer_order
     columns: dict[str, list] = {name: [] for name in order}
     for row in view.files:
         columns.setdefault(row.layer, []).append(row)
 
-    x = 0.0
-    for name in order:
-        members = sorted(columns.get(name, []), key=lambda f: f.path)
-        if not members:
-            continue
-        colour = painter.group(name, order)
-        strips = math.ceil(len(members) / COLUMN_ROWS)
-        rows_each = math.ceil(len(members) / strips)
-        band = (strips - 1) * (CARD_W + 18)
-        # El título va atado al ancho REAL de la columna —no a los 320 px por
-        # omisión de `Label`—, si no una carpeta con nombre largo se mete en
-        # el título de la columna de al lado: el hueco entre columnas (130 px
-        # tras `CARD_W`) sólo protege de eso si el título mismo no lo cruza.
-        column_width = band + CARD_W
+    presentes = [name for name in order if columns.get(name)]
+    tope, bandas, cab = _plan_capas([len(columns[name]) for name in presentes], size)
+    # El título puede asomar al hueco entre columnas: cada vecino se queda con menos de la mitad.
+    holgura = 0.0 if size is None else COLUMN_GAP_X * 0.9
 
-        scene.labels.append(Label(
-            text=name.upper(), x=x + band / 2, y=-52.0, color=colour,
-            size=THEME.typography.medium, bold=True, align="center",
-            max_width=column_width))
-        scene.labels.append(Label(
-            text=f"{len(members)} archivos", x=x + band / 2, y=-34.0,
-            color=THEME.palette.ink_faint, size=THEME.typography.tiny,
-            align="center", max_width=column_width))
+    top = 0.0
+    for banda in bandas:
+        x = 0.0
+        alto = 0.0
+        for i in banda:
+            name = presentes[i]
+            members = sorted(columns[name], key=lambda f: f.path)
+            colour = painter.group(name, order)
+            strips, rows_each, column_width, column_height = _columna(len(members), tope)
+            band = (strips - 1) * (CARD_W + STRIP_GAP)
+            alto = max(alto, column_height)
 
-        for index, row in enumerate(members):
-            strip, slot = divmod(index, rows_each)
-            scene.add_node(Node(
-                path=row.path, label=row.name,
-                x=x + strip * (CARD_W + 18), y=slot * (CARD_H + 12),
-                color=painter.of(row.path), shape=NodeShape.CARD,
-                width=CARD_W, height=CARD_H, group=name, role=row.role.value,
-                detail=f"{row.lines} líneas"))
-        x += band + CARD_W + 130
+            scene.labels.append(Label(
+                text=name.upper() if name else "(RAÍZ)", x=x + band / 2, y=top + cab.title_y,
+                color=colour, size=THEME.typography.medium, bold=True, align="center",
+                max_width=column_width + holgura, max_size=cab.title_size))
+            scene.labels.append(Label(
+                text=files_text(len(members)), x=x + band / 2, y=top + cab.count_y,
+                color=THEME.palette.ink_faint, size=THEME.typography.tiny,
+                align="center", max_width=column_width + holgura, max_size=cab.count_size))
+
+            for index, row in enumerate(members):
+                strip, slot = divmod(index, rows_each)
+                scene.add_node(Node(
+                    path=row.path, label=row.name,
+                    x=x + strip * (CARD_W + STRIP_GAP), y=top + slot * (CARD_H + 12),
+                    color=painter.of(row.path), shape=NodeShape.CARD,
+                    width=CARD_W, height=CARD_H, group=name, role=row.role.value,
+                    detail=f"{row.lines} líneas"))
+            x += band + CARD_W + COLUMN_GAP_X
+        top += alto + cab.gap
 
     for src, dst in view.simple_edges:
         backward = view.is_backward(src, dst)
@@ -286,65 +342,47 @@ def layers(view: ProjectView, painter: ColorScheme,
 
 
 def _card_link(a: Node, b: Node, backward: bool) -> Link:
+    """De tarjeta a tarjeta; en la misma columna, un arco por la izquierda en vez de atravesarlas."""
+    colour = THEME.palette.danger if backward else THEME.palette.muted
+    width = 1.8 if backward else 1.0
+    if abs(b.x - a.x) < 1.0:
+        x0, x1 = a.x - a.width / 2, b.x - b.width / 2
+        bulge = min(90.0, 22.0 + abs(b.y - a.y) * 0.22)
+        return Link(src=a.path, dst=b.path,
+                    points=(x0, a.y, x0 - bulge, a.y, x1 - bulge, b.y, x1, b.y),
+                    color=colour, width=width, backward=backward, arrow=True, arrow_inset=3.0)
     dx = (b.x - a.x) * 0.45
     return Link(
         src=a.path, dst=b.path,
         points=(a.x, a.y, a.x + dx, a.y, b.x - dx, b.y, b.x, b.y),
-        color=THEME.palette.danger if backward else THEME.palette.muted,
-        width=1.8 if backward else 1.0, backward=backward, arrow=True,
-        arrow_inset=CARD_W / 2 + 3)
+        color=colour, width=width, backward=backward, arrow=True,
+        target_half=(b.width / 2, b.height / 2))
 
 
 # ── 3 · vecindario ──────────────────────────────────────────────────────────
-#: Lo que separa dos columnas de tarjetas, y lo que separa dos tarjetas dentro
-#: de una columna.
 COL_GAP = 92.0
 ROW_GAP = 12.0
-#: A partir de aquí una columna se parte en dos.  Una tira de cuarenta tarjetas
-#: mide mil seiscientos píxeles de alto: para ver la de abajo hay que perder de
-#: vista el archivo del centro, que es justo lo que se está mirando.
+#: A partir de aquí una columna se parte en dos, para no perder de vista el centro.
 MAX_ROWS = 16
+#: Separación vertical de los renglones de rótulo: dos a esta distancia no se tocan ni al tamaño máximo.
+LINE = 32.0
 
 
 def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
                   hops: int = 1) -> Scene:
-    """Un archivo en el centro, lo que tira de él a la izquierda y lo que
-    necesita a la derecha.
-
-    **Antes esto eran anillos concéntricos y no servía.**  Un radio fijo por
-    salto reparte los vecinos por una circunferencia, y una circunferencia de
-    doscientos setenta píxeles de radio tiene mil setecientos de perímetro: en
-    cuanto un archivo tiene veinte vecinos —y el que más los tiene de un
-    proyecto normal pasa de cien— las tarjetas se montan unas sobre otras.
-    Medido sobre un proyecto real: ciento dieciséis vecinos y quinientas ochenta
-    y siete parejas de tarjetas encimadas.  No era una vista apretada, era una
-    vista ilegible.
-
-    En columnas no se solapa NUNCA, porque la posición de cada tarjeta se
-    calcula a partir de las que ya hay puestas y no de un ángulo.  Y de paso la
-    vista dice algo que los anillos no podían decir: **de qué lado está cada
-    uno**.  A la izquierda quien depende de este archivo —los que se enteran si
-    lo tocas— y a la derecha de quien depende él —lo que hay que entender para
-    entenderlo.  Que es exactamente la pregunta con la que se abre esta vista.
-    """
+    """Un archivo en el centro: a la izquierda quien tira de él, a la derecha lo que necesita."""
     scene = Scene(mode="vecindario")
     if not centre or centre not in view.by_path:
-        # Sin archivo elegido esto enseñaba UN CÍRCULO con el nombre del
-        # proyecto y nada más: ni qué es esta vista, ni qué hay que hacer para
-        # que enseñe algo.  Quien la abría por primera vez veía un círculo
-        # solo y se quedaba igual —«¿y esto para qué sirve?»—.  El círculo se
-        # queda, porque es el sitio por donde se empieza a leer un proyecto,
-        # pero ahora va acompañado de las dos frases que faltaban.
         entry = view.entry
         scene.hub = Node(
             path=entry.path if entry else "", label=view.name, x=0.0, y=0.0,
             color=THEME.palette.accent, shape=NodeShape.HUB, radius=58.0,
-            detail=f"{len(view.files)} archivos")
+            detail=files_text(len(view.files)))
         _title(scene, "VECINDARIO",
                "Elige un archivo —en la lista de la izquierda o pulsándolo en "
                "cualquier otra vista— y aquí sale con lo que tiene alrededor.",
                "a la izquierda, lo que se rompe si lo tocas  ·  a la derecha, "
-               "lo que necesita para funcionar", y=-120.0)
+               "lo que necesita para funcionar", bottom=-100.0)
         return scene.index()
 
     arriba = _rings(view.graph.used_by, centre, hops)      # tiran de él
@@ -359,16 +397,11 @@ def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
         detail=f"{row.lines} líneas · {row.layer}"))
     node.emphasis = Emphasis.FOCUS
 
-    columnas += _side(scene, view, painter, arriba, ocupados, -1,
-                      Emphasis.UPSTREAM)
-    columnas += _side(scene, view, painter, abajo, ocupados, +1,
-                      Emphasis.DOWNSTREAM)
+    columnas += _side(scene, view, painter, arriba, ocupados, -1, Emphasis.UPSTREAM)
+    columnas += _side(scene, view, painter, abajo, ocupados, +1, Emphasis.DOWNSTREAM)
 
     presentes = {n.path for n in scene.nodes}
-    # Ordenado, y no por gusto: recorrer un conjunto sigue el orden de sus
-    # huellas, que cambia de una ejecución a otra.  Las aristas se dibujan en
-    # el orden en que se meten, así que sin ordenar el mismo grafo salía con
-    # unas líneas encima de otras hoy y al revés mañana.
+    # Ordenado: el orden de un conjunto cambia entre ejecuciones y las aristas se pintan en orden.
     for src in sorted(presentes):
         for dst in sorted(view.graph.depends_on(src)):
             if dst not in presentes:
@@ -376,94 +409,83 @@ def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
             a, b = scene.node(src), scene.node(dst)
             if a is None or b is None:
                 continue
-            # Las flechas que no tocan al archivo del centro son verdad, pero
-            # no son la pregunta: se dibujan detrás y a media luz para que el
-            # haz que entra y sale del centro siga siendo lo que se ve.
-            aparte = centre not in (src, dst)
             link = _card_link(a, b, view.is_backward(src, dst))
-            if aparte:
+            if centre not in (src, dst):
+                # Verdad, pero no la pregunta: detrás y a media luz.
                 link.decorative = True
                 link.width = 0.7
                 link.emphasis = Emphasis.MUTED
             scene.add_link(link)
 
-    _headings(scene, columnas, bool(arriba), bool(abajo))
+    techo = min(n.y for n in scene.nodes) - CARD_H / 2
+    _headings(scene, columnas, bool(arriba), bool(abajo), techo)
     rompen = sum(len(anillo) for anillo in arriba)
     necesita = sum(len(anillo) for anillo in abajo)
     _title(
         scene, f"VECINDARIO DE {row.name.upper()}",
-        f"{rompen} archivo{'s' if rompen != 1 else ''} se entera"
-        f"{'n' if rompen != 1 else ''} si lo tocas · necesita "
-        f"{necesita} para funcionar"
-        + ("" if hops == 1 else f" · a {hops} saltos"),
+        f"{files_text(rompen)} se entera{'n' if rompen != 1 else ''} si lo tocas · "
+        f"necesita {necesita} para funcionar" + ("" if hops == 1 else f" · a {hops} saltos"),
         "la pregunta de esta vista es «¿qué toco si cambio esto?»",
-        y=min(n.y for n in scene.nodes) - CARD_H * 4.6)
+        bottom=techo - 18.0 - LINE * 2.3)
     return scene.index()
 
 
-def _title(scene: Scene, titulo: str, subtitulo: str, pie: str,
-           y: float) -> None:
-    """Los tres renglones que dicen qué se está mirando.
+def _wrap(texto: str, size: float, width: float) -> list[str]:
+    """Parte un texto en renglones que caben en `width` según la estimación de `text_width`."""
+    per_line = max(12, int(width / (size * 0.62)))
+    renglones: list[str] = []
+    actual = ""
+    for palabra in texto.split():
+        prueba = f"{actual} {palabra}".strip()
+        if len(prueba) > per_line and actual:
+            renglones.append(actual)
+            actual = palabra
+        else:
+            actual = prueba
+    if actual:
+        renglones.append(actual)
+    return renglones
 
-    Mismo patrón que el encabezado de las gráficas (`charts._heading`) y por
-    el mismo motivo: un dibujo que no dice qué mide es bonito e inútil, y esto
-    viaja dentro de la imagen cuando se exporta o se pega en un tíquet.
 
-    Centrado en el eje del archivo del medio y no alineado a la izquierda como
-    en las gráficas: aquí el dibujo crece hacia los dos lados desde el centro,
-    así que un título pegado a la izquierda quedaría flotando lejos de todo.
-    """
-    for texto, salto, color, size, bold in (
-            (titulo, 0.0, THEME.palette.ink, THEME.typography.medium, True),
-            (subtitulo, 30.0, THEME.palette.ink_dim,
-             THEME.typography.small, False),
-            (pie, 56.0, THEME.palette.ink_faint,
-             THEME.typography.tiny, False)):
-        if not texto:
-            continue
+def _title(scene: Scene, titulo: str, subtitulo: str, pie: str, bottom: float) -> None:
+    """Título, subtítulo y pie centrados sobre el archivo del medio, apilados hacia arriba desde `bottom`."""
+    lineas: list[tuple[str, str, int, bool]] = [(titulo, THEME.palette.ink, THEME.typography.medium, True)]
+    lineas += [(t, THEME.palette.ink_dim, THEME.typography.small, False)
+               for t in _wrap(subtitulo, THEME.typography.small, 620.0)]
+    if pie:
+        lineas.append((pie, THEME.palette.ink_faint, THEME.typography.tiny, False))
+    y = bottom - LINE * (len(lineas) - 1)
+    for texto, color, size, bold in lineas:
         scene.labels.append(Label(
-            text=texto, x=0.0, y=y + salto, color=color, size=size,
-            bold=bold, align="center",
-            max_width=max(240.0, len(texto) * size * 0.62)))
+            text=texto, x=0.0, y=y, color=color, size=size, bold=bold, align="center",
+            max_width=text_width(texto, size, bold), grow=True))
+        y += LINE
 
 
 def _headings(scene: Scene, columnas: list[tuple[str, float, int]],
-              hay_arriba: bool, hay_abajo: bool) -> None:
-    """Los rótulos: de qué lado está cada uno, y a qué distancia.
-
-    Sin esto la vista es simétrica y muda —dos montones de tarjetas a los lados
-    de una— y hay que adivinar cuál de los dos montones se rompe si tocas el
-    del medio.  Con esto contesta sola.
-    """
-    if not scene.nodes:
-        return
-    techo = min(n.y for n in scene.nodes)
+              hay_arriba: bool, hay_abajo: bool, techo: float) -> None:
+    """Qué lado es cuál y a qué distancia; los dos rótulos crecen hacia fuera y no se encuentran."""
     for texto, x, ancho in columnas:
         scene.labels.append(Label(
-            text=texto, x=x, y=techo - CARD_H * 1.1,
-            color=THEME.palette.ink_faint, size=THEME.typography.small,
-            align="center", max_width=ancho))
-    fila = techo - CARD_H * 2.6
-    izquierda = [x for _, x, _ in columnas if x < 0]
-    derecha = [x for _, x, _ in columnas if x > 0]
-    if hay_arriba and izquierda:
+            text=texto, x=x, y=techo - 18.0, color=THEME.palette.ink_faint,
+            size=THEME.typography.small, align="center", max_width=ancho))
+    fila = techo - 18.0 - LINE * 1.15
+    borde = CARD_W / 2 + COL_GAP * 0.3
+    size = THEME.typography.small
+    if hay_arriba:
+        texto = "SE ROMPEN SI LO TOCAS  →"
         scene.labels.append(Label(
-            text="SE ROMPEN SI LO TOCAS  \u2192", x=sum(izquierda) / len(izquierda),
-            y=fila, color=THEME.palette.positive,
-            size=THEME.typography.small, bold=True, align="center"))
-    if hay_abajo and derecha:
+            text=texto, x=-borde, y=fila, color=THEME.palette.positive, size=size,
+            bold=True, align="right", max_width=text_width(texto, size, True), grow=True))
+    if hay_abajo:
+        texto = "←  LO QUE NECESITA PARA FUNCIONAR"
         scene.labels.append(Label(
-            text="\u2190  LO QUE NECESITA PARA FUNCIONAR",
-            x=sum(derecha) / len(derecha), y=fila, color=THEME.palette.info,
-            size=THEME.typography.small, bold=True, align="center"))
+            text=texto, x=borde, y=fila, color=THEME.palette.info, size=size,
+            bold=True, align="left", max_width=text_width(texto, size, True), grow=True))
 
 
 def _rings(step, centre: str, hops: int) -> list[list[str]]:
-    """Los vecinos por distancia, siguiendo la relación en un solo sentido.
-
-    Un archivo entra en el anillo donde se le encuentra ANTES: si se llega a él
-    en un salto y también en tres, lo que cuenta es que está a un salto.
-    """
+    """Los vecinos por distancia en un solo sentido; cada uno en el salto donde aparece antes."""
     seen = {centre}
     rings: list[list[str]] = []
     frontier = {centre}
@@ -484,13 +506,7 @@ def _rings(step, centre: str, hops: int) -> list[list[str]]:
 def _side(scene: Scene, view: ProjectView, painter: ColorScheme,
           rings: list[list[str]], taken: set[str], direction: int,
           emphasis: Emphasis) -> list[tuple[str, float, int]]:
-    """Un lado entero: una columna por salto, apilando hacia fuera.
-
-    El ancho de cada salto se calcula ANTES de colocar el siguiente, así que dos
-    columnas nunca se pisan por muchos vecinos que traiga la primera.  Devuelve
-    dónde ha quedado cada salto, para poder rotularlo cuando ya está todo puesto
-    y se sabe dónde está el techo del dibujo.
-    """
+    """Un lado entero: una columna por salto, apilando hacia fuera sin pisarse nunca."""
     puestas: list[tuple[str, float, int]] = []
     offset = CARD_W / 2 + COL_GAP
     for distance, group in enumerate(rings, start=1):
@@ -498,9 +514,7 @@ def _side(scene: Scene, view: ProjectView, painter: ColorScheme,
         if not group:
             continue
         taken.update(group)
-        # Los de la misma carpeta, juntos: leer una columna ordenada por
-        # carpeta cuenta de dónde viene el acoplamiento; ordenada por nombre no
-        # cuenta nada.
+        # Los de la misma carpeta, juntos: cuenta de dónde viene el acoplamiento.
         group.sort(key=lambda p: (view.by_path[p].folder, view.by_path[p].name))
         columns = _chunks(group, MAX_ROWS)
         for index, column in enumerate(columns):
@@ -517,20 +531,15 @@ def _side(scene: Scene, view: ProjectView, painter: ColorScheme,
                 node.emphasis = emphasis
         ancho = len(columns) * (CARD_W + COL_GAP) - COL_GAP
         centro_x = direction * (offset + ancho / 2)
-        etiqueta = (f"a un salto \u00b7 {len(group)}" if distance == 1
-                    else f"a {distance} saltos \u00b7 {len(group)}")
+        etiqueta = (f"a un salto · {len(group)}" if distance == 1
+                    else f"a {distance} saltos · {len(group)}")
         puestas.append((etiqueta, centro_x, int(ancho)))
         offset += len(columns) * (CARD_W + COL_GAP)
     return puestas
 
 
 def _chunks(items: list[str], size: int) -> list[list[str]]:
-    """Reparte en columnas del mismo alto en vez de llenar la primera.
-
-    Con veinte vecinos y un tope de dieciséis, llenar deja una columna de
-    dieciséis y otra de cuatro; repartir deja dos de diez, que ocupa la mitad de
-    alto y se lee de una vez.
-    """
+    """Reparte en columnas del mismo alto en vez de llenar la primera."""
     if len(items) <= size:
         return [items]
     columns = (len(items) + size - 1) // size
@@ -539,27 +548,18 @@ def _chunks(items: list[str], size: int) -> list[list[str]]:
 
 
 # ── 4 · el mapa de peso, recursivo ──────────────────────────────────────────
-#: Alto reservado para el título de una carpeta, dentro de su propio marco.
 FOLDER_HEADER_H = 15.0
 #: Por debajo de esto una carpeta no lleva título ni hueco para él.
 FOLDER_LABEL_MIN = 26.0
+#: Tamaño por omisión (PNG, línea de órdenes); en la ventana se ajusta al hueco del lienzo.
+PESO_W, PESO_H = 1500.0, 950.0
 
 
-def weight_map(view: ProjectView, painter: ColorScheme,
-               width: float = 1500.0, height: float = 950.0) -> Scene:
-    """El proyecto por volumen, en bloques anidados.
-
-    Cada carpeta ocupa el espacio que le corresponde por líneas, y dentro se
-    reparte otra vez entre sus hijas con la misma regla.  Eso es recursión de la
-    que se ve: el algoritmo que reparte un rectángulo entre carpetas es EL MISMO
-    que reparte cada una de ellas entre las suyas, sin saber a qué profundidad
-    está ni cuántos niveles quedan.
-
-    Se usa el reparto «cuadrado»: en cada paso se decide si cortar en vertical u
-    horizontal según cuál deja los bloques más cerca del cuadrado.  Repartir
-    siempre en la misma dirección produce tiras larguísimas de un píxel de alto
-    donde no se lee ni el nombre ni el color.
-    """
+def weight_map(view: ProjectView, painter: ColorScheme, width: float = PESO_W,
+               height: float = PESO_H, size: tuple[float, float] | None = None) -> Scene:
+    """El proyecto por volumen en bloques anidados; el mismo reparto «cuadrado» a cada nivel."""
+    if size is not None:
+        width, height = max(320.0, size[0]), max(240.0, size[1])
     scene = Scene(mode="peso")
     root = view.tree
     if not root.total_lines:
@@ -575,11 +575,9 @@ def _place(view: ProjectView, painter: ColorScheme, scene: Scene, node: FolderNo
         return
 
     children: list[tuple[object, float]] = [
-        (child, float(child.total_lines))
-        for child in node.children if child.total_lines > 0]
+        (child, float(child.total_lines)) for child in node.children if child.total_lines > 0]
     children += [(path, float(view.by_path[path].lines))
-                 for path in node.files if path in view.by_path
-                 and view.by_path[path].lines > 0]
+                 for path in node.files if path in view.by_path and view.by_path[path].lines > 0]
     if not children:
         return
     children.sort(key=lambda item: -item[1])
@@ -596,19 +594,13 @@ def _place(view: ProjectView, painter: ColorScheme, scene: Scene, node: FolderNo
         if isinstance(item, FolderNode):
             colour = painter.group(item.path.split("/")[0], view.layer_order)
             if bw > FOLDER_LABEL_MIN and bh > FOLDER_LABEL_MIN:
-                # `_label()` centra el texto en `label.y`, así que el ancla va
-                # en el CENTRO del hueco reservado (no en su borde de arriba,
-                # que dejaba la mitad del título asomando al bloque vecino).
-                # El 3.0 es el `padding` que tendrá ITEM al recursar en él —
-                # siempre 3.0, porque su profundidad ahí ya es `depth + 1`.
+                # Centrado en el hueco que reserva la recursión (padding 3 + cabecera).
                 scene.labels.append(Label(
-                    text=item.name.upper(), x=bx + 5,
-                    y=by + 3.0 + FOLDER_HEADER_H / 2,
+                    text=item.name.upper(), x=bx + 5, y=by + 3.0 + FOLDER_HEADER_H / 2,
                     color=colour, size=THEME.typography.tiny, bold=True,
                     max_width=bw - 8, max_size=FOLDER_HEADER_H - 3.0))
             scene.frames.append(Frame(x=bx, y=by, width=bw, height=bh,
-                                      color=colour, label=item.path,
-                                      depth=depth))
+                                      color=colour, label=item.path, depth=depth))
             _place(view, painter, scene, item, bx, by, bw, bh, depth + 1)
         else:
             row = view.by_path[item]
@@ -622,12 +614,7 @@ def _place(view: ProjectView, painter: ColorScheme, scene: Scene, node: FolderNo
 
 def _squarify(items: list[tuple[object, float]], x: float, y: float,
               width: float, height: float):
-    """Reparto «cuadrado» clásico: coloca en filas y cambia de dirección.
-
-    Se van metiendo elementos en la fila actual mientras eso MEJORE la
-    proporción del peor bloque de la fila; en cuanto la empeora, se cierra la
-    fila y se empieza otra en el espacio que queda.
-    """
+    """Reparto «cuadrado»: se llena la fila mientras mejore el peor bloque, y se cambia de dirección."""
     total = sum(value for _, value in items)
     if total <= 0:
         return
@@ -677,20 +664,13 @@ def _worst(total: float, row: list[tuple[object, float]], side: float) -> float:
         return float("inf")
     side_squared = side * side
     total_squared = total * total
-    return max(side_squared * biggest / total_squared,
-               total_squared / (side_squared * smallest))
+    return max(side_squared * biggest / total_squared, total_squared / (side_squared * smallest))
 
 
-#: Al final del archivo y no arriba con los demás `import`: `charts` necesita
-#: `ColorScheme`, que se define AQUÍ, así que importarlo desde la cabecera
-#: cerraría el círculo.  Del otro lado, `charts` sólo lo necesita para anotar
-#: un tipo y lo pide bajo `TYPE_CHECKING`: en tiempo de ejecución la
-#: dependencia va en un solo sentido.
+# Abajo y no arriba: `charts` sólo pide `ColorScheme` para anotar tipos, así no hay círculo.
 from .charts import hotspot_map, size_histogram, zone_bars  # noqa: E402
 
-#: Todas las vistas, por su nombre.  Es la tabla que consultan la ventana
-#: (`ui/bridge.py`) y la línea de órdenes (`cli/commands.py`), así que añadir
-#: una vista es añadir una línea aquí y no tocar ninguna de las dos.
+#: Todas las vistas por nombre: la consultan la ventana y la línea de órdenes.
 LAYOUTS = {
     "rama": concept_map,
     "capas": layers,
@@ -700,3 +680,6 @@ LAYOUTS = {
     "reparto": zone_bars,
     "lineas": size_histogram,
 }
+
+#: Las que se maquetan a la medida del lienzo (reciben `size=(ancho, alto)` en píxeles).
+RESPONSIVE = frozenset({"capas", "peso", "calor", "reparto", "lineas"})

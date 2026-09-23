@@ -1,150 +1,66 @@
-"""
-charts.py — las tres vistas que no son un grafo.
+"""charts.py — las tres vistas que no son un grafo, con las mismas piezas de escena y sin Qt.
 
-Las cuatro de `layout.py` contestan preguntas sobre CONEXIONES: quién depende
-de quién, qué se sale de su carpeta, qué toco si cambio esto.  Hay otras tres
-preguntas que un proyecto también responde y que hasta ahora sólo se leían como
-tabla en los informes —donde hay que sumar columnas con el dedo para
-enterarse—:
-
-CALOR     ¿qué archivo me va a doler tocar?  Cada archivo es un punto: cuánto
-          cambia contra cuánto mide.  Arriba a la derecha están los grandes que
-          además se tocan seguido, que es donde se rompen las cosas.
-REPARTO   ¿en qué se ha gastado este proyecto?  La tabla de zonas y papeles del
-          Resumen, con la proporción dibujada en vez de escrita.
-TAMAÑOS   ¿cómo se reparten los tamaños de archivo?  El informe ya avisa de los
-          que pasan de 1500 líneas; esto enseña la distribución entera, que es
-          lo que dice si esos gigantes son la excepción o la costumbre.
-
-**Nada aquí es una librería de gráficos.**  Se dibujan con las mismas tres
-piezas que las otras vistas —`Node`, `Frame`, `Label`— y las pinta el mismo
-`painter.py`, así que salen igual en pantalla, en el PNG exportado y en el
-portapapeles, y se pueden probar con una aserción sobre coordenadas en vez de
-con una captura de pantalla.  Una barra es un `Frame` con relleno; un punto es
-un `Node` pequeño —y por ser un `Node` de verdad, pasar el ratón por encima
-dice de qué archivo es en la barra de estado y pulsarlo lo abre, cosa que una
-imagen de gráfico no haría—.
-
-Como en `layout.py`: cero Qt en este archivo.
+CALOR ¿qué archivo me va a doler tocar? · REPARTO ¿en qué se ha gastado el proyecto? · TAMAÑOS ¿cómo se reparten los tamaños?
 """
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..core.analysis import GIANT_LINES, ProjectView
 from ..core.model import ROLE_ORDER, ZONE_ORDER
-from .scene import Frame, Label, Node, NodeShape, Scene
+from .scene import Frame, Label, Node, NodeShape, Scene, files_text, text_width
 from .theme import ROLE_COLORS, THEME
 
 if TYPE_CHECKING:                       # pragma: no cover - sólo para tipos
     from .layout import ColorScheme
 
-#: El área de datos, en unidades de escena.  Del mismo orden que las vistas de
-#: tarjetas (una tarjeta mide 172×30) para que cambiar de vista no sea un salto
-#: de escala: el encuadre automático deja las tres gráficas con la letra del
-#: mismo tamaño aparente que un nombre de archivo en el grafo.
+#: El área de datos por omisión (PNG, línea de órdenes); en la ventana se ajusta al lienzo.
 PLOT_W = 1180.0
 PLOT_H = 620.0
 
-#: El lado de un punto del mapa de calor, y el paso de la rejilla en la que se
-#: reparten.  El paso es mayor que el punto para que dos vecinos se distingan
-#: como dos y no como una mancha.
+#: Diámetro de un punto del mapa de calor y paso de la rejilla que los reparte.
 DOT = 11.0
 DOT_STEP = 13.0
 
-#: Cuántas celdas como mucho se aparta un punto de la suya cuando está ocupada.
-#: Con tope, porque sin él la espiral acaba colocando un archivo de cinco
-#: líneas que nunca cambió a la altura de uno de trescientas: el hueco libre
-#: más cercano puede quedar lejos, y un punto que aterriza lejos MIENTE sobre
-#: sus dos coordenadas, que es peor que taparse con otro. Tres celdas son 39
-#: unidades de 1180: menos del 4 % del eje, un error que no cambia ninguna
-#: lectura. Pasado el tope se deja donde toca, encima de quien ya estuviera.
+#: Celdas que como mucho se aparta un punto ocupado: más lejos mentiría sobre sus coordenadas.
 SPREAD_REACH = 3
 
-#: Cuántas marcas lleva cada eje, sin contar el cero.
+#: Marcas de cada eje, sin contar el cero.
 TICKS = 5
 
-#: Cuántos archivos se nombran debajo del mapa de calor.  Seis: los que caben
-#: en un vistazo.  Una lista de veinte vuelve a ser una tabla, y una tabla ya
-#: hay —la de la pestaña «Riesgo»—; lo que aquí falta es el puñado que hay que
-#: mirar HOY.
+#: Archivos que se nombran bajo el mapa de calor, y su separación.
 NAMED = 6
-#: Separación entre renglones del listado.  Treinta y cuatro y no veintiséis:
-#: una etiqueta puede llegar a dibujarse a 26 unidades de alto cuando la
-#: escena se ve alejada, y dos renglones a esa distancia se tocarían.
 NAME_ROW = 34.0
 
-#: Los tres huecos de encabezado, medidos desde el borde de arriba del área de
-#: datos hacia arriba.  Separados de sobra: `painter._label()` puede llegar a
-#: dibujar un texto a 26 unidades de alto cuando la escena se ve alejada, así
-#: que dos renglones a menos de 28 de distancia se tocarían justo cuando menos
-#: se espera.
+#: Los renglones del encabezado, desde el borde de arriba del área de datos.
 TITLE_Y = -116.0
 SUBTITLE_Y = -84.0
 UNITS_Y = -54.0
+HEAD_LINE = 30.0
+#: Entre renglones de un mismo párrafo del encabezado.
+PARA_LINE = 20.0
+
+#: A partir de este ancho de lienzo la lista de nombres va a la derecha del mapa, no debajo.
+SIDE_LIST_MIN = 900.0
+
+
+@dataclass(frozen=True)
+class _Caja:
+    """El área de datos de una gráfica, en unidades de escena."""
+
+    w: float
+    h: float
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
 
 
 # ── piezas compartidas ──────────────────────────────────────────────────────
-def _nice_top(value: float) -> float:
-    """El techo redondo por encima de `value`: 1, 2, 2.5 o 5 por una potencia
-    de diez.
-
-    Sin esto el eje acaba en «847» y las marcas caen en 169,4 · 338,8 · 508,2:
-    números que nadie lee.  Con esto acaba en 1000 y las marcas son 200, 400,
-    600 — que es lo que se puede comparar de un vistazo contra otro proyecto.
-    """
-    if value <= 0:
-        return float(TICKS)
-    if value <= TICKS:
-        # Con un techo de 3 y cinco marcas, el eje sale rotulado 0 · 0,6 ·
-        # 1,2 · 1,8: decimales para contar archivos, que siempre son enteros.
-        return float(TICKS)
-    exponent = math.floor(math.log10(value))
-    base = 10.0 ** exponent
-    for step in (1.0, 2.0, 2.5, 5.0):
-        if value <= step * base:
-            return step * base
-    return 10.0 * base
-
-
-def _files_text(count: int) -> str:
-    """«1 archivo», «13 archivos».  El singular importa: es un rótulo que se
-    lee en una imagen que se comparte, no una traza de depuración."""
-    return f"{count} archivo{'s' if count != 1 else ''}"
-
-
-def _text_width(text: str, size: int, bold: bool = False) -> float:
-    """Cuánto ocupa un texto, a ojo pero por lo alto.
-
-    `Scene.bounds()` reserva `max_width` para cada etiqueta, así que ponerle a
-    todas el ancho del área de datos deja la escena más ancha que su
-    contenido: el encuadre automático mete ese vacío en la ventana y el dibujo
-    sale más pequeño de lo que cabe —en «reparto» era un tercio del ancho—.
-
-    Medir de verdad exigiría `QFontMetrics`, o sea Qt, o sea romper la regla de
-    este archivo.  Se estima por caracteres con un factor GENEROSO (0,62 del
-    tamaño de letra, contra ~0,5 real de la Segoe UI): pasarse deja un poco de
-    aire de más, quedarse corto recortaría el texto con puntos suspensivos, y
-    de los dos errores sólo uno se ve.
-
-    La negrita necesita bastante más —0,80—: con el 0,62 de la redonda, el
-    rótulo «LOS QUE MÁS CUESTA TOCAR» salía cortado en «…CUESTA TO…», que es
-    justo el error que este cálculo existe para evitar.
-    """
-    return max(60.0, len(text) * size * (0.80 if bold else 0.62))
-
-
 def _log_floor(minimo: float) -> float:
-    """Dónde empieza un eje logarítmico: la potencia de diez justo por debajo
-    del valor más pequeño que hay.
-
-    Si el eje empieza siempre en cero, el tramo entre 0 y el primer dato se
-    lleva un pedazo del dibujo para no enseñar nada: en «líneas por archivo»,
-    donde el más corto tiene cinco, el tercio de abajo salía en blanco.  Y si
-    el mínimo ES cero —«veces que ha cambiado», donde no haberse tocado nunca
-    es un dato de los importantes— el eje sigue empezando en cero.
-    """
+    """El inicio de un eje logarítmico: la potencia de diez bajo el mínimo (o cero si hay ceros)."""
     if minimo <= 0:
         return 0.0
     paso = 1.0
@@ -154,11 +70,7 @@ def _log_floor(minimo: float) -> float:
 
 
 def _log_pos(value: float, top: float, bottom: float = 0.0) -> float:
-    """De 0 a 1, en escala logarítmica y admitiendo el cero.
-
-    `log10(1 + v)` en vez de `log10(v)`: un archivo con cero cambios existe y
-    tiene que caer en el origen, no en menos infinito.
-    """
+    """De 0 a 1 en escala logarítmica con `log10(1 + v)`, para que el cero caiga en el origen."""
     lo = math.log10(1.0 + max(0.0, bottom))
     hi = math.log10(1.0 + max(bottom, top))
     if hi <= lo:
@@ -168,15 +80,14 @@ def _log_pos(value: float, top: float, bottom: float = 0.0) -> float:
 
 
 def _decades(top: float, bottom: float = 0.0) -> list[float]:
-    """Las marcas de un eje logarítmico: el suelo, las potencias de diez que
-    quepan, y el techo.  Son los números que cualquiera lee sin pensar."""
+    """Marcas logarítmicas: el suelo, las potencias de diez y el techo si no pisa a la última."""
     marcas = [bottom]
     paso = max(1.0, bottom * 10.0)
     while paso < top:
         if paso > bottom:
             marcas.append(paso)
         paso *= 10.0
-    if marcas[-1] < top:
+    if marcas[-1] < top and (marcas[-1] <= 0 or top >= marcas[-1] * 2):
         marcas.append(float(top))
     return marcas
 
@@ -190,82 +101,69 @@ def _tick_text(value: float) -> str:
     return f"{value:.1f}".replace(".", ",")
 
 
-def _heading(scene: Scene, title: str, subtitle: str, units: str) -> None:
-    """Los tres renglones de arriba, iguales en las tres gráficas.
+def _wrap(texto: str, size: float, width: float) -> list[str]:
+    """Renglones que caben en `width` con la misma estimación que `text_width`."""
+    per_line = max(12, int(width / (size * 0.62)))
+    renglones: list[str] = []
+    actual = ""
+    for palabra in texto.split():
+        prueba = f"{actual} {palabra}".strip()
+        if len(prueba) > per_line and actual:
+            renglones.append(actual)
+            actual = palabra
+        else:
+            actual = prueba
+    if actual:
+        renglones.append(actual)
+    return renglones
 
-    Van como `Label` de la escena y no como texto de la ventana a propósito:
-    una gráfica exportada a PNG sin decir qué mide es un dibujo bonito e
-    inservible, y el título tiene que viajar dentro de la imagen.
-    """
-    scene.labels.append(Label(
-        text=title, x=0.0, y=TITLE_Y, color=THEME.palette.ink,
-        size=THEME.typography.medium, bold=True,
-        max_width=_text_width(title, THEME.typography.medium, True)))
+
+def _heading(scene: Scene, title: str, subtitle: str, units: str, width: float = PLOT_W,
+             lift: float = 0.0) -> None:
+    """Título, subtítulo y unidades en párrafos partidos en renglones, apilados hacia arriba."""
+    wrap_w = max(360.0, width)
+    parrafos: list[list[tuple[str, str, int, bool]]] = [[(title, THEME.palette.ink, THEME.typography.medium, True)]]
     if subtitle:
-        scene.labels.append(Label(
-            text=subtitle, x=0.0, y=SUBTITLE_Y, color=THEME.palette.ink_dim,
-            size=THEME.typography.small,
-            max_width=_text_width(subtitle, THEME.typography.small)))
+        parrafos.append([(t, THEME.palette.ink_dim, THEME.typography.small, False)
+                         for t in _wrap(subtitle, THEME.typography.small, wrap_w)])
     if units:
-        scene.labels.append(Label(
-            text=units, x=0.0, y=UNITS_Y, color=THEME.palette.ink_faint,
-            size=THEME.typography.tiny,
-            max_width=_text_width(units, THEME.typography.tiny)))
+        parrafos.append([(t, THEME.palette.ink_faint, THEME.typography.tiny, False)
+                         for t in _wrap(units, THEME.typography.tiny, wrap_w)])
+    y = (UNITS_Y if units else SUBTITLE_Y) - lift
+    for p, parrafo in enumerate(reversed(parrafos)):
+        if p:
+            y -= HEAD_LINE - PARA_LINE + (2.0 if p == len(parrafos) - 1 else 0.0)
+        for texto, color, size, bold in reversed(parrafo):
+            scene.labels.append(Label(
+                text=texto, x=0.0, y=y, color=color, size=size, bold=bold,
+                max_width=text_width(texto, size, bold), grow=True))
+            y -= PARA_LINE
 
 
-def _grid_line(scene: Scene, x: float, y: float, width: float,
-               height: float, color: str = "") -> None:
-    """Una raya de la rejilla: un `Frame` de un pelo de grosor.
-
-    `Frame` y no `Link` porque un enlace de la escena significa «A depende de
-    B» —lo cuentan la barra de estado y el exportador— y una línea de rejilla
-    no depende de nada.
-    """
+def _grid_line(scene: Scene, x: float, y: float, width: float, height: float, color: str = "") -> None:
+    """Una raya de rejilla: un `Frame` de un pelo (un `Link` diría «A depende de B»)."""
     scene.frames.append(Frame(x=x, y=y, width=width, height=height,
                               color=color or THEME.palette.border))
 
 
 def _bar(scene: Scene, x: float, y: float, width: float, height: float,
          color: str, strength: float = 0.55) -> None:
-    """Una barra maciza.  `fill` explícito: el relleno por omisión de un
-    `Frame` (0,05) es el de un contorno de carpeta en el mapa de peso, y a esa
-    transparencia una barra no se lee como una barra."""
+    """Una barra maciza: relleno explícito, el de un contorno de carpeta no se lee como barra."""
     if width <= 0 or height <= 0:
         return
-    scene.frames.append(Frame(x=x, y=y, width=width, height=height,
-                              color=color, fill=strength))
+    scene.frames.append(Frame(x=x, y=y, width=width, height=height, color=color, fill=strength))
 
 
 def _free_cell(taken: set[tuple[int, int]], col: int, row: int,
                cols: int, rows: int) -> tuple[int, int]:
-    """La celda pedida, o la libre más cercana si esa ya está ocupada.
-
-    En un proyecto de verdad hay decenas de archivos con exactamente las
-    mismas coordenadas —los que nunca han cambiado y miden cuatro líneas— y,
-    sin apartarlos, doscientos puntos se dibujan uno encima de otro: el mapa
-    diría «aquí hay treinta archivos» donde hay doscientos, que es peor que no
-    decir nada.
-
-    La espiral tiene un orden FIJO —anillo a anillo, y dentro de cada anillo
-    siempre en el mismo sentido— y no un desplazamiento al azar: exportar la
-    misma escena dos veces tiene que dar la misma imagen, y con ruido aleatorio
-    no la daba.
-
-    Y NUNCA sale del rectángulo de datos (`cols`×`rows`): un punto empujado por
-    debajo del borde de abajo se metería entre los números del eje horizontal,
-    que es justo el solape que las pruebas de etiquetas vigilan en las otras
-    vistas.  Y se aparta como mucho `SPREAD_REACH` celdas: pasado eso se deja
-    encima de quien ya estuviera, porque un punto que aterriza lejos miente
-    sobre sus dos coordenadas y eso es peor que taparse con otro.
-    """
+    """La celda pedida o la libre más cercana: espiral de orden fijo, dentro del área y con tope."""
     col = max(0, min(cols - 1, col))
     row = max(0, min(rows - 1, row))
     if (col, row) not in taken:
         return col, row
 
     def _ok(candidate: tuple[int, int]) -> bool:
-        return (0 <= candidate[0] < cols and 0 <= candidate[1] < rows
-                and candidate not in taken)
+        return 0 <= candidate[0] < cols and 0 <= candidate[1] < rows and candidate not in taken
 
     for ring in range(1, SPREAD_REACH + 1):
         for delta in range(-ring, ring + 1):
@@ -279,71 +177,49 @@ def _free_cell(taken: set[tuple[int, int]], col: int, row: int,
     return col, row
 
 
-def _axes(scene: Scene, x_top: float, y_top: float,
-          x_title: str, y_title: str, log: bool = False,
-          x_bottom: float = 0.0, y_bottom: float = 0.0) -> None:
-    """La rejilla, las marcas de los dos ejes y el nombre de cada uno.
+def _axes(scene: Scene, caja: _Caja, x_top: float, y_top: float, x_title: str, y_title: str,
+          log: bool = False, x_bottom: float = 0.0, y_bottom: float = 0.0,
+          x_title_max: float = 0.0) -> None:
+    """Rejilla, marcas y nombres de eje; ningún texto dentro del área de datos.
 
-    Las marcas del eje vertical se escriben a la IZQUIERDA del área de datos
-    (`align="right"`, con techo de ancho) y las del horizontal por DEBAJO: no
-    hay ni un texto dentro del rectángulo donde caen los datos, que es lo que
-    garantiza que ninguna etiqueta tape un punto por muy apretada que quede la
-    nube.
-    """
+    `x_title_max` fija el ancho del título del eje X cuando a su lado hay algo en lo que no debe crecer."""
     if log:
-        verticales = [(v, _log_pos(v, y_top, y_bottom))
-                      for v in _decades(y_top, y_bottom)]
-        horizontales = [(v, _log_pos(v, x_top, x_bottom))
-                        for v in _decades(x_top, x_bottom)]
+        verticales = [(v, _log_pos(v, y_top, y_bottom)) for v in _decades(y_top, y_bottom)]
+        horizontales = [(v, _log_pos(v, x_top, x_bottom)) for v in _decades(x_top, x_bottom)]
     else:
         verticales = [(y_top * i / TICKS, i / TICKS) for i in range(TICKS + 1)]
         horizontales = [(x_top * i / TICKS, i / TICKS) for i in range(TICKS + 1)]
 
+    tiny = THEME.typography.tiny
     for valor, t in verticales:
-        y = PLOT_H - PLOT_H * t
-        _grid_line(scene, 0.0, y, PLOT_W, 1.0)
+        y = caja.h - caja.h * t
+        _grid_line(scene, 0.0, y, caja.w, 1.0)
+        texto = _tick_text(valor)
         scene.labels.append(Label(
-            text=_tick_text(valor), x=-16.0, y=y,
-            color=THEME.palette.ink_faint, size=THEME.typography.tiny,
-            align="right", max_width=140.0))
+            text=texto, x=-12.0, y=y, color=THEME.palette.ink_faint, size=tiny,
+            align="right", max_width=text_width(texto, tiny)))
     for valor, t in horizontales:
-        x = PLOT_W * t
-        _grid_line(scene, x, 0.0, 1.0, PLOT_H)
+        x = caja.w * t
+        _grid_line(scene, x, 0.0, 1.0, caja.h)
         scene.labels.append(Label(
-            text=_tick_text(valor), x=x, y=PLOT_H + 28.0,
-            color=THEME.palette.ink_faint, size=THEME.typography.tiny,
-            align="center", max_width=PLOT_W / TICKS - 24.0))
+            text=_tick_text(valor), x=x, y=caja.h + 28.0, color=THEME.palette.ink_faint,
+            size=tiny, align="center", max_width=max(40.0, caja.w / TICKS - 24.0)))
 
+    small = THEME.typography.small
     scene.labels.append(Label(
-        text=x_title, x=PLOT_W / 2, y=PLOT_H + 66.0,
-        color=THEME.palette.ink_dim, size=THEME.typography.small,
-        align="center", max_width=PLOT_W / 2))
+        text=x_title, x=caja.w / 2, y=caja.h + 60.0, color=THEME.palette.ink_dim,
+        size=small, align="center", max_width=x_title_max or text_width(x_title, small),
+        grow=not x_title_max))
+    # El del eje vertical encima del área, pegado a su esquina: no ensancha el margen izquierdo.
     scene.labels.append(Label(
-        text=y_title, x=-16.0, y=-40.0, color=THEME.palette.ink_dim,
-        size=THEME.typography.small, align="right", max_width=300.0))
+        text=y_title, x=0.0, y=-24.0, color=THEME.palette.ink_dim, size=small,
+        max_width=text_width(y_title, small), grow=True))
 
 
 # ── 5 · el mapa de calor ────────────────────────────────────────────────────
-def hotspot_map(view: ProjectView, painter: ColorScheme) -> Scene:
-    """Cada archivo, un punto: cuánto cambia contra cuánto mide.
-
-    Es el cruce clásico —frecuencia de cambio × tamaño— y el mismo que ya
-    calcula `metrics.risk_hotspots()` para la pestaña «Riesgo», sólo que ahí
-    sale como una lista de quince y aquí salen TODOS: la lista dice cuáles son
-    los peores, el mapa dice si son quince casos sueltos o la forma normal del
-    proyecto.
-
-    **Sin historial de git el eje horizontal cambia de significado**, y se
-    dice en el propio eje: sin `git log` todos los archivos tendrían cero
-    cambios y la nube se aplastaría contra el margen izquierdo, así que en ese
-    caso se mide de cuánta gente depende cada archivo —que también contesta
-    «cuánto duele tocarlo» y siempre está disponible—.  Nunca se inventa un
-    número: se mide otro y se escribe cuál.
-
-    `painter` no se usa —el color aquí lo decide el ESTADO del archivo, no
-    su papel; ver más abajo— pero se recibe igual porque la tabla `LAYOUTS`
-    llama a todas las vistas con la misma firma.
-    """
+def hotspot_map(view: ProjectView, painter: ColorScheme,
+                size: tuple[float, float] | None = None) -> Scene:
+    """Cada archivo, un punto: cuánto cambia contra cuánto mide; sin git, de cuántos depende."""
     scene = Scene(mode="calor")
     files = [f for f in view.files if f.lines > 0]
     churn = view.churn
@@ -353,20 +229,26 @@ def hotspot_map(view: ProjectView, painter: ColorScheme) -> Scene:
         _heading(scene, "MAPA DE CALOR", "No hay ningún archivo que medir.", "")
         return scene.index()
 
-    def _x_of(path: str) -> int:
-        return (churn.get(path, 0) if by_commits
-                else view.graph.fan_in.get(path, 0))
+    side = size is not None and size[0] >= SIDE_LIST_MIN
+    if size is None:
+        caja = _Caja(PLOT_W, PLOT_H)
+    elif side:
+        caja = _Caja(_clamp(size[0] * 0.62 - 90.0, 420.0, PLOT_W),
+                     _clamp(size[1] - 215.0, 200.0, PLOT_H))
+    else:
+        caja = _Caja(_clamp(size[0] - 100.0, 300.0, PLOT_W), _clamp(size[1] - 380.0, 150.0, PLOT_H))
+    fila = NAME_ROW if size is None else 30.0
 
-    # Los techos SIN redondear a números bonitos: en logarítmico las marcas
-    # ya son potencias de diez, y redondear 17 248 hasta 20 000 sólo empujaría
-    # la nube hacia abajo sin ganar nada.
+    def _x_of(path: str) -> int:
+        return churn.get(path, 0) if by_commits else view.graph.fan_in.get(path, 0)
+
+    # Techos sin redondear: en logarítmico las marcas ya son potencias de diez.
     x_top = float(max((_x_of(f.path) for f in files), default=1)) or 1.0
     y_top = float(max(f.lines for f in files))
     x_bottom = _log_floor(min(_x_of(f.path) for f in files))
     y_bottom = _log_floor(min(f.lines for f in files))
 
-    x_title = ("veces que ha cambiado  ·  commits que lo tocan"
-               if by_commits else
+    x_title = ("veces que ha cambiado  ·  commits que lo tocan" if by_commits else
                "cuántos archivos dependen de él  ·  sin historial de git a mano")
     _heading(
         scene, "MAPA DE CALOR",
@@ -374,155 +256,129 @@ def hotspot_map(view: ProjectView, painter: ColorScheme) -> Scene:
         "archivos de diecisiete mil líneas aplastan a los otros trescientos "
         "contra el suelo y no se ve nada. Las dos rayas son las medianas.",
         "cada punto es un archivo  ·  azul = está en un grupo enredado  ·  "
-        "ámbar = tiene una dependencia contra las capas  ·  los que caen en "
-        "el mismo sitio se apartan una celda para no taparse")
-    _axes(scene, x_top, y_top, x_title, "líneas del archivo ↑", log=True,
-          x_bottom=x_bottom, y_bottom=y_bottom)
+        "rojo = tiene una dependencia contra las capas  ·  los que caen en "
+        "el mismo sitio se apartan una celda para no taparse",
+        width=caja.w if size is None else size[0] - 40.0, lift=8.0)
+    _axes(scene, caja, x_top, y_top, x_title, "líneas del archivo ↑", log=True,
+          x_bottom=x_bottom, y_bottom=y_bottom, x_title_max=caja.w + 100.0 if side else 0.0)
 
-    if GIANT_LINES <= y_top:  # noqa: SIM102 - la raya de los gigantes
-        # La misma raya que el informe menciona en palabras («archivos que
-        # pasan de 1500 líneas»): dibujada, se ve de una vez cuántos están por
-        # encima en lugar de tener que contarlos en una lista.
-        giant_y = PLOT_H - PLOT_H * _log_pos(GIANT_LINES, y_top, y_bottom)
-        _grid_line(scene, 0.0, giant_y, PLOT_W, 1.0, THEME.palette.warning)
+    if GIANT_LINES <= y_top:
+        # La raya de los gigantes: se ve cuántos pasan del umbral sin contarlos en una lista.
+        giant_y = caja.h - caja.h * _log_pos(GIANT_LINES, y_top, y_bottom)
+        _grid_line(scene, 0.0, giant_y, caja.w, 1.0, THEME.palette.ink_dim)
         scene.labels.append(Label(
-            text=f"{GIANT_LINES} líneas", x=PLOT_W + 14.0, y=giant_y,
-            color=THEME.palette.warning, size=THEME.typography.tiny,
-            align="left", max_width=180.0))
+            text=f"{GIANT_LINES} líneas", x=caja.w + 12.0, y=giant_y,
+            color=THEME.palette.ink_dim, size=THEME.typography.tiny, align="left",
+            max_width=110.0 if side else text_width(f"{GIANT_LINES} líneas", THEME.typography.tiny),
+            grow=not side))
 
     cyclic = view.graph.cyclic_nodes
     breaking = {v.src for v in view.architecture.violations}
 
-    # Las dos medianas, que parten el mapa en cuatro. El cuadrante de arriba a
-    # la derecha —más grande que la mitad Y se toca más que la mitad— es el
-    # que importa, y sin las dos rayas hay que estimarlo a ojo. Van en
-    # `border_strong` y no en un color con significado: son una referencia,
-    # no un aviso.
+    # Las medianas parten el mapa en cuatro: arriba a la derecha es lo que importa.
     medio_x = sorted(_x_of(f.path) for f in files)[len(files) // 2]
     medio_y = sorted(f.lines for f in files)[len(files) // 2]
     if 0 < medio_x < x_top:
-        _grid_line(scene, PLOT_W * _log_pos(medio_x, x_top, x_bottom), 0.0,
-                   1.0, PLOT_H, THEME.palette.border_strong)
+        _grid_line(scene, caja.w * _log_pos(medio_x, x_top, x_bottom), 0.0, 1.0, caja.h,
+                   THEME.palette.border_strong)
     if 0 < medio_y < y_top:
-        _grid_line(scene, 0.0,
-                   PLOT_H - PLOT_H * _log_pos(medio_y, y_top, y_bottom),
-                   PLOT_W, 1.0, THEME.palette.border_strong)
+        _grid_line(scene, 0.0, caja.h - caja.h * _log_pos(medio_y, y_top, y_bottom), caja.w, 1.0,
+                   THEME.palette.border_strong)
 
-    # De mayor a menor: el archivo grande se queda con su celda exacta y son
-    # los pequeños —de los que hay cientos y da igual un píxel— los que se
-    # apartan al hueco de al lado.
-    cols, rows = int(PLOT_W // DOT_STEP), int(PLOT_H // DOT_STEP)
+    # De mayor a menor: el grande conserva su celda y se apartan los pequeños.
+    cols, rows = int(caja.w // DOT_STEP), int(caja.h // DOT_STEP)
     taken: set[tuple[int, int]] = set()
     for row in sorted(files, key=lambda f: (-f.lines, f.path)):
         x_value = _x_of(row.path)
-        px = PLOT_W * _log_pos(x_value, x_top, x_bottom)
-        py = PLOT_H - PLOT_H * _log_pos(row.lines, y_top, y_bottom)
-        cell = _free_cell(taken, int(px // DOT_STEP), int(py // DOT_STEP),
-                          cols, rows)
+        px = caja.w * _log_pos(x_value, x_top, x_bottom)
+        py = caja.h - caja.h * _log_pos(row.lines, y_top, y_bottom)
+        cell = _free_cell(taken, int(px // DOT_STEP), int(py // DOT_STEP), cols, rows)
         taken.add(cell)
-        # Gris y NO el color del papel (`painter.of`), aunque se tenga a mano:
-        # el azul de «gráfico» es exactamente `info` y el ámbar de «almacén»
-        # es exactamente `warning`, así que colorear por papel hacía que la
-        # leyenda de arriba mintiera —había puntos azules que no estaban en
-        # ningún ciclo—. Aquí el color significa UNA cosa: en qué estado está
-        # el archivo. Y sobre un fondo gris, los dos estados que importan se
-        # ven de lejos, que es lo que no pasaba con ocho colores compitiendo.
+        # El color dice el ESTADO, no el papel: con los colores de papel la leyenda mentiría.
         if row.path in cyclic:
             color = THEME.palette.info
         elif row.path in breaking:
-            color = THEME.palette.warning
+            color = THEME.palette.danger
         else:
-            color = THEME.palette.muted
+            color = THEME.palette.ink_faint
         scene.add_node(Node(
             path=row.path, label=row.name,
-            x=cell[0] * DOT_STEP + DOT_STEP / 2,
-            y=cell[1] * DOT_STEP + DOT_STEP / 2,
-            color=color, shape=NodeShape.CARD, width=DOT, height=DOT,
+            x=cell[0] * DOT_STEP + DOT_STEP / 2, y=cell[1] * DOT_STEP + DOT_STEP / 2,
+            color=color, shape=NodeShape.DOT, width=DOT, height=DOT, radius=DOT / 2,
             group=row.layer, role=row.role.value, lang=row.lang,
             detail=f"{row.lines} líneas · {x_value}"))
 
-    _worst(scene, view, files, _x_of, x_top, y_top, by_commits,
-           cyclic, breaking)
+    _worst(scene, caja, files, _x_of, x_top, y_top, by_commits, cyclic, breaking, side, fila)
     return scene.index()
 
 
-def _worst(scene: Scene, view: ProjectView, files, x_of, x_top: float,
-           y_top: float, by_commits: bool, cyclic, breaking) -> None:
-    """Los que caen más arriba y más a la derecha, con nombre y apellidos.
-
-    Es lo que le faltaba a esta gráfica para servir de algo.  Una nube de
-    trescientos puntos grises contesta «¿cómo está el proyecto?» —bien, mal,
-    apelotonado— pero no contesta «¿y entonces qué hago?»: para eso hay que ir
-    punto por punto con el ratón hasta dar con los de la esquina.  Escritos
-    debajo, la gráfica pasa de describir a señalar.
-
-    El orden es el producto de las dos coordenadas ya normalizadas, que es la
-    misma idea que `metrics.RiskFile.risk` (cuánto se toca × cuánto pesa) pero
-    medida sobre lo que el mapa está enseñando de verdad —incluido el caso sin
-    historial de git, donde el eje pasa a ser de cuánta gente depende—.  Así
-    lo que se nombra es SIEMPRE lo que está más lejos en la esquina, y no otra
-    cosa parecida calculada por su cuenta.
-    """
+def _worst(scene: Scene, caja: _Caja, files, x_of, x_top: float, y_top: float,
+           by_commits: bool, cyclic, breaking, side: bool, fila: float = NAME_ROW) -> None:
+    """Los más arriba a la derecha, con nombre: la gráfica pasa de describir a señalar."""
     if not files:
         return
     ranking = sorted(
         files,
-        key=lambda f: (-_log_pos(x_of(f.path), x_top)
-                       * _log_pos(f.lines, y_top), -f.lines, f.path))[:NAMED]
-    # Nada que señalar si ni el primero se ha movido nunca: en un proyecto sin
-    # historial y sin dependencias, cualquier orden sería inventado.
+        key=lambda f: (-_log_pos(x_of(f.path), x_top) * _log_pos(f.lines, y_top),
+                       -f.lines, f.path))[:NAMED]
+    # Si ni el primero se ha movido nunca, cualquier orden sería inventado.
     if x_of(ranking[0].path) <= 0:
         return
 
-    y = PLOT_H + 116.0
+    tiny, small = THEME.typography.tiny, THEME.typography.small
+    cabecera = "LOS QUE MÁS CUESTA TOCAR"
+    if side:
+        x0, y = caja.w + 130.0, 0.0
+    else:
+        x0, y = 0.0, caja.h + 108.0
     scene.labels.append(Label(
-        text="LOS QUE MÁS CUESTA TOCAR", x=0.0, y=y,
-        color=THEME.palette.ink_faint, size=THEME.typography.tiny, bold=True,
-        max_width=_text_width("LOS QUE MÁS CUESTA TOCAR",
-                              THEME.typography.tiny, True)))
+        text=cabecera, x=x0, y=y, color=THEME.palette.ink_faint, size=tiny, bold=True,
+        max_width=text_width(cabecera, tiny, True), grow=True))
     unidad = "cambios" if by_commits else "dependientes"
+    detalle_x = x0 + (200.0 if side else _clamp(caja.w * 0.5, 200.0, 360.0))
     for i, row in enumerate(ranking):
-        y += NAME_ROW
+        # La cabecera crece hacia la derecha: la primera fila, al menos a un renglón entero.
+        y += max(fila, HEAD_LINE + 2.0) if i == 0 else fila
         marca = ("en un grupo enredado" if row.path in cyclic
                  else "rompe las capas" if row.path in breaking else "")
         color = (THEME.palette.info if row.path in cyclic
-                 else THEME.palette.warning if row.path in breaking
+                 else THEME.palette.danger if row.path in breaking
                  else THEME.palette.ink)
         nombre = f"{i + 1}   {row.name}"
         scene.labels.append(Label(
-            text=nombre, x=0.0, y=y, color=color,
-            size=THEME.typography.small,
-            max_width=_text_width(nombre, THEME.typography.small)))
-        detalle = (f"{row.lines} líneas · {x_of(row.path)} {unidad}"
-                   + (f" · {marca}" if marca else ""))
+            text=nombre, x=x0, y=y, color=color, size=small, max_width=detalle_x - x0 - 12.0))
+        detalle = f"{row.lines} líneas · {x_of(row.path)} {unidad}" + (f" · {marca}" if marca else "")
         scene.labels.append(Label(
-            text=detalle, x=360.0, y=y, color=THEME.palette.ink_dim,
-            size=THEME.typography.tiny,
-            max_width=_text_width(detalle, THEME.typography.tiny)))
+            text=detalle, x=detalle_x, y=y, color=THEME.palette.ink_dim, size=tiny,
+            max_width=text_width(detalle, tiny), grow=True))
 
 
 # ── 6 · el reparto ──────────────────────────────────────────────────────────
-#: Alto de una fila y de su barra.  La fila deja aire de sobra por arriba y por
-#: abajo para que el nombre de al lado —que puede crecer hasta 26 unidades al
-#: alejar— no toque el de la fila siguiente.
+#: Alto de fila, grosor de la barra y largo de la barra al 100 %, por omisión.
 ROW_H = 52.0
-BAR_H = 26.0
+BAR_H = 12.0
 BAR_MAX = 880.0
 BLOCK_GAP = 96.0
 
 
-def zone_bars(view: ProjectView, painter: ColorScheme) -> Scene:
-    """En qué se ha gastado el proyecto: por zona y por papel.
+def _fila_reparto(scene: Scene, y: float, nombre: str, color: str, share: float,
+                  cifra: str, bar_max: float) -> None:
+    """Una fila: el nombre a la izquierda, la barra sobre su pista del 100 % y la cifra debajo."""
+    tiny, small = THEME.typography.tiny, THEME.typography.small
+    scene.frames.append(Frame(x=0.0, y=y, width=bar_max, height=BAR_H,
+                              color=THEME.palette.overlay, label="pista", fill=1.0))
+    _bar(scene, 0.0, y, bar_max * share, BAR_H, color, strength=0.75)
+    scene.labels.append(Label(
+        text=nombre, x=-14.0, y=y + BAR_H / 2, color=color, size=small, bold=True,
+        align="right", max_width=text_width(nombre, small, True), grow=True))
+    scene.labels.append(Label(
+        text=cifra, x=0.0, y=y + BAR_H + 12.0, color=THEME.palette.ink_dim, size=tiny,
+        max_width=text_width(cifra, tiny), grow=True))
 
-    Es la tabla «Cómo se reparte» del Resumen, con la proporción dibujada.  La
-    tabla ya trae los números y esto no los sustituye —siguen escritos al final
-    de cada barra—: lo que añade es que «la mitad de este proyecto es interfaz»
-    se vea sin restar dos columnas mentalmente.
 
-    Dos bloques y no uno: la ZONA es el corte gordo (cuatro cajones) y el PAPEL
-    es el fino (ocho).  Mezclarlos en una sola lista da doce barras de las que
-    cuatro son la suma de las otras ocho, y eso se lee mal.
-    """
+def zone_bars(view: ProjectView, painter: ColorScheme,
+              size: tuple[float, float] | None = None) -> Scene:
+    """En qué se ha gastado el proyecto: por zona (corte gordo) y por papel (fino)."""
     scene = Scene(mode="reparto")
     files = view.files
     if not files:
@@ -530,91 +386,68 @@ def zone_bars(view: ProjectView, painter: ColorScheme) -> Scene:
         return scene.index()
 
     total_lines = sum(f.lines for f in files) or 1
+    total_files = len(files) or 1
     zones: dict[str, list] = {}
     for row in files:
         zones.setdefault(row.role.zone, []).append(row)
+    counts = view.overview.roles
+
+    por_zona = []
+    for zone in ZONE_ORDER:
+        group = zones.get(zone)
+        if group:
+            lines = sum(f.lines for f in group)
+            share = lines / total_lines
+            por_zona.append((zone, painter.group(zone, ZONE_ORDER), share,
+                             f"{files_text(len(group))} · {lines} líneas · {round(share * 100)} %"))
+    por_papel = []
+    for role in ROLE_ORDER:
+        count = counts.get(role, 0)
+        if count:
+            share = count / total_files
+            por_papel.append((role.value, ROLE_COLORS.get(role, THEME.palette.ink_faint), share,
+                              f"{files_text(count)} · {round(share * 100)} %"))
+
+    bar_max, row_h, gap = BAR_MAX, ROW_H, BLOCK_GAP
+    if size is not None:
+        # La barra se queda con todo el ancho que no ocupan los nombres de la izquierda.
+        margen = max(text_width(nombre, THEME.typography.small, True) for nombre, *_ in por_zona + por_papel)
+        bar_max = _clamp(size[0] - margen - 34.0, 160.0, BAR_MAX)
+        row_h = _clamp((size[1] - 250.0) / max(1, len(por_zona) + len(por_papel)), 40.0, ROW_H)
+        gap = row_h * 1.5
 
     _heading(
         scene, "REPARTO",
         "Clasificado por lo que hace cada archivo por dentro, no por la "
         "carpeta donde está. La barra mide líneas; el número, archivos.",
-        "arriba, el corte gordo (zonas)  ·  abajo, el papel exacto de cada "
-        "archivo")
+        "arriba, el corte gordo (zonas)  ·  abajo, el papel exacto de cada archivo",
+        width=bar_max)
 
+    tiny = THEME.typography.tiny
     y = 0.0
-    scene.labels.append(Label(
-        text="POR ZONA", x=-16.0, y=y - 34.0, color=THEME.palette.ink_faint,
-        size=THEME.typography.tiny, bold=True, align="right", max_width=300.0))
-    for zone in ZONE_ORDER:
-        group = zones.get(zone)
-        if not group:
-            continue
-        lines = sum(f.lines for f in group)
-        share = lines / total_lines
-        color = painter.group(zone, ZONE_ORDER)
-        _bar(scene, 0.0, y, BAR_MAX * share, BAR_H, color)
+    for titulo, filas in (("POR ZONA", por_zona), ("POR PAPEL", por_papel)):
+        if titulo == "POR PAPEL":
+            y += gap
         scene.labels.append(Label(
-            text=zone, x=-16.0, y=y + BAR_H / 2, color=color,
-            size=THEME.typography.small, bold=True, align="right",
-            max_width=260.0))
-        scene.labels.append(Label(
-            text=(cifra := f"{_files_text(len(group))} · {lines} líneas · "
-                           f"{round(share * 100)} %"),
-            x=BAR_MAX * share + 16.0, y=y + BAR_H / 2,
-            color=THEME.palette.ink_dim, size=THEME.typography.tiny,
-            align="left",
-            max_width=_text_width(cifra, THEME.typography.tiny)))
-        y += ROW_H
-
-    total_files = len(files) or 1
-    counts = view.overview.roles
-    y += BLOCK_GAP
-    scene.labels.append(Label(
-        text="POR PAPEL", x=-16.0, y=y - 34.0, color=THEME.palette.ink_faint,
-        size=THEME.typography.tiny, bold=True, align="right", max_width=300.0))
-    for role in ROLE_ORDER:
-        count = counts.get(role, 0)
-        if not count:
-            continue
-        share = count / total_files
-        color = ROLE_COLORS.get(role, THEME.palette.ink_faint)
-        _bar(scene, 0.0, y, BAR_MAX * share, BAR_H, color)
-        scene.labels.append(Label(
-            text=role.value, x=-16.0, y=y + BAR_H / 2, color=color,
-            size=THEME.typography.small, bold=True, align="right",
-            max_width=260.0))
-        scene.labels.append(Label(
-            text=(cifra := f"{_files_text(count)} · "
-                           f"{round(share * 100)} %"),
-            x=BAR_MAX * share + 16.0, y=y + BAR_H / 2,
-            color=THEME.palette.ink_dim, size=THEME.typography.tiny,
-            align="left",
-            max_width=_text_width(cifra, THEME.typography.tiny)))
-        y += ROW_H
+            text=titulo, x=-14.0, y=y - 26.0, color=THEME.palette.ink_faint, size=tiny,
+            bold=True, align="right", max_width=text_width(titulo, tiny, True), grow=True))
+        for nombre, color, share, cifra in filas:
+            _fila_reparto(scene, y, nombre, color, share, cifra, bar_max)
+            y += row_h
     return scene.index()
 
 
 # ── 7 · los tamaños ─────────────────────────────────────────────────────────
-#: Los cortes, en líneas.  No son redondos por gusto: los tres primeros parten
-#: la franja donde vive la mayoría de los archivos de cualquier proyecto —y si
-#: fueran de mil en mil, el noventa por ciento caería en la primera barra y el
-#: histograma no diría nada—; el último es el mismo umbral que el informe ya
-#: usa para avisar de los gigantes.
+#: Los cortes en líneas: tres para la franja donde vive casi todo y el último, el umbral de gigante.
 BUCKETS: tuple[int, ...] = (50, 150, 300, 600, 1000, GIANT_LINES)
 COLUMN_W = 118.0
 COLUMN_GAP = 46.0
 COLUMN_MAX_H = 520.0
 
 
-def size_histogram(view: ProjectView, painter: ColorScheme) -> Scene:
-    """Cuántos archivos hay de cada tamaño, y de qué zona son.
-
-    El informe ya avisa de los que pasan de 1500 líneas, pero un aviso de
-    outliers no dice si son la excepción o el final de una cuesta.  Cada barra
-    va partida por zona porque «los gigantes son todos de interfaz» y «los
-    gigantes están repartidos» son dos proyectos distintos con el mismo número
-    de gigantes.
-    """
+def size_histogram(view: ProjectView, painter: ColorScheme,
+                   size: tuple[float, float] | None = None) -> Scene:
+    """Cuántos archivos hay de cada tamaño, cada columna partida por zona."""
     scene = Scene(mode="lineas")
     files = view.files
     if not files:
@@ -625,6 +458,15 @@ def size_histogram(view: ProjectView, painter: ColorScheme) -> Scene:
     names = [f"≤ {edges[0]}"]
     names += [f"{edges[i] + 1}–{edges[i + 1]}" for i in range(len(edges) - 1)]
     names.append(f"> {edges[-1]}")
+
+    col_w, col_gap, max_h = COLUMN_W, COLUMN_GAP, COLUMN_MAX_H
+    if size is not None:
+        total = _clamp(size[0] - 40.0, 440.0, len(names) * COLUMN_W + (len(names) - 1) * COLUMN_GAP)
+        step = total / (len(names) - 0.28)
+        col_w, col_gap = step * 0.72, step * 0.28
+        max_h = _clamp(size[1] - 260.0, 150.0, COLUMN_MAX_H)
+    step = col_w + col_gap
+    ancho = len(names) * step - col_gap
 
     columns: list[dict[str, int]] = [{} for _ in names]
     for row in files:
@@ -637,56 +479,59 @@ def size_histogram(view: ProjectView, painter: ColorScheme) -> Scene:
         bucket[row.role.zone] = bucket.get(row.role.zone, 0) + 1
 
     tallest = max((sum(c.values()) for c in columns), default=0) or 1
+
+    # La leyenda, un rótulo por zona en su color; si no cabe en un renglón, sube otro.
+    tiny = THEME.typography.tiny
+    renglones: list[list[tuple[str, str, float]]] = [[]]
+    x = 0.0
+    for zone in ZONE_ORDER:
+        texto = f"■ {zone}"
+        w = text_width(texto, tiny) * 1.3
+        if x and x + w > ancho:
+            renglones.append([])
+            x = 0.0
+        renglones[-1].append((texto, painter.group(zone, ZONE_ORDER), x))
+        x += w + 24.0
+    for i, fila in enumerate(renglones):
+        for texto, color, lx in fila:
+            scene.labels.append(Label(
+                text=texto, x=lx, y=UNITS_Y - HEAD_LINE * (len(renglones) - 1 - i),
+                color=color, size=tiny, align="left", max_width=text_width(texto, tiny) * 1.3))
+
     _heading(
         scene, "TAMAÑOS",
         f"Cuántos archivos hay de cada tamaño. La última columna son los que "
-        f"ya no se leen de una vez: más de {GIANT_LINES} líneas.", "")
+        f"ya no se leen de una vez: más de {GIANT_LINES} líneas.", "",
+        width=ancho, lift=HEAD_LINE * (len(renglones) - 1))
 
-    # La leyenda: un `Label` por zona, cada uno de SU color. Ocupa el renglón
-    # que en las otras dos gráficas lleva la línea de unidades —de ahí que
-    # `_heading` reciba "" ahí arriba— porque un `Label` sólo sabe de un color
-    # y una leyenda de cuatro colores en un solo texto sería gris entera.
-    legend_x = 0.0
-    for zone in ZONE_ORDER:
-        scene.labels.append(Label(
-            text=f"■ {zone}", x=legend_x, y=UNITS_Y,
-            color=painter.group(zone, ZONE_ORDER),
-            size=THEME.typography.tiny, align="left", max_width=170.0))
-        legend_x += 190.0
-
-    step = COLUMN_W + COLUMN_GAP
     for i, (name, bucket) in enumerate(zip(names, columns)):
         total = sum(bucket.values())
         x = i * step
-        height = COLUMN_MAX_H * total / tallest
-        top = COLUMN_MAX_H - height
+        height = max_h * total / tallest
+        top = max_h - height
         cursor = top
         for zone in ZONE_ORDER:
             count = bucket.get(zone, 0)
             if not count:
                 continue
             slice_h = height * count / total
-            _bar(scene, x, cursor, COLUMN_W, slice_h,
-                 painter.group(zone, ZONE_ORDER))
+            _bar(scene, x, cursor, col_w, slice_h, painter.group(zone, ZONE_ORDER))
             cursor += slice_h
-        # La columna vacía también se dibuja —una raya al ras del suelo— para
-        # que el hueco se lea como «aquí no hay ninguno» y no como «aquí falta
-        # una columna».
-        _grid_line(scene, x, COLUMN_MAX_H, COLUMN_W, 1.0)
+        # La columna vacía también: una raya al ras dice «aquí no hay ninguno».
+        _grid_line(scene, x, max_h, col_w, 1.0)
         scene.labels.append(Label(
-            text=str(total), x=x + COLUMN_W / 2, y=top - 22.0,
+            text=str(total), x=x + col_w / 2, y=top - 20.0,
             color=THEME.palette.ink if total else THEME.palette.ink_faint,
-            size=THEME.typography.small, bold=bool(total), align="center",
-            max_width=COLUMN_W))
+            size=THEME.typography.small, bold=bool(total), align="center", max_width=col_w))
+        gigante = i == len(names) - 1
         scene.labels.append(Label(
-            text=name, x=x + COLUMN_W / 2, y=COLUMN_MAX_H + 28.0,
-            color=(THEME.palette.warning if i == len(names) - 1
-                   else THEME.palette.ink_faint),
-            size=THEME.typography.tiny, align="center", max_width=COLUMN_W))
+            text=name, x=x + col_w / 2, y=max_h + 24.0,
+            color=THEME.palette.ink if gigante else THEME.palette.ink_faint,
+            size=tiny, bold=gigante, align="center", max_width=step - 4.0))
     scene.labels.append(Label(
-        text="líneas por archivo", x=(len(names) - 1) * step / 2 + COLUMN_W / 2,
-        y=COLUMN_MAX_H + 66.0, color=THEME.palette.ink_dim,
-        size=THEME.typography.small, align="center", max_width=400.0))
+        text="líneas por archivo", x=ancho / 2, y=max_h + 56.0, color=THEME.palette.ink_dim,
+        size=THEME.typography.small, align="center",
+        max_width=text_width("líneas por archivo", THEME.typography.small), grow=True))
     return scene.index()
 
 

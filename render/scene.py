@@ -1,21 +1,6 @@
-"""
-scene.py — el dibujo, descrito sin dibujarlo.
+"""scene.py — el dibujo descrito sin dibujarlo: nodos, enlaces y rótulos con coordenadas.
 
-Una escena es una lista de nodos, enlaces y etiquetas con coordenadas y
-colores.  No sabe pintar: sabe QUÉ hay y DÓNDE.  Quien pinta es otro, y por eso
-la misma escena sirve para la pantalla, para un PNG y para el portapapeles sin
-una sola línea repetida.
-
-Ésa fue la duda al pasar la ventana a Qt Quick: la vista anterior se apoyaba en
-`QGraphicsView`, que trae de serie el copiar-como-imagen y el exportar a PNG en
-dos líneas.  Separando el modelo del pintor eso deja de ser una propiedad del
-widget y pasa a ser una propiedad del programa: pintar en pantalla y pintar en
-un `QImage` son la misma llamada con otro lienzo detrás.
-
-**La localización.**  Encontrar qué nodo hay bajo el ratón recorriendo la lista
-entera es aceptable con cincuenta nodos y no lo es con dos mil, y es una
-operación que ocurre en CADA movimiento del ratón.  La escena guarda una
-cuadrícula: se mira sólo la celda de debajo del cursor y sus vecinas.
+La misma escena sirve para la pantalla, el PNG y el portapapeles; una cuadrícula localiza el nodo bajo el ratón.
 """
 from __future__ import annotations
 
@@ -26,20 +11,24 @@ from enum import Enum
 CELL = 120.0        # lado de la celda de la cuadrícula de localización
 
 
+def text_width(text: str, size: float, bold: bool = False) -> float:
+    """Ancho de un texto estimado por lo alto (sin Qt): pasarse deja aire, quedarse corto recorta."""
+    return max(60.0, len(text) * size * (0.80 if bold else 0.62))
+
+
+def files_text(count: int) -> str:
+    """«1 archivo», «13 archivos»."""
+    return f"{count} archivo{'s' if count != 1 else ''}"
+
+
 class NodeShape(str, Enum):
     CARD = "card"           # tarjeta rectangular con etiqueta dentro
     HUB = "hub"             # el nodo central del proyecto
+    DOT = "dot"             # un punto de gráfica, sin texto
 
 
 class Emphasis(str, Enum):
-    """Cómo se está mirando ahora mismo un elemento.
-
-    No es su color: es su PAPEL en la mirada actual.  El mismo nodo es `NORMAL`
-    mientras nadie lo toca, `FOCUS` cuando es el elegido y `MUTED` cuando el
-    foco está en otro sitio.  Guardarlo como estado en vez de recalcular colores
-    permite que encender un archivo sea cambiar un campo y repintar, y no volver
-    a construir la escena entera.
-    """
+    """El papel de un elemento en la mirada actual (no su color)."""
 
     NORMAL = "normal"
     FOCUS = "focus"
@@ -80,12 +69,7 @@ class Node:
         return self.y - self.radius
 
     def hit_radius(self) -> float:
-        """Cuánto margen se le da al ratón para acertarle.
-
-        Un punto de tres píxeles es imposible de señalar con precisión, así que
-        la zona sensible es más grande que el dibujo.  No es una trampa: es que
-        lo que el usuario apunta es el NOMBRE, no el punto.
-        """
+        """Zona sensible al ratón: más grande que el dibujo en los puntos pequeños."""
         if self.shape is NodeShape.CARD:
             return max(self.width, self.height) / 2
         if self.shape is NodeShape.HUB:
@@ -103,24 +87,17 @@ class Link:
     backward: bool = False
     emphasis: Emphasis = Emphasis.NORMAL
     arrow: bool = False
-    #: Cuánto se retira la punta de la flecha del centro del nodo destino.
-    #: Lo sabe quien COLOCA los nodos, no quien los pinta: el pintor no
-    #: tiene por qué conocer el ancho de una tarjeta, y cuando lo tenía
-    #: escrito a mano la flecha se clavaba en mitad del texto en cuanto
-    #: alguien cambiaba ese ancho.
+    #: Retirada de la punta en un destino redondo (el nudo).
     arrow_inset: float = 0.0
+    #: Medio ancho y medio alto de la tarjeta destino: la punta se para en su borde.
+    target_half: tuple[float, float] = (0.0, 0.0)
     #: Adorno estructural (el tronco de una carpeta), no una dependencia real.
     decorative: bool = False
 
 
 @dataclass(slots=True)
 class Frame:
-    """Un rectángulo de agrupación: el contorno de una carpeta en el mapa de peso.
-
-    Tiene su propio tipo en vez de reutilizar `Node` con los campos cambiados
-    de significado: un rectángulo guardado en algo pensado para un punto o una
-    tarjeta funciona hasta que alguien lee el código y se cree la mentira.
-    """
+    """Un rectángulo: contorno de carpeta, barra de gráfica o raya de rejilla."""
 
     x: float
     y: float
@@ -129,12 +106,7 @@ class Frame:
     color: str
     label: str = ""
     depth: int = 0
-    #: Cuánto se rellena, de 0 a 1.  Cero —lo de siempre— deja que mande la
-    #: profundidad: un contorno de carpeta del mapa de peso se pinta casi
-    #: transparente a propósito, porque lo que importa ahí son las tarjetas de
-    #: dentro y el marco sólo las agrupa.  Una BARRA de una gráfica es al
-    #: revés: el rectángulo ES el dato, y a un cinco por ciento de opacidad no
-    #: se lee como una barra sino como una sombra.
+    #: Relleno de 0 a 1; cero deja mandar a la profundidad (contornos casi transparentes).
     fill: float = 0.0
 
 
@@ -149,10 +121,10 @@ class Label:
     rotation: float = 0.0
     align: str = "left"             # left | center | right
     max_width: float = 0.0
-    #: Techo del tamaño de letra, en unidades de escena.  0 = sin techo propio
-    #: (sólo manda `MAX_LABEL_PX`).  Es lo que impide que un título crezca al
-    #: alejar más de lo que mide el hueco donde vive.
+    #: Techo propio del tamaño de letra en unidades de escena, en lugar de `MAX_LABEL_PX` (0 = el general).
     max_size: float = 0.0
+    #: Texto libre (títulos, cifras): su ancho crece con la letra en vez de recortarse.
+    grow: bool = False
 
 
 @dataclass
@@ -167,10 +139,8 @@ class Scene:
     hub: Node | None = None
 
     _by_path: dict[str, Node] = field(default_factory=dict, repr=False)
-    _grid: dict[tuple[int, int], list[Node]] = field(default_factory=dict,
-                                                     repr=False)
-    _links_by_node: dict[str, list[Link]] = field(default_factory=dict,
-                                                  repr=False)
+    _grid: dict[tuple[int, int], list[Node]] = field(default_factory=dict, repr=False)
+    _links_by_node: dict[str, list[Link]] = field(default_factory=dict, repr=False)
 
     # ── construcción ────────────────────────────────────────────────────────
     def add_node(self, node: Node) -> Node:
@@ -183,12 +153,7 @@ class Scene:
         return link
 
     def index(self) -> Scene:
-        """Prepara la cuadrícula y las listas de adyacencia.
-
-        Se llama una vez al terminar de construir.  A partir de ahí, encender
-        las conexiones de un archivo es mirar su lista y no recorrer las
-        novecientas aristas del proyecto.
-        """
+        """Cuadrícula y adyacencia, una vez al terminar de construir."""
         self._grid.clear()
         for node in self.nodes:
             reach = node.hit_radius()
@@ -225,13 +190,7 @@ class Scene:
         return best
 
     def bounds(self) -> tuple[float, float, float, float]:
-        """El rectángulo que lo contiene todo: (x, y, ancho, alto).
-
-        Medirlo a ojo con un margen simétrico tiene dos formas de salir mal, y
-        las dos se ven: si se queda corto, el dibujo se corta al exportarlo;
-        si se pasa, la imagen sale con un marco negro enorme y la vista se
-        abre alejada de más.
-        """
+        """El rectángulo que lo contiene todo: (x, y, ancho, alto)."""
         if not self.nodes and not self.frames and self.hub is None:
             return (0.0, 0.0, 1.0, 1.0)
         xs: list[float] = []
@@ -246,12 +205,13 @@ class Scene:
         for frame in self.frames:
             xs += [frame.x, frame.x + frame.width]
             ys += [frame.y, frame.y + frame.height]
+        # La curva vive dentro de sus puntos de control: un arco que se abomba no se sale del encuadre.
+        for link in self.links:
+            xs += link.points[0::2]
+            ys += link.points[1::2]
         for label in self.labels:
-            # Una etiqueta crece hacia UN lado, el que diga su alineación, y
-            # además puede ir girada.  Reservarle sitio a los dos lados metía
-            # en la caja mil quinientos píxeles de nada a la izquierda del mapa
-            # de peso, y la vista se abría con el dibujo en una esquina.
-            span = label.max_width or 130.0
+            # Crece hacia el lado de su alineación; la que crece con la letra, con holgura.
+            span = (label.max_width or 130.0) * (1.15 if label.grow else 1.0)
             angle = math.radians(label.rotation)
             dx, dy = math.cos(angle) * span, math.sin(angle) * span
             if label.align == "right":
@@ -273,16 +233,10 @@ class Scene:
         for node in self.nodes:
             node.emphasis = Emphasis.NORMAL
         for link in self.links:
-            link.emphasis = (Emphasis.BACKWARD if link.backward
-                             else Emphasis.NORMAL)
+            link.emphasis = Emphasis.BACKWARD if link.backward else Emphasis.NORMAL
 
     def spotlight(self, path: str | None) -> None:
-        """Enciende las conexiones de un archivo y apaga el resto.
-
-        Recorre las aristas del nodo, no todas: con novecientas conexiones y el
-        ratón moviéndose, la diferencia entre mirar quince y mirar novecientas
-        es la diferencia entre que responda y que se arrastre.
-        """
+        """Enciende las conexiones de un archivo y apaga el resto (sólo recorre las suyas)."""
         if not path or path not in self._by_path:
             self.clear_emphasis()
             return
@@ -296,12 +250,10 @@ class Scene:
         for link in self._links_by_node.get(path, ()):
             other_path = link.dst if link.src == path else link.src
             outgoing = link.src == path
-            link.emphasis = (Emphasis.DOWNSTREAM if outgoing
-                             else Emphasis.UPSTREAM)
+            link.emphasis = Emphasis.DOWNSTREAM if outgoing else Emphasis.UPSTREAM
             other = self._by_path.get(other_path)
             if other is not None and other.emphasis is Emphasis.MUTED:
-                other.emphasis = (Emphasis.DOWNSTREAM if outgoing
-                                  else Emphasis.UPSTREAM)
+                other.emphasis = Emphasis.DOWNSTREAM if outgoing else Emphasis.UPSTREAM
 
 
 def _cells(x: float, y: float, reach: float):

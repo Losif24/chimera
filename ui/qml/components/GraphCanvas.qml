@@ -1,7 +1,5 @@
-// GraphCanvas.qml — el lienzo del grafo y sus mandos flotantes.
-//
-// Los mandos van ENCIMA del dibujo y no en una barra aparte: ocupan un rincón
-// que de todas formas está vacío, y así el grafo se queda con toda la ventana.
+// GraphCanvas.qml — el lienzo del grafo y sus mandos flotantes encima.
+// El lienzo sabe qué tapan los mandos (insets) y encaja el dibujo en lo que queda libre.
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
@@ -11,10 +9,7 @@ import chimera 1.0
 Item {
     id: root
 
-    //: La ponen Main.qml: los paneles laterales no son cosa de este
-    //: archivo, así que esto sólo dice si están ocultos ahora mismo —para
-    //: pintar la flecha del botón hacia dentro o hacia fuera— y pide el
-    //: cambio con una señal en vez de tocarlos directamente.
+    //: Si los paneles laterales están ocultos; los mueve Main.qml.
     property bool fullscreen: false
 
     signal hovered(string path)
@@ -36,6 +31,8 @@ Item {
     GraphItem {
         id: canvas
         anchors.fill: parent
+        insetTop: settingsRow.y + settingsRow.height
+        insetRight: tools.width + theme.space_3
 
         onNodeHovered: function(path) { root.hovered(path); app.graph.hover(path); }
         onNodeClicked: function(path) { root.picked(path); }
@@ -46,15 +43,7 @@ Item {
         Component.onCompleted: app.graph.attach(canvas)
     }
 
-    // ── las vistas ──────────────────────────────────────────────────────────
-    // Una fila por familia y no las siete seguidas: con siete pastillas la
-    // fila medía ~690 px y la columna del grafo ronda los 540, así que las dos
-    // últimas —«Reparto» y «Tamaños»— se dibujaban por debajo del panel de
-    // informes: invisibles, y sin forma de pulsarlas con el ratón. Partirla
-    // por `group` (ver `MODES` en `ui/bridge.py`) además dice algo cierto: las
-    // de arriba dibujan CONEXIONES entre archivos, las de abajo MEDIDAS de los
-    // archivos. Y no se puede desbordar otra vez sin que alguien meta una
-    // quinta vista en la misma familia.
+    // ── las vistas: una fila por familia (conexiones arriba, medidas abajo) ─
     Rectangle {
         id: modeBar
         anchors.top: parent.top
@@ -63,7 +52,7 @@ Item {
         width: modeColumn.width + 8
         height: modeColumn.height + 8
         radius: theme.radius
-        color: Qt.rgba(0.09, 0.09, 0.12, 0.92)
+        color: Qt.alpha(theme.overlay, 0.94)
         border.width: 1
         border.color: theme.border
 
@@ -91,11 +80,15 @@ Item {
                             width: modeLabel.width + 22
                             height: 28
                             readonly property bool current: app.graph.mode === modeTab.modelData.id
+                            // Encendida = bloque invertido; sin invertir (otro tema), el acento de siempre.
+                            readonly property color ink: current
+                                ? (theme.invert ? theme.ink_inverse : theme.accent)
+                                : modeMouse.containsMouse ? theme.ink : theme.ink_faint
 
                             Rectangle {
                                 anchors.fill: parent
                                 radius: theme.radius_small
-                                color: modeTab.current ? theme.accent_soft
+                                color: modeTab.current ? (theme.invert ? theme.accent : theme.accent_soft)
                                      : modeMouse.containsMouse ? theme.raised : "transparent"
                                 Behavior on color { ColorAnimation { duration: theme.fast } }
                             }
@@ -106,13 +99,12 @@ Item {
                                 Icon {
                                     name: modeTab.modelData.icon
                                     size: 14
-                                    tint: modeTab.current ? theme.accent : theme.ink_faint
+                                    tint: modeTab.ink
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
                                 Text {
                                     text: modeTab.modelData.label
-                                    color: modeTab.current ? theme.accent
-                                         : modeMouse.containsMouse ? theme.ink : theme.ink_faint
+                                    color: modeTab.ink
                                     font.pixelSize: theme.small
                                     font.family: theme.ui
                                     font.weight: modeTab.current ? Font.DemiBold : Font.Normal
@@ -139,6 +131,7 @@ Item {
 
     // ── ajustes de la vista actual ──────────────────────────────────────────
     Row {
+        id: settingsRow
         anchors.top: modeBar.bottom
         anchors.left: modeBar.left
         anchors.topMargin: theme.space_2
@@ -172,6 +165,7 @@ Item {
 
     // ── zoom y exportación ──────────────────────────────────────────────────
     Column {
+        id: tools
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.rightMargin: theme.space_3
@@ -181,8 +175,7 @@ Item {
         IconButton {
             iconName: root.fullscreen ? "compress" : "expand"
             active: root.fullscreen
-            tip: (root.fullscreen ? "Salir de pantalla completa" : "Pantalla completa")
-                 + "  (F11)"
+            tip: (root.fullscreen ? "Salir de pantalla completa" : "Pantalla completa") + "  (F11)"
             onClicked: root.fullscreenToggled()
         }
         IconButton {
@@ -217,8 +210,7 @@ Item {
         title: "¿Dónde se guarda la imagen?"
         onAccepted: {
             var written = app.graph.savePng(selectedFolder);
-            root.flash(written ? "Guardado en " + written
-                               : "No se ha podido guardar");
+            root.flash(written ? "Guardado en " + written : "No se ha podido guardar");
         }
     }
 }

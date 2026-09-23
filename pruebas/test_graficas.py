@@ -156,16 +156,16 @@ class Graficas(ProyectoTemporal):
         rompen = {v.src for v in self.vista.architecture.violations}
         self.assertTrue(enredados, "el proyecto de prueba ya no tiene ciclos: "
                                    "esta prueba no comprueba nada")
-        permitidos = {THEME.palette.info, THEME.palette.warning,
-                      THEME.palette.muted}
+        permitidos = {THEME.palette.info, THEME.palette.danger,
+                      THEME.palette.ink_faint}
         for nodo in escena.nodes:
             self.assertIn(nodo.color, permitidos, nodo.path)
             if nodo.path in enredados:
                 self.assertEqual(nodo.color, THEME.palette.info, nodo.path)
             elif nodo.path in rompen:
-                self.assertEqual(nodo.color, THEME.palette.warning, nodo.path)
+                self.assertEqual(nodo.color, THEME.palette.danger, nodo.path)
             else:
-                self.assertEqual(nodo.color, THEME.palette.muted, nodo.path)
+                self.assertEqual(nodo.color, THEME.palette.ink_faint, nodo.path)
 
     def test_calor_dice_que_mide_cuando_no_hay_historial(self):
         """El proyecto de prueba no es un repositorio, así que no hay
@@ -194,7 +194,7 @@ class Graficas(ProyectoTemporal):
 
         esperados = [BAR_MAX * por_zona[z] / total
                      for z in ZONE_ORDER if z in por_zona]
-        anchos = [m.width for m in escena.frames][:len(esperados)]
+        anchos = [m.width for m in escena.frames if m.label != "pista"][:len(esperados)]
         self.assertEqual(len(anchos), len(esperados))
         for medido, esperado in zip(anchos, esperados):
             self.assertAlmostEqual(medido, esperado, places=6)

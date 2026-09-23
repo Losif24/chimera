@@ -27,7 +27,7 @@ from PySide6.QtGui import (QGuiApplication, QTextDocument,  # noqa: E402
 
 _app = QGuiApplication.instance() or QGuiApplication([])
 
-from chimera.render.theme import CATEGORICAL, RAINBOW      # noqa: E402
+from chimera.render.theme import ARCOIRIS_CODE, RAINBOW    # noqa: E402
 from chimera.ui.highlighter import CodeHighlighter         # noqa: E402
 
 CODIGO = "\n".join([
@@ -107,9 +107,9 @@ class Arcoiris(unittest.TestCase):
     """Un color por nivel de sangría, y que dos niveles pegados se distingan."""
 
     def test_estan_los_ocho_colores_del_programa_y_ninguno_repetido(self):
-        """Ni uno inventado para esto: son los mismos del grafo."""
-        self.assertEqual(sorted(RAINBOW), sorted(CATEGORICAL))
-        self.assertEqual(len(set(RAINBOW)), len(CATEGORICAL))
+        """Los ocho de la paleta de CODE, cada uno una vez."""
+        self.assertEqual(sorted(RAINBOW), sorted(ARCOIRIS_CODE))
+        self.assertEqual(len(set(RAINBOW)), len(ARCOIRIS_CODE))
 
     def test_dos_niveles_seguidos_no_se_parecen(self):
         """El defecto que tenía: ordenados por tono, los tres primeros niveles

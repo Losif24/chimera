@@ -39,7 +39,7 @@ from ..core.scan.scanner import scan as scan_file
 from ..core.scan.walker import walk
 from ..core.store import Repository, registry
 from ..render import ColorScheme
-from ..render.layout import LAYOUTS, concept_map, layers, neighbourhood
+from ..render.layout import LAYOUTS, RESPONSIVE, concept_map, layers, neighbourhood
 from ..render.painter import LANG_ICONS, _LANG_ICON_DIR, render_to_image
 from ..render.theme import ROLE_COLORS, SINTAXIS_CODE, THEME, with_alpha
 from ..report import as_markdown, as_text, reports
@@ -538,7 +538,22 @@ class GraphBridge(QObject):
     @Slot(QObject)
     def attach(self, item) -> None:
         self._item = item
+        item.viewportSettled.connect(self._on_viewport)
         self.rebuild()
+
+    def _on_viewport(self) -> None:
+        """El lienzo cambió de tamaño: las vistas a medida se rehacen si su medida cambió."""
+        if self._mode in RESPONSIVE and self._item is not None:
+            scene = self._item.scene
+            if scene is None or getattr(scene, "_medida", None) != self._medida():
+                self.rebuild(keep_view=False)
+
+    def _medida(self) -> tuple[int, int] | None:
+        """El hueco útil del lienzo redondeado a 24 px, para no rehacer por cada píxel."""
+        size = self._item.usable_size() if self._item is not None else None
+        if size is None:
+            return None
+        return (int(size[0] // 24) * 24, int(size[1] // 24) * 24)
 
     def reset(self) -> None:
         self._cache.clear()
@@ -763,33 +778,43 @@ class GraphBridge(QObject):
         self._item.set_anchor(self._anchor)
         self.sceneChanged.emit()
 
-    def _scene_for(self, view: ProjectView):
-        """La escena de la vista actual, reutilizando la anterior si vale.
+    def _scene_for(self, view: ProjectView, *, exportar: bool = False):
+        """La escena de la vista actual, reutilizando la anterior si vale (el vecindario no se guarda).
 
-        Recolocar doscientos nodos cuesta veinte milisegundos; volver a
-        hacerlo al pulsar dos veces la misma pestaña es regalarlos.  El
-        vecindario no se guarda porque depende del archivo elegido y cambiaría
-        en cada clic.
-        """
+        Las vistas a medida se maquetan al hueco del lienzo; al exportar, a su tamaño grande de siempre."""
         scheme = ColorScheme(view, self._by_role)
         if self._mode == "vecindario":
             return neighbourhood(view, scheme, self._selected, self._hops)
 
-        key = (self._mode, self._by_role, self._only_backward, view.name)
+        medida = None if exportar or self._mode not in RESPONSIVE else self._medida()
+        key = (self._mode, self._by_role, self._only_backward, view.name, medida)
         cached = self._cache.get(key)
         if cached is not None:
             return cached
-        # `capas` aparte porque es la única que lleva un ajuste propio (el
-        # interruptor de «sólo hacia atrás»); las demás salen de la tabla de
-        # `layout.py`, así que añadir una vista no obliga a tocar esto. El
-        # `concept_map` de reserva es para un modo guardado de una versión
-        # anterior que ya no exista: mejor la rama que una ventana en blanco.
+        # `capas` lleva su interruptor; un modo desconocido cae en la rama antes que en blanco.
         if self._mode == "capas":
-            scene = layers(view, scheme, self._only_backward)
+            scene = layers(view, scheme, self._only_backward, size=medida)
+        elif self._mode in RESPONSIVE:
+            scene = LAYOUTS[self._mode](view, scheme, size=medida)
         else:
             scene = LAYOUTS.get(self._mode, concept_map)(view, scheme)
+        scene._medida = medida
+        if medida is not None:
+            # Una sola medida viva por vista: arrastrar el divisor no llena la caché.
+            for viejo in [k for k in self._cache if k[0] == self._mode and k[4] not in (None, medida)]:
+                del self._cache[viejo]
         self._cache[key] = scene
         return scene
+
+    def _export_scene(self):
+        """Lo que se copia o se guarda: las vistas a medida, a su tamaño grande con el mismo énfasis."""
+        scene = self._item.scene if self._item is not None else None
+        view = self._session.view
+        if scene is None or view is None or self._mode not in RESPONSIVE:
+            return scene
+        grande = self._scene_for(view, exportar=True)
+        grande.spotlight(self._anchor or self._selected or None)
+        return grande
 
     # ── la barra de estado ──────────────────────────────────────────────────
     def _status_text(self) -> str:
@@ -819,7 +844,7 @@ class GraphBridge(QObject):
     # ── exportar ────────────────────────────────────────────────────────────
     @Slot(result=bool)
     def copyImage(self) -> bool:
-        scene = self._item.scene if self._item is not None else None
+        scene = self._export_scene()
         if scene is None:
             return False
         QGuiApplication.clipboard().setImage(render_to_image(scene, alpha=False))
@@ -827,7 +852,7 @@ class GraphBridge(QObject):
 
     @Slot(str, result=str)
     def savePng(self, folder: str) -> str:
-        scene = self._item.scene if self._item is not None else None
+        scene = self._export_scene()
         if scene is None:
             return ""
         target = _local_path(folder)

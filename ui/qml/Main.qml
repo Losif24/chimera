@@ -1,12 +1,5 @@
-// Main.qml — la ventana.
-//
-// Tres columnas y una regla: la lista a la izquierda, el grafo en medio, el
-// texto a la derecha, y **todo lo de la derecha se copia con un botón**.  Un
-// informe que sólo existe como píxeles acaba reescrito a mano, y ahí es donde se
-// cuelan los errores.
-//
-// Los atajos no son un extra.  La herramienta se usa a ráfagas —buscar, mirar,
-// copiar, volver— y hacer eso con el ratón cuesta el triple.
+// Main.qml — la ventana: archivos a la izquierda, grafo en medio, informes a la derecha.
+// Todo lo de la derecha se copia con un botón, y cada gesto frecuente tiene atajo.
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -16,19 +9,13 @@ import "components"
 ApplicationWindow {
     id: window
 
-    // `width`/`height` no son el tamaño de arranque —eso lo decide
-    // `showMaximized()`, más abajo— son a lo que vuelve la ventana si
-    // luego se restaura a mano desde maximizada; sin esto, restaurar
-    // dejaría un tamaño arbitrario decidido por Qt en vez de uno pensado
-    // para las tres columnas.
+    // Tamaño al restaurar desde maximizada (arranca maximizada).
     width: 1680
     height: 980
     minimumWidth: 1080
     minimumHeight: 620
-    // ANÁLISIS es su propio programa (ChimeraAnalisis.exe): el launcher y
-    // CODE viven en otros procesos y se les habla por `ipc`.
+    // ANÁLISIS es su propio proceso; el launcher y CODE se hablan por `ipc`.
     visible: true
-    // Maximizada desde el primer fotograma, pedido tal cual.
     visibility: Window.Maximized
     color: theme.background
     title: app.projects.current
@@ -38,11 +25,7 @@ ApplicationWindow {
     property string selected: app.graph.selected
     property string hovered: ""
     property string toast: ""
-    //: El grafo solo, sin ARCHIVOS ni INFORMES —pedido tal cual, «pantalla
-    //: completa para poder hacer un análisis real a nivel visual»—. No
-    //: cambia nada del dibujo ni de cómo pinta `GraphItem`: sólo oculta los
-    //: dos paneles laterales, así que ni la calidad ni el rendimiento del
-    //: grafo se tocan un pelo, únicamente el sitio que le queda.
+    //: El grafo solo, sin paneles laterales (F11): no cambia el dibujo, sólo el sitio que le queda.
     property bool graphFullscreen: false
 
     function flash(message) {
@@ -50,10 +33,7 @@ ApplicationWindow {
         toastTimer.restart();
     }
 
-    // El doble clic sobre un archivo —en la lista, en el buscador o en el
-    // propio grafo— lo abre en CODE, que es otro programa: si no está
-    // abierto, `ipc` lo arranca con el encargo.  «Centrar el grafo aquí»
-    // sigue en el menú del botón derecho.
+    // Doble clic sobre un archivo = abrirlo en CODE (otro programa; `ipc` lo arranca si hace falta).
     function openEditor(path) {
         ipc.send("code", { cmd: "openFile", project: app.projects.current, path: path, line: 0 });
     }
@@ -89,8 +69,7 @@ ApplicationWindow {
             window._present();
             break;
         case "openPath": {
-            // `ch-an .` o «Analizar con Chimera»: el proyecto que contiene la
-            // ruta; si no hay ninguno, se indexa la carpeta.
+            // `ch-an .` o «Analizar con Chimera»: el proyecto que la contiene, o se indexa la carpeta.
             var hallado = app.projects.projectForPath(m.path);
             if (hallado.name) {
                 if (app.projects.current !== hallado.name) app.projects.open(hallado.name);
@@ -141,8 +120,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F";       onActivated: files.focusSearch() }
     Shortcut { sequence: "F";            onActivated: canvas.fit() }
     Shortcut { sequence: "F11";          onActivated: window.graphFullscreen = !window.graphFullscreen }
-    // El `=` va con el `+` porque en un teclado normal el más lleva Shift, y un
-    // atajo de zoom que pide dos dedos no se usa.
+    // `=` junto a `+`: en un teclado normal el más lleva Shift.
     Shortcut { sequences: ["+", "="];    onActivated: canvas.zoomIn() }
     Shortcut { sequences: ["-", "_"];    onActivated: canvas.zoomOut() }
     Shortcut { sequence: "Ctrl+S";       onActivated: canvas.askForPng() }
@@ -153,11 +131,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Left";     onActivated: app.graph.back() }
     Shortcut { sequence: "Alt+Right";    onActivated: app.graph.forward() }
     Shortcut { sequence: "Ctrl+P";       onActivated: app.graph.toggleAnchor() }
-    // Una tecla por vista, en el orden en el que salen en la barra. La lista
-    // llega hasta el 7 —las cuatro del grafo más las tres gráficas— y el
-    // `if` cubre el caso de que haya menos modos que teclas: sin él, pulsar
-    // un número de más lee `.id` de un `undefined` y suelta un error de QML
-    // en cada pulsación, que es peor que no hacer nada.
+    // Una tecla por vista en el orden de la barra; el `if` cubre que haya menos vistas que teclas.
     Shortcut { sequences: ["1","2","3","4","5","6","7"]
                onActivated: {
                    var elegido = app.modes[parseInt(sequence) - 1];
@@ -179,13 +153,7 @@ ApplicationWindow {
             onOpenThemeSettings: themePresetsDialog.open()
         }
 
-        // El SplitView va envuelto en un Item liso porque las pestañas de
-        // colapsar no pueden vivir DENTRO de un Panel: su body recorta
-        // (`clip: true`, para que la lista de archivos no se salga por
-        // encima al hacer scroll) todo lo que pase de su borde, y la
-        // pestaña vive justo ahí, fuera del borde a propósito. Como
-        // hermanas del SplitView, posicionadas por las coordenadas reales
-        // de cada panel, no las recorta nadie.
+        // Item liso alrededor del SplitView: las pestañas de colapsar viven fuera del borde de cada panel.
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -205,31 +173,15 @@ ApplicationWindow {
             // ── izquierda: los archivos ─────────────────────────────────────
             Panel {
                 id: filesPanel
-                //: Del todo fuera, no sólo colapsado: pantalla completa es
-                //: para el grafo, no para una tira de iconos de sobra.
-                //: `SplitView` no cuenta a un hijo invisible para el
-                //: reparto, así que el centro se queda con todo el ancho.
+                //: Fuera del todo en pantalla completa: SplitView no cuenta a un hijo invisible.
                 visible: !window.graphFullscreen
 
-                // Colapsado a una tira de iconos: el grafo es lo que importa
-                // mirar, y la lista de archivos —con nombres que leer— no
-                // cabe estrecha de todas formas. Se recuerda el ancho de
-                // antes de colapsar para devolver exactamente ese, no uno
-                // fijo que puede no ser el que el usuario había elegido.
+                // Colapsado a una tira de iconos; se recuerda el ancho de antes para devolverlo tal cual.
                 property bool collapsed: false
                 property real expandedWidth: 300
                 readonly property real railWidth: 52
 
-                // El ancho NUNCA se ata a `collapsed` de forma declarativa:
-                // en el primer layout, antes de que la ventana se asiente,
-                // SplitView leía la expresión y unas veces colapsaba solo
-                // —con collapsed en false de fábrica— y otras no. El mismo
-                // patrón en el panel de la derecha nunca lo hizo, así que no
-                // era el valor: era atar el tamaño real a una condición
-                // mientras el layout todavía se está formando. El cambio de
-                // tamaño de verdad pasa en toggleCollapse(), a base de forzar
-                // mínimo y máximo un instante — y eso sólo se dispara con un
-                // clic, muy después de que la ventana ya esté quieta.
+                // El ancho NUNCA se ata a `collapsed`: en el primer layout SplitView colapsaba solo a veces.
                 SplitView.preferredWidth: expandedWidth
                 SplitView.minimumWidth: 220
 
@@ -246,8 +198,7 @@ ApplicationWindow {
                     }
                     filesBoundsTimer.restart();
                 }
-                // Suelta el máximo que se acaba de forzar, para que el
-                // usuario pueda volver a arrastrar el borde con libertad.
+                // Suelta el máximo forzado para que el borde se pueda volver a arrastrar.
                 Timer {
                     id: filesBoundsTimer
                     interval: 30
@@ -296,9 +247,7 @@ ApplicationWindow {
                         }
                         IconButton {
                             Layout.fillWidth: true
-                            //: El único que puede quedarse más estrecho que
-                            //: su texto, porque el layout le da el ancho que
-                            //: sobre y no el que pide.
+                            //: El único que puede quedar más estrecho que su texto.
                             elideText: true
                             iconName: "pin"
                             text: app.graph.anchor ? "Soltar ancla" : "Fijar conexión"
@@ -310,11 +259,7 @@ ApplicationWindow {
                     }
                 }
 
-                // Colapsado: un carril con una lupa arriba y los mismos
-                // papeles que los filtros de siempre debajo —el mismo punto
-                // de color, sin la palabra al lado—. Ninguno de los dos
-                // despliega el panel: piden la lista en un modal encima, y
-                // el panel se queda tan estrecho como estaba.
+                // Colapsado: lupa y los puntos de cada papel; piden la lista en un modal, sin desplegar el panel.
                 Column {
                     anchors.top: parent.top
                     anchors.topMargin: theme.space_2
@@ -359,11 +304,7 @@ ApplicationWindow {
 
                     Repeater {
                         model: app.roles
-                        // El mismo punto de color que ya distingue cada papel
-                        // en la lista y en la leyenda (Pill.qml): un papel se
-                        // reconoce por su color, no por una forma, así que
-                        // inventarle un icono nuevo aquí sería otro dibujo
-                        // que aprender por nada.
+                        // El mismo punto de color que en la lista y la leyenda: un papel se reconoce por su color.
                         Rectangle {
                             id: roleDot
                             required property var modelData
@@ -438,9 +379,7 @@ ApplicationWindow {
                     anchors.margins: theme.space_3
                 }
 
-                // El aviso flotante: dice que algo ha pasado y se va solo.  Un
-                // diálogo con un botón de aceptar para decir «copiado» es una
-                // interrupción, no una confirmación.
+                // El aviso flotante: dice que algo pasó y se va solo, sin botón de aceptar.
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.top: parent.top
@@ -477,9 +416,7 @@ ApplicationWindow {
                 property real expandedWidth: 520
                 readonly property real railWidth: 52
 
-                // Ver el comentario en filesPanel: el ancho no se ata a
-                // `collapsed` de forma declarativa, por la misma condición
-                // de carrera en el primer layout de SplitView.
+                // Igual que en filesPanel: el ancho no se ata a `collapsed`.
                 SplitView.preferredWidth: expandedWidth
                 SplitView.minimumWidth: 340
 
@@ -513,10 +450,7 @@ ApplicationWindow {
                     onFlash: function(message) { window.flash(message); }
                 }
 
-                // Colapsado: la misma lista de pestañas de siempre, ya
-                // traían un icono cada una (ver TABS en ui/bridge.py) —
-                // aquí no hacía falta inventar nada. Elegir una pide el
-                // informe en un modal: el panel se queda colapsado.
+                // Colapsado: las pestañas de siempre con su icono; elegir una abre el informe en un modal.
                 Column {
                     anchors.top: parent.top
                     anchors.topMargin: theme.space_2
@@ -541,15 +475,7 @@ ApplicationWindow {
             }
         }
 
-        // Hermanas del SplitView, DENTRO del Item que lo envuelve — no
-        // fuera, en el ColumnLayout de la ventana: puestas fuera (como
-        // estaban) el ColumnLayout las trata como una fila más y les
-        // reescribe `x`/`y` en cada pasada, así que cualquier binding propio
-        // aquí no servía de nada — se comprobó en vivo: la pestaña salía
-        // pegada al borde IZQUIERDO DE LA VENTANA entera, tapando la lista
-        // de archivos, muy lejos del borde del panel que le tocaba. Un
-        // `Item` liso (a diferencia de un `ColumnLayout`) no reposiciona a
-        // sus hijos, así que aquí dentro `x`/`y` si mandan.
+        // Hermanas del SplitView dentro del Item: fuera, el ColumnLayout les reescribía x/y en cada pasada.
         CollapseTab {
             visible: !window.graphFullscreen
             attachedLeft: true
@@ -702,11 +628,7 @@ ApplicationWindow {
                 horizontalAlignment: Text.AlignHCenter
             }
 
-            // El botón de verdad —no sólo el nombre citado en el párrafo de
-            // arriba—: antes de esto, la pantalla entera se leía como una
-            // instrucción pulsable y no lo era, y el único botón que sí
-            // hacía algo vivía arriba, en una barra de 48px fácil de pasar
-            // por alto la primera vez que se abre el programa.
+            // El botón de verdad, no sólo el nombre citado en el párrafo.
             IconButton {
                 anchors.horizontalCenter: parent.horizontalCenter
                 iconName: "plus"

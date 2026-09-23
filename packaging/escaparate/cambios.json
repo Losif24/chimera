@@ -106,5 +106,13 @@
     "La terminal repone la sesión anterior al volver a abrir una carpeta",
     "Las carpetas del árbol de CODE nacen cerradas y recuerdan cuáles dejaste abiertas",
     "Las tarjetas de «Continuar en CODE» son más pequeñas"
+  ],
+  "1.7.2": [
+    "Fallos que ya existían y que corregí:",
+    "Las flechas rectas del arranque apuntaban siempre en horizontal.",
+    "El pintor recortaba las letras por arriba y por abajo.",
+    "Una arista hacia una tarjeta de arriba o de abajo dejaba la punta escondida debajo de la tarjeta.",
+    "Capas",
+    "Se mejoró la capacidad de lectura por capas"
   ]
 }

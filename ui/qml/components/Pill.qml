@@ -1,4 +1,4 @@
-// Pill.qml — un interruptor con forma de pastilla.  Encendido = ámbar.
+// Pill.qml — un interruptor con forma de pastilla; encendido = bloque invertido.
 import QtQuick
 
 Rectangle {
@@ -12,11 +12,17 @@ Rectangle {
     //: doble clic izquierdo — distinto del clic simple, que sólo filtra.
     signal activated()
 
+    readonly property bool solid: checked && theme.invert === true
+    readonly property color ink: solid ? theme.ink_inverse
+                               : checked ? theme.accent
+                               : mouse.containsMouse ? theme.ink : theme.ink_dim
+
     implicitHeight: 26
     implicitWidth: row.implicitWidth + 20
     radius: 13
-    color: checked ? theme.accent_soft : (mouse.containsMouse ? theme.raised
-                                                              : "transparent")
+    color: solid ? (mouse.containsMouse ? Qt.darker(theme.accent, 1.1) : theme.accent)
+         : checked ? theme.accent_soft
+         : mouse.containsMouse ? theme.raised : "transparent"
     border.width: 1
     border.color: checked ? theme.accent
                           : (mouse.containsMouse ? theme.border_strong : theme.border)
@@ -32,10 +38,7 @@ Rectangle {
         Rectangle {
             width: 7; height: 7; radius: 2
             color: pill.dot
-            //: `pill.dot` es de tipo `color`, así que compararlo con la
-            //: cadena "transparent" obliga a convertir por debajo. Un color
-            //: sin nada detrás es el que no se ve: se pregunta por su alfa,
-            //: que es lo que de verdad decide si el punto pinta algo.
+            // Se pregunta por el alfa: un color de tipo `color` no se compara con "transparent".
             visible: pill.dot.a > 0
             anchors.verticalCenter: parent.verticalCenter
         }
@@ -43,12 +46,12 @@ Rectangle {
             name: pill.iconName
             visible: pill.iconName !== ""
             size: 14
-            tint: pill.checked ? theme.accent : theme.ink_dim
+            tint: pill.ink
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
             text: pill.label
-            color: pill.checked ? theme.accent : theme.ink_dim
+            color: pill.ink
             font.pixelSize: theme.small
             font.family: theme.ui
             font.weight: pill.checked ? Font.DemiBold : Font.Normal

@@ -34,8 +34,10 @@ from .util import ProyectoTemporal
 def _label_box(label: Label) -> tuple[float, float, float, float]:
     """El rectángulo que puede llegar a ocupar, al tamaño MÁS GRANDE
     posible: eso es lo que hay que probar, no el tamaño de hoy."""
-    size = min(MAX_LABEL_PX, label.max_size) if label.max_size else MAX_LABEL_PX
+    size = label.max_size or MAX_LABEL_PX
     width = label.max_width or 320.0
+    if label.grow and label.max_width:
+        width *= max(1.0, size / label.size)     # crece con la letra, como en el pintor
     offset = {"left": 0.0, "center": -width / 2, "right": -width}[label.align]
     return (label.x + offset, label.y - size / 2,
             label.x + offset + width, label.y + size / 2)
@@ -139,23 +141,27 @@ class TitulosDeGraficaSinSolape(ProyectoTemporal):
     archivos = _proyecto_variado()
 
     def test_ninguna_grafica_se_pisa_un_rotulo(self):
-        for nombre, dibujar in (("calor", hotspot_map),
-                                ("reparto", zone_bars),
-                                ("tamaños", size_histogram)):
-            with self.subTest(grafica=nombre):
-                scene = dibujar(self.vista, ColorScheme(self.vista, True))
-                self.assertGreater(len(scene.labels), 0)
-                self.assertEqual(_sin_solapes(scene), [])
-                self.assertEqual(_sin_solapes_entre_titulos(scene), [])
+        # Por omisión (PNG) y a la medida del lienzo: columna estrecha y pantalla completa.
+        for medida in (None, (440.0, 456.0), (1300.0, 480.0)):
+            for nombre, dibujar in (("calor", hotspot_map),
+                                    ("reparto", zone_bars),
+                                    ("tamaños", size_histogram)):
+                with self.subTest(grafica=nombre, medida=medida):
+                    scene = dibujar(self.vista, ColorScheme(self.vista, True), size=medida)
+                    self.assertGreater(len(scene.labels), 0)
+                    self.assertEqual(_sin_solapes(scene), [])
+                    self.assertEqual(_sin_solapes_entre_titulos(scene), [])
 
 
 class TitulosDeColumnaSinSolape(ProyectoTemporal):
     archivos = _proyecto_capas_nombres_largos()
 
     def test_capas_ningun_titulo_de_columna_tapa_el_de_al_lado(self):
-        scene = layers(self.vista, ColorScheme(self.vista, True))
-        # Varias columnas de verdad —si esto deja de cumplirse, la prueba ya
-        # no ejercita el caso que falló (un solo nombre largo no se solapa
-        # con nada).
-        self.assertGreater(len({label.x for label in scene.labels}), 1)
-        self.assertEqual(_sin_solapes_entre_titulos(scene), [])
+        # En una fila (PNG) y partida en bandas a la medida de un lienzo estrecho.
+        for medida in (None, (440.0, 456.0), (1300.0, 480.0)):
+            with self.subTest(medida=medida):
+                scene = layers(self.vista, ColorScheme(self.vista, True), size=medida)
+                # Varias columnas de verdad, o la prueba no ejercita el caso que falló.
+                self.assertGreater(len({label.x for label in scene.labels}), 1)
+                self.assertEqual(_sin_solapes_entre_titulos(scene), [])
+                self.assertEqual(_sin_solapes(scene), [])
