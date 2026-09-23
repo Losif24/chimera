@@ -129,7 +129,10 @@ Item {
     function closeAll() {
         for (var i = 0; i < terminalsModel.count; i++) {
             var panel = panels.itemAt(i);
-            if (panel) panel.stop();
+            if (!panel) continue;
+            // Lo que había en pantalla vuelve la próxima vez que se abra esa carpeta.
+            if (panel.started && !panel.isProgram) app.saveTerminalSession(panel.cwd, panel.sessionLines());
+            panel.stop();
         }
         terminalsModel.clear();
         root.currentIndex = -1;
@@ -151,10 +154,17 @@ Item {
     }
 
     // ── comandos del proyecto: la paleta ─────────────────────────────────────
-    function showCommandPalette() {
+    function showCommandPalette() { root._openPalette(false); }
+    //: El registro de comandos de la carpeta, lo último primero.
+    function showHistory() { root._openPalette(true); }
+
+    function _openPalette(history) {
         root.ensureOne();
         root._withCurrent(function(panel) {
-            paletteModel.all = app.terminalSuggestions(panel.cwd, panel.shell || "pwsh");
+            palette.history = history;
+            palette.folder = panel.cwd;
+            paletteModel.all = history ? app.terminalHistory(panel.cwd)
+                                       : app.terminalSuggestions(panel.cwd, panel.shell || "pwsh");
             paletteSearch.text = "";
             palette.open();
             paletteSearch.forceActiveFocus();
@@ -333,6 +343,17 @@ Item {
                     rightPadding: 6
                     iconSize: 13
                     quiet: true
+                    iconName: "refresh"
+                    tip: "Historial de comandos de esta carpeta"
+                    onClicked: root.showHistory()
+                }
+                IconButton {
+                    width: 24
+                    height: 24
+                    leftPadding: 6
+                    rightPadding: 6
+                    iconSize: 13
+                    quiet: true
                     iconName: "split"
                     active: root.split
                     tip: root.split ? "Ver de una en una, con pestañas"
@@ -377,7 +398,7 @@ Item {
                     onActivated: root.currentIndex = index
                     onWantsSuggestions: suggestionSource = app.terminalSuggestions(cwd, shell || "pwsh")
                     onCommandEntered: function(command) {
-                        app.recordTerminalCommand(cwd, command);
+                        app.recordTerminalCommand(cwd, command, currentDir);
                         suggestionSource = app.terminalSuggestions(cwd, shell || "pwsh");
                     }
                     onOpenPathRequested: function(path, line) { root._openPath(cwd, path, line); }
@@ -442,14 +463,25 @@ Item {
             }
         }
         property int selected: 0
+        //: true = el registro de comandos; false = los comandos del proyecto.
+        property bool history: false
+        property string folder: ""
         onOpened: selected = 0
+        function _forget(index) {
+            var item = paletteModel.filtered[index];
+            if (!item) return;
+            app.forgetTerminalCommand(palette.folder, item.command);
+            paletteModel.all = app.terminalHistory(palette.folder);
+            palette.selected = Math.min(palette.selected, paletteModel.filtered.length - 1);
+        }
 
         contentItem: ColumnLayout {
             spacing: 6
             TextField {
                 id: paletteSearch
                 Layout.fillWidth: true
-                placeholderText: "Buscar un comando del proyecto…"
+                placeholderText: palette.history ? "Buscar en el historial…  (Supr lo olvida)"
+                                                 : "Buscar un comando del proyecto…"
                 color: theme.ink
                 placeholderTextColor: theme.ink_faint
                 font.pixelSize: theme.body
@@ -467,6 +499,10 @@ Item {
                 Keys.onReturnPressed: palette._run(palette.selected)
                 Keys.onEnterPressed: palette._run(palette.selected)
                 Keys.onEscapePressed: palette.close()
+                Keys.onDeletePressed: function(event) {
+                    if (palette.history && paletteSearch.cursorPosition === paletteSearch.length) palette._forget(palette.selected);
+                    else event.accepted = false;
+                }
             }
             ListView {
                 id: paletteList
@@ -501,8 +537,8 @@ Item {
                     Text {
                         anchors.left: paletteCmd.right
                         anchors.leftMargin: 12
-                        anchors.right: parent.right
-                        anchors.rightMargin: 10
+                        anchors.right: forgetBtn.visible ? forgetBtn.left : parent.right
+                        anchors.rightMargin: forgetBtn.visible ? 4 : 10
                         anchors.verticalCenter: parent.verticalCenter
                         horizontalAlignment: Text.AlignRight
                         elide: Text.ElideRight
@@ -517,12 +553,35 @@ Item {
                         hoverEnabled: true
                         onClicked: palette._run(index)
                     }
+                    Rectangle {
+                        id: forgetBtn
+                        visible: palette.history && (itemMouse.containsMouse || forgetMouse.containsMouse)
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 18
+                        height: 18
+                        radius: theme.radius_small
+                        color: forgetMouse.containsMouse ? theme.overlay : "transparent"
+                        Icon { anchors.centerIn: parent; name: "close"; size: 9
+                               tint: forgetMouse.containsMouse ? theme.danger : theme.ink_faint }
+                        MouseArea {
+                            id: forgetMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: palette._forget(index)
+                            ToolTip.visible: containsMouse
+                            ToolTip.delay: 500
+                            ToolTip.text: "Olvidar este comando"
+                        }
+                    }
                 }
             }
             Text {
                 visible: paletteModel.filtered.length === 0
                 Layout.alignment: Qt.AlignHCenter
-                text: "Nada que coincida."
+                text: palette.history && paletteModel.all.length === 0 ? "Todavía no hay comandos en esta carpeta."
+                                                                      : "Nada que coincida."
                 color: theme.ink_faint
                 font.pixelSize: theme.small
                 font.family: theme.ui
@@ -532,7 +591,13 @@ Item {
         function _run(index) {
             var item = paletteModel.filtered[index];
             palette.close();
-            if (item) root.runCommand(item.command);
+            if (!item) return;
+            // Un patrón («git commit -m "…"») se escribe sin ejecutar, con el cursor en las comillas.
+            if (item.back > 0) {
+                root._withCurrent(function(panel) { panel.insertCommand(item.command, item.back); panel.focusInput(); });
+                return;
+            }
+            root.runCommand(item.command);
         }
     }
 }

@@ -725,6 +725,15 @@ def editor_avanzado() -> None:
                 avisos.append(f"JS árbol ({expresion[:60]}): {e.error().toString()}")
             return valor
 
+        check("árbol: las carpetas nacen cerradas",
+              pa("model.every(function(r) { return !r.isFolder || !r.expanded; })") is True)
+        # Todas abiertas, para que haya sitio que desplazar.
+        pa("sidebar._setOpen((function() { var o = {}; sidebar._all.forEach(function(f) {"
+           " if (!f.folder || f.folder === '(raíz)') return; var acc = '';"
+           " f.folder.split('/').forEach(function(x) { acc = acc ? acc + '/' + x : x; o[acc] = true; }); });"
+           " return o; })())")
+        esperar(100)
+        check("árbol: lo abierto se guarda", len(pa("app.treeOpenFolders(sidebar._treeKey)") or []) > 0)
         pa("contentY = 150")
         esperar(100)
         pa("sidebar.toggleFolder('sub')")

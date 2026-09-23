@@ -920,26 +920,26 @@ ApplicationWindow {
                         // Continuar: lo último de la app elegida.
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 12
+                            spacing: 8
                             RowLayout {
                                 Layout.fillWidth: true
-                                SectionTitle { text: win.selectedApp === "code" ? "CONTINUAR EN CODE" : "TUS PROYECTOS" }
+                                SectionTitle { text: win.selectedApp === "code" ? "CONTINUAR EN CODE" : "TUS PROYECTOS"; font.pixelSize: 11; font.letterSpacing: 1.6 }
                                 Item { Layout.fillWidth: true }
                                 Text {
                                     text: "Ver biblioteca  ›"
                                     color: libraryLink.containsMouse ? "#FFFFFF" : "#9A9080"
                                     font.family: theme.ui
-                                    font.pixelSize: 12
+                                    font.pixelSize: 11
                                     MouseArea { id: libraryLink; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { win.refreshLibrary(); win.page = "library"; } }
                                 }
                             }
                             ListView {
                                 id: continueList
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: count > 0 ? 112 : 0
+                                Layout.preferredHeight: count > 0 ? 64 : 0
                                 visible: count > 0
                                 orientation: ListView.Horizontal
-                                spacing: 12
+                                spacing: 8
                                 clip: true
                                 boundsBehavior: Flickable.StopAtBounds
                                 model: win.selectedApp === "code" ? win.recentList : win.projectList.slice(0, 10)
@@ -948,32 +948,35 @@ ApplicationWindow {
                                     id: card
                                     required property var modelData
                                     readonly property bool isCode: win.selectedApp === "code"
-                                    width: 250
-                                    height: 104
-                                    radius: 10
+                                    width: 190
+                                    height: 58
+                                    radius: 7
                                     color: cardMouse.containsMouse ? "#1B1712" : "#14110E"
                                     border.width: 1
                                     border.color: cardMouse.containsMouse ? Qt.darker(win.current.accent, 1.6) : "#221E18"
                                     Behavior on color { ColorAnimation { duration: 120 } }
                                     Column {
                                         anchors.fill: parent
-                                        anchors.margins: 16
-                                        spacing: 6
+                                        anchors.leftMargin: 11
+                                        anchors.rightMargin: 11
+                                        anchors.topMargin: 8
+                                        anchors.bottomMargin: 8
+                                        spacing: 2
                                         Text {
                                             text: card.isCode ? (card.modelData.kind === "project" ? "PROYECTO" : "CARPETA")
                                                               : (card.modelData.languages || []).slice(0, 3).join(" · ").toUpperCase() || "PROYECTO"
                                             color: win.current.accent
                                             font.family: win.display
-                                            font.pixelSize: 10
+                                            font.pixelSize: 8
                                             font.weight: Font.Bold
-                                            font.letterSpacing: 1.5
+                                            font.letterSpacing: 1.2
                                         }
                                         Text {
                                             width: parent.width
                                             text: card.isCode ? card.modelData.title : card.modelData.name
                                             color: "#FFFFFF"
                                             font.family: theme.ui
-                                            font.pixelSize: 15
+                                            font.pixelSize: 12
                                             font.weight: Font.DemiBold
                                             elide: Text.ElideRight
                                         }
@@ -983,7 +986,7 @@ ApplicationWindow {
                                                               : card.modelData.files + " archivos · " + Number(card.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
                                             color: "#9A9080"
                                             font.family: theme.ui
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             elide: Text.ElideMiddle
                                         }
                                     }
@@ -1006,7 +1009,7 @@ ApplicationWindow {
                                                                  : "Aún no hay proyectos. Pulsa «Añadir proyecto…» para indexar el primero."
                                 color: "#7C7264"
                                 font.family: theme.ui
-                                font.pixelSize: 12
+                                font.pixelSize: 11
                             }
                         }
                     }

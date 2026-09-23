@@ -631,4 +631,33 @@ Emulator.prototype.linkAt = function (abs, col) {
     return null;
 };
 
+// ── la sesión anterior: se guarda en texto plano y vuelve encima del historial ──
+Emulator.prototype.plainText = function (maxLines) {
+    var rows = this.scrollback.concat(this.primary), lines = [], cur = "";
+    for (var r = 0; r < rows.length; r++) {
+        var row = rows[r];
+        for (var c = 0; c < row.length; c++) if (row[c].w !== 0) cur += row[c].c;
+        if (row.wrapped) continue;
+        lines.push(cur.replace(/\s+$/, ""));
+        cur = "";
+    }
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    return lines.slice(-maxLines);
+};
+//: Directo al historial, sin pasar por la pantalla: el primer borrado de ConPTY no lo toca.
+Emulator.prototype.restoreText = function (lines, color) {
+    for (var i = 0; i < lines.length; i++) {
+        var row = [], chars = Array.from(lines[i]);
+        for (var k = 0; k < chars.length; k++) {
+            var w = cpWidth(chars[k].codePointAt(0));
+            if (w === 0) { if (row.length) row[row.length - 1].c += chars[k]; continue; }
+            if (row.length + w > this.cols) { row.wrapped = true; this._pushScrollback(row); row = []; }
+            row.push({ c: chars[k], f: color, b: "", a: 0, w: w });
+            if (w === 2) row.push({ c: "", f: color, b: "", a: 0, w: 0 });
+        }
+        row.wrapped = false;
+        this._pushScrollback(row);
+    }
+};
+
 function create(cols, rows) { return new Emulator(cols, rows); }

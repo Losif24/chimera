@@ -6,7 +6,9 @@
 //
 // Además: selección con el ratón, copiar y pegar, historial con barra, Ctrl+clic
 // en una ruta de error para abrirla en el editor, y sugerencias de comandos del
-// proyecto mientras se escribe (Ctrl+Espacio las acepta).
+// proyecto mientras se escribe (Ctrl+Espacio las acepta; con la línea vacía,
+// enseña lo que sueles escribir ahora). Al cerrar CODE guarda lo que había en
+// pantalla y lo repone encima la próxima vez.
 import QtQuick
 import QtQuick.Controls.Basic
 import chimera 1.0
@@ -69,6 +71,8 @@ Item {
         root.scrollOffset = 0;
         if (command.trim() !== "") root.commandEntered(command.trim());
         root._typed = "";
+        root._inputLine = -1;
+        root._screenTrusted = false;
         session.write(command + "\r");
     }
 
@@ -81,6 +85,13 @@ Item {
             root.rowsCount = root._fitRows;
         }
         root.emu = Core.create(root.cols, root.rowsCount);
+        if (!root.isProgram) {
+            var previa = app.takeTerminalSession(root.cwd);
+            if (previa.lines && previa.lines.length) {
+                root.emu.restoreText(previa.lines, root._colorPrevia);
+                root.emu.restoreText(["── sesión anterior · " + previa.when + " ──", ""], root._colorPrevia);
+            }
+        }
         root.scrollOffset = 0;
         root._clearSelection();
         session.program = root.program;
@@ -98,6 +109,29 @@ Item {
         root.stop();
         root.exited = false;
         root.start();
+    }
+
+    //: El texto de la terminal para guardarlo al cerrar (ver `TerminalDock.closeAll`).
+    function sessionLines() { return root.emu.plainText(400); }
+    readonly property string _colorPrevia: "#6E7681"
+
+    //: Escribe un comando sin ejecutarlo y deja el cursor `back` columnas antes del final.
+    function insertCommand(command, back) {
+        if (!root.started || root.exited) return;
+        root.scrollOffset = 0;
+        root._marcarInicio();
+        var erase = "";
+        for (var i = 0; root._typed && i < root._typed.length; i++) erase += "\x7f";
+        var left = "";
+        for (var j = 0; j < (back || 0); j++) left += "\x1b[D";
+        session.write(erase + command + left);
+        // Con el cursor en medio ya no se sabe qué hay escrito: al pulsar Intro se lee de la pantalla.
+        root._typed = back > 0 ? null : command;
+        root._screenTrusted = back > 0;
+        root._contextual = null;
+        root._predictOpen = false;
+        root._suggestDismissed = true;
+        root._suggestChosen = false;
     }
 
     function clear() {
@@ -258,10 +292,20 @@ Item {
     property int _inputCol: 0
     property bool _resyncPending: false
     property bool _resyncQuiet: false
+    //: Ctrl+Espacio con la línea vacía: lo que sueles escribir ahora (patrones aprendidos).
+    property bool _predictOpen: false
+    //: Lo tecleado se releyó de la pantalla: al pulsar Intro manda la línea entera de ahí.
+    property bool _screenTrusted: false
     readonly property var _matches: {
         root._revision;
         var typed = root._typed;
-        if (typed === null || typed.length < 1 || root.emu.altActive) return [];
+        if (typed === null || root.emu.altActive) return [];
+        if (typed.length < 1) {
+            if (!root._predictOpen) return [];
+            return (root.suggestionSource || []).filter(function(it) {
+                return ["next", "routine", "pattern", "history"].indexOf(it.kind) >= 0;
+            }).slice(0, 8);
+        }
         var own = root._contextual || [];
         var low = typed.toLowerCase(), starts = [], contains = [], seen = {};
         for (var k = 0; k < own.length; k++) seen[own[k].command] = true;
@@ -280,6 +324,9 @@ Item {
     function acceptSuggestion(index) {
         var item = root._matches[index === undefined ? root._suggestIndex : index];
         if (!item || root._typed === null) return;
+        if (item.back > 0) { root.insertCommand(item.command, item.back); return; }
+        root._marcarInicio();
+        root._predictOpen = false;
         var erase = "";
         for (var i = 0; i < root._typed.length; i++) erase += "\x7f";
         session.write(erase + item.command);
@@ -294,6 +341,7 @@ Item {
     function _setTyped(value) {
         var wasEmpty = !root._typed;
         root._typed = value;
+        root._predictOpen = false;
         root._suggestIndex = 0;
         root._suggestChosen = false;
         root._suggestDismissed = false;
@@ -321,11 +369,46 @@ Item {
         }
         var quiet = root._resyncQuiet;
         root._setTyped(text);
+        root._screenTrusted = true;
         // El historial (↑↓) no abre la lista: sólo se sigue la pista.
         if (quiet) root._suggestDismissed = true;
     }
 
     Timer { id: resyncTimer; interval: 70; onTriggered: root._resyncFromScreen() }
+
+    // Dónde empieza lo que se escribe: el cursor, justo tras el prompt.
+    function _marcarInicio() {
+        if (root._inputLine >= 0) return;
+        root._inputLine = root.emu.trimmed + root.emu.scrollback.length + root.emu.cy;
+        root._inputCol = root.emu.cx;
+    }
+
+    // La línea entera escrita tras el prompt, aunque el cursor esté en medio; se
+    // para en lo tenue (la predicción gris de PSReadLine no es parte del comando).
+    function _lineFromScreen() {
+        var e = root.emu;
+        if (root._inputLine < 0 || e.altActive) return null;
+        var first = root._inputLine - e.trimmed - e.scrollback.length;
+        if (first < 0 || first >= e.rows) return null;
+        var text = "";
+        for (var r = first; r < e.rows; r++) {
+            var row = e.screen[r];
+            for (var c = r === first ? root._inputCol : 0; c < row.length; c++) {
+                if (row[c].a & Core.ATTR_DIM) return text.replace(/\s+$/, "");
+                if (row[c].w !== 0) text += row[c].c;
+            }
+            if (!row.wrapped) break;
+        }
+        return text.replace(/\s+$/, "");
+    }
+
+    // Lo que se ejecuta al pulsar Intro. La pantalla sólo manda si ya se había
+    // releído de ella (Tab, flechas, historial): si no, un eco atrasado recortaría.
+    function _commandAtEnter() {
+        var screen = (root._typed === null || root._screenTrusted) ? root._lineFromScreen() : null;
+        if (screen) return screen.trim();
+        return root._typed !== null ? root._typed.trim() : "";
+    }
 
     function _resaltar(texto, marcas) {
         function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/ /g, "&nbsp;"); }
@@ -576,6 +659,7 @@ Item {
             // Ctrl+Mayús (buscar en el proyecto, guardar como…), Ctrl+S, Ctrl+B
             // (el árbol de archivos, como en VS Code) y el zoom.
             Keys.onShortcutOverride: function(event) {
+                if (root._esAltGr(event)) { event.accepted = true; return; }
                 var ctrl = event.modifiers & Qt.ControlModifier;
                 var shift = event.modifiers & Qt.ShiftModifier;
                 var k = event.key;
@@ -595,6 +679,9 @@ Item {
                 var ctrl = (mods & Qt.ControlModifier) !== 0, shift = (mods & Qt.ShiftModifier) !== 0,
                     alt = (mods & Qt.AltModifier) !== 0;
                 var key = event.key;
+                // AltGr llega como Ctrl+Alt: sin esto «\» salía como Ctrl+\ (y la
+                // shell pintaba «<»), «@» como Ctrl+@ y «[» como Esc.
+                if (root._esAltGr(event)) { ctrl = false; alt = false; }
 
                 // Portapapeles: Ctrl+C copia si hay selección (si no, interrumpe).
                 if ((ctrl && shift && key === Qt.Key_C) || (ctrl && !shift && key === Qt.Key_C && root.hasSelection())) {
@@ -603,6 +690,17 @@ Item {
                     return;
                 }
                 if ((ctrl && key === Qt.Key_V) || (shift && key === Qt.Key_Insert)) { root.paste(); return; }
+
+                // Ctrl+Espacio con la línea vacía: lo que sueles escribir ahora.
+                if (ctrl && key === Qt.Key_Space && !root.suggestionsVisible && root._typed === ""
+                        && root.started && !root.exited && !root.isProgram) {
+                    root._predictOpen = true;
+                    root._suggestIndex = 0;
+                    root._suggestChosen = false;
+                    root._suggestDismissed = false;
+                    root.wantsSuggestions();
+                    return;
+                }
 
                 // Sugerencias.
                 if (root.suggestionsVisible) {
@@ -625,6 +723,7 @@ Item {
                     if (key === Qt.Key_Escape) {
                         root._suggestDismissed = true;
                         root._suggestChosen = false;
+                        root._predictOpen = false;
                         return;
                     }
                 }
@@ -659,17 +758,25 @@ Item {
 
     property color _accent: theme.accent
 
+    //: Ctrl+Alt con un carácter imprimible = AltGr de un teclado español (\ @ [ ] { } ~ #).
+    function _esAltGr(event) {
+        var m = event.modifiers;
+        if (!(m & Qt.ControlModifier) || !(m & Qt.AltModifier) || event.text.length !== 1) return false;
+        var c = event.text.charCodeAt(0);
+        return c >= 32 && c !== 127;
+    }
+
     function _trackTyping(event, ctrl, alt, key) {
         // Al empezar una línea: dónde queda el cursor tras el prompt.
-        if (root._typed === "" && root._inputLine < 0) {
-            root._inputLine = root.emu.trimmed + root.emu.scrollback.length + root.emu.cy;
-            root._inputCol = root.emu.cx;
-        }
+        if (root._typed === "") root._marcarInicio();
         if (key === Qt.Key_Return || key === Qt.Key_Enter) {
-            if (!root.isProgram && root._typed !== null && root._typed.trim() !== "") root.commandEntered(root._typed.trim());
+            var command = root.isProgram ? "" : root._commandAtEnter();
+            if (command !== "") root.commandEntered(command);
             root._typed = "";
             root._contextual = null;
             root._inputLine = -1;
+            root._screenTrusted = false;
+            root._predictOpen = false;
             root._suggestDismissed = false;
             return;
         }
@@ -677,6 +784,8 @@ Item {
             root._typed = "";
             root._contextual = null;
             root._inputLine = -1;
+            root._screenTrusted = false;
+            root._predictOpen = false;
             return;
         }
         if (key === Qt.Key_Backspace && !ctrl && !alt) {
@@ -819,8 +928,10 @@ Item {
                         visible: fila.icono === ""
                         anchors.centerIn: parent
                         text: ({script: "bat", node: "npm", python: "py", chimera: "rq", git: "git",
-                                build: "build", history: "usado"})[modelData.kind] || modelData.kind
-                        color: modelData.kind === "history" ? theme.accent : theme.ink_faint
+                                build: "build", history: "usado", next: "luego", routine: "rutina",
+                                pattern: "patrón"})[modelData.kind] || modelData.kind
+                        color: ["history", "next", "routine", "pattern"].indexOf(modelData.kind) >= 0
+                               ? theme.accent : theme.ink_faint
                         font.pixelSize: 8
                         font.family: theme.ui
                     }
@@ -867,7 +978,8 @@ Item {
             anchors.rightMargin: 8
             height: 13
             text: root._suggestChosen ? "Intro o Tab completar  ·  ↑↓ elegir  ·  Esc cerrar"
-                                      : "↑↓ elegir  ·  Tab completar  ·  Intro ejecutar  ·  Esc cerrar"
+                : root._typed === "" ? "Lo que sueles escribir ahora  ·  Tab completar  ·  Esc cerrar"
+                                     : "↑↓ elegir  ·  Tab completar  ·  Intro ejecutar  ·  Esc cerrar"
             color: theme.ink_faint
             font.pixelSize: 9
             font.family: theme.ui

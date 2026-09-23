@@ -2305,7 +2305,23 @@ ApplicationWindow {
                 spacing: 0
 
                 property var _all: []
-                property var _collapsed: ({})   // {rutaDeCarpeta: true} = cerrada
+                //: {rutaDeCarpeta: true} = abierta. Todo nace cerrado y lo que se
+                //: abre se recuerda por proyecto o carpeta (`app.treeOpenFolders`).
+                property var _open: ({})
+                readonly property string _treeKey: root.standalone
+                    ? (root.standaloneRoot ? "folder:" + root.standaloneRoot : "")
+                    : (app.projects.current ? "project:" + app.projects.current : "")
+                function _loadOpen() {
+                    var next = {}, saved = sidebar._treeKey ? app.treeOpenFolders(sidebar._treeKey) : [];
+                    for (var i = 0; i < saved.length; i++) next[saved[i]] = true;
+                    sidebar._open = next;
+                }
+                on_TreeKeyChanged: sidebar._loadOpen()
+                Component.onCompleted: sidebar._loadOpen()
+                function _setOpen(next) {
+                    sidebar._open = next;
+                    if (sidebar._treeKey) app.setTreeOpenFolders(sidebar._treeKey, Object.keys(next));
+                }
                 function reload() {
                     sidebar._all = root.standalone ? app.browseFolder(root.standaloneRoot)
                                                    : app.projectFiles();
@@ -2319,14 +2335,14 @@ ApplicationWindow {
                 function revealFolder(folderPath) {
                     if (!root.sidebarOpen) root.sidebarOpen = true;
                     var next = {};
-                    for (var k in sidebar._collapsed) next[k] = sidebar._collapsed[k];
+                    for (var k in sidebar._open) next[k] = true;
                     var parts = folderPath.split("/");
                     var acc = "";
                     for (var i = 0; i < parts.length; i++) {
                         acc = acc ? acc + "/" + parts[i] : parts[i];
-                        delete next[acc];
+                        next[acc] = true;
                     }
-                    sidebar._collapsed = next;
+                    sidebar._setOpen(next);
                     Qt.callLater(function() {
                         var flat = tree.model;
                         for (var j = 0; j < flat.length; j++) {
@@ -2363,7 +2379,7 @@ ApplicationWindow {
                     for (var i = 0; i < names.length; i++) {
                         var name = names[i];
                         var full = prefix ? prefix + "/" + name : name;
-                        var expanded = !sidebar._collapsed[full];
+                        var expanded = !!sidebar._open[full];
                         out.push({ isFolder: true, name: name, depth: depth, path: full, expanded: expanded });
                         if (expanded) sidebar._flattenTree(node.children[name], depth + 1, full, out);
                     }
@@ -2377,9 +2393,9 @@ ApplicationWindow {
                 }
                 function toggleFolder(path) {
                     var next = {};
-                    for (var k in sidebar._collapsed) next[k] = sidebar._collapsed[k];
+                    for (var k in sidebar._open) next[k] = true;
                     if (next[path]) delete next[path]; else next[path] = true;
-                    sidebar._collapsed = next;
+                    sidebar._setOpen(next);
                 }
                 //: Las filas que enseña el árbol: la lista plana mientras se busca, el árbol si no.
                 function filas() {
@@ -2400,7 +2416,7 @@ ApplicationWindow {
                 }
                 // Plegar, desplegar o recargar dejan la lista donde estaba; buscar, arriba.
                 on_AllChanged: tree.rehacer(true)
-                on_CollapsedChanged: tree.rehacer(true)
+                on_OpenChanged: tree.rehacer(true)
 
                 // Cabecera a la altura de la banda de pestañas.
                 Rectangle {

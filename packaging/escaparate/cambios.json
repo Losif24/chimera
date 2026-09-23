@@ -99,5 +99,12 @@
   ],
   "1.7.0": [
     "Mejoras minimas"
+  ],
+  "1.7.1": [
+    "La terminal de CODE ya escribe \\ @ [ ] { } ~ con AltGr (antes salía «<»)",
+    "La terminal aprende de lo que escribes: sugiere lo que sueles usar después, rutinas y comandos con comillas, y tiene botón de historial",
+    "La terminal repone la sesión anterior al volver a abrir una carpeta",
+    "Las carpetas del árbol de CODE nacen cerradas y recuerdan cuáles dejaste abiertas",
+    "Las tarjetas de «Continuar en CODE» son más pequeñas"
   ]
 }

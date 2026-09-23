@@ -1076,6 +1076,26 @@ def _save_launcher_prefs(prefs: dict[str, str]) -> None:
     registry._con_reintentos(lambda: os.replace(tmp, _LAUNCHER_PREFS_FILE))
 
 
+# ── carpetas abiertas del árbol de CODE, por proyecto o carpeta ─────────────
+_TREE_STATE_FILE = registry.HOME / "arbol_carpetas.json"
+_TREE_STATE_MAX = 400
+
+
+def _load_tree_state() -> dict:
+    try:
+        data = json.loads(registry._con_reintentos(lambda: _TREE_STATE_FILE.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_json_atomico(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    registry._con_reintentos(lambda: os.replace(tmp, path))
+
+
 # ── comandos rápidos de la terminal, los del usuario ─────────────────────────
 #: Los de fábrica (`git status`, `git diff`...) viven escritos a mano en
 #: `CodeEditor.qml` —son universales, no dependen de qué proyecto esté
@@ -1498,6 +1518,24 @@ class Bridge(QObject):
         except OSError:
             pass
 
+    @Slot(str, result="QVariantList")
+    def treeOpenFolders(self, key: str) -> list:
+        """Las carpetas que se dejaron abiertas en el árbol de CODE (`key` =
+        «project:nombre» o «folder:ruta»). Lo que no esté aquí nace cerrado."""
+        entry = _load_tree_state().get(key)
+        return [p for p in entry if isinstance(p, str)] if isinstance(entry, list) else []
+
+    @Slot(str, "QVariantList")
+    def setTreeOpenFolders(self, key: str, folders: list) -> None:
+        if not key:
+            return
+        state = _load_tree_state()
+        state[key] = sorted({str(p) for p in folders if p})[:_TREE_STATE_MAX]
+        try:
+            _save_json_atomico(_TREE_STATE_FILE, state)
+        except OSError:
+            pass
+
     @Slot()
     def openDataFolder(self) -> None:
         """Abre `%APPDATA%\\Chimera` —proyectos, índices y preferencias— en
@@ -1624,10 +1662,31 @@ class Bridge(QObject):
         from . import terminal_complete
         terminal_complete.apuntar_carpeta(root, folder)
 
-    @Slot(str, str)
-    def recordTerminalCommand(self, root: str, command: str) -> None:
+    @Slot(str, str, str)
+    def recordTerminalCommand(self, root: str, command: str, folder: str) -> None:
         from . import terminal_suggest
-        terminal_suggest.record(root, command)
+        terminal_suggest.record(root, command, folder)
+
+    @Slot(str, result="QVariantList")
+    def terminalHistory(self, root: str) -> list:
+        """El registro de comandos de esa carpeta, lo último primero."""
+        from . import terminal_suggest
+        return terminal_suggest.history_log(root)
+
+    @Slot(str, str)
+    def forgetTerminalCommand(self, root: str, command: str) -> None:
+        from . import terminal_suggest
+        terminal_suggest.forget(root, command)
+
+    @Slot(str, "QVariantList")
+    def saveTerminalSession(self, folder: str, lines: list) -> None:
+        from . import terminal_suggest
+        terminal_suggest.save_session(folder, lines)
+
+    @Slot(str, result="QVariantMap")
+    def takeTerminalSession(self, folder: str) -> dict:
+        from . import terminal_suggest
+        return terminal_suggest.take_session(folder)
 
     @Slot(result="QVariantList")
     def terminalShells(self) -> list:

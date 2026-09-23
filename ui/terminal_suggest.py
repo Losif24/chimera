@@ -9,7 +9,9 @@ clave, así que pedir sugerencias a cada tecla no toca el disco.
 
 La historia de comandos es de Chimera —`terminal_history.json` en la carpeta
 de datos—, por carpeta raíz: lo que se escribe en TradingTuff no se ofrece en
-ChessLab.
+ChessLab. Guarda también el ORDEN, y de ahí salen los patrones: qué sueles
+escribir después de cada comando, rutinas de tres pasos y comandos que sólo
+cambian lo de entre comillas.
 """
 from __future__ import annotations
 
@@ -203,27 +205,31 @@ def _signature(root: Path) -> float:
     return stamp
 
 
-# ── historia ──────────────────────────────────────────────────────────────────
+# ── historia: qué se escribe, en qué orden y cada cuánto ──────────────────────
+#: Por raíz: `cmds` {comando: [veces, última]}, `next` {anterior: {siguiente: veces}}
+#: y `log` [[cuándo, comando, carpeta]] en orden. De ahí salen los patrones.
+_LOG_MAX = 500
+#: Dos comandos seguidos cuentan como secuencia si entre ellos no pasa más que esto.
+_SEQ_GAP = 30 * 60
+#: «Lo que sueles escribir ahora» sólo si el último comando es reciente.
+_NEXT_WINDOW = 2 * 3600
+_ROUTINE_MIN = 3
+
+
 def _load_history() -> dict:
-    return _read_json(_HISTORY_FILE)
+    data = _read_json(_HISTORY_FILE)
+    if data.get("v") == 2 and isinstance(data.get("roots"), dict):
+        return data
+    # Formato viejo: {raíz: {comando: [veces, cuándo]}}. Se conserva lo contado.
+    roots = {}
+    for key, cmds in data.items():
+        if isinstance(cmds, dict):
+            roots[key] = {"cmds": {c: v for c, v in cmds.items() if isinstance(v, list) and len(v) == 2},
+                          "next": {}, "log": []}
+    return {"v": 2, "roots": roots}
 
 
-def record(root: str, command: str) -> None:
-    """Apunta un comando escrito de verdad en la terminal de esa carpeta."""
-    command = command.strip()
-    if not root or not command or len(command) > 400:
-        return
-    data = _load_history()
-    key = os.path.normcase(os.path.abspath(root))
-    entries = data.get(key, {})
-    if not isinstance(entries, dict):
-        entries = {}
-    count, _ = entries.get(command, [0, 0])
-    entries[command] = [int(count) + 1, time.time()]
-    if len(entries) > _HISTORY_MAX_PER_ROOT:
-        keep = sorted(entries.items(), key=lambda kv: -kv[1][1])[:_HISTORY_MAX_PER_ROOT]
-        entries = dict(keep)
-    data[key] = entries
+def _save_history(data: dict) -> None:
     try:
         _HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = _HISTORY_FILE.with_suffix(".json.tmp")
@@ -233,16 +239,162 @@ def record(root: str, command: str) -> None:
         pass
 
 
-def _history(root: Path) -> list[dict]:
-    entries = _load_history().get(os.path.normcase(os.path.abspath(str(root))), {})
-    ranked = sorted(entries.items(), key=lambda kv: (-kv[1][0], -kv[1][1]))
+def _key(root: str) -> str:
+    return os.path.normcase(os.path.abspath(root))
+
+
+def _entry(data: dict, root: str) -> dict:
+    entry = data["roots"].get(_key(root))
+    if not isinstance(entry, dict):
+        entry = {}
+    for name, empty in (("cmds", {}), ("next", {}), ("log", [])):
+        if not isinstance(entry.get(name), type(empty)):
+            entry[name] = empty
+    return entry
+
+
+def _frecency(count: int, last: float, now: float) -> float:
+    """Veces pesadas por lo reciente: lo de esta semana gana a lo de hace meses."""
+    age = (now - last) / 86400
+    weight = 1.0 if age < 1 else 0.7 if age < 7 else 0.45 if age < 30 else 0.2
+    return count * weight
+
+
+def record(root: str, command: str, folder: str = "", now: float | None = None) -> None:
+    """Apunta un comando escrito de verdad en la terminal de esa carpeta."""
+    command = command.strip()
+    if not root or not command or len(command) > 400:
+        return
+    now = time.time() if now is None else now
+    data = _load_history()
+    entry = _entry(data, root)
+    count, _ = entry["cmds"].get(command, [0, 0])
+    entry["cmds"][command] = [int(count) + 1, now]
+    log = entry["log"]
+    if log and log[-1][1] != command and now - log[-1][0] <= _SEQ_GAP:
+        after = entry["next"].setdefault(log[-1][1], {})
+        after[command] = int(after.get(command, 0)) + 1
+    log.append([now, command, folder or root])
+    entry["log"] = log[-_LOG_MAX:]
+    if len(entry["cmds"]) > _HISTORY_MAX_PER_ROOT:
+        keep = sorted(entry["cmds"].items(), key=lambda kv: -_frecency(kv[1][0], kv[1][1], now))
+        entry["cmds"] = dict(keep[:_HISTORY_MAX_PER_ROOT])
+        entry["next"] = {a: {b: n for b, n in f.items() if b in entry["cmds"]}
+                         for a, f in entry["next"].items() if a in entry["cmds"]}
+    data["roots"][_key(root)] = entry
+    _save_history(data)
+
+
+def forget(root: str, command: str) -> None:
+    """Quita un comando de la historia (cuenta, secuencias y registro)."""
+    data = _load_history()
+    entry = _entry(data, root)
+    entry["cmds"].pop(command, None)
+    entry["next"].pop(command, None)
+    for followers in entry["next"].values():
+        followers.pop(command, None)
+    entry["log"] = [row for row in entry["log"] if row[1] != command]
+    data["roots"][_key(root)] = entry
+    _save_history(data)
+
+
+_QUOTED = re.compile(r'"[^"]*"|\'[^\']*\'')
+
+
+def template(command: str) -> str:
+    """El comando con las comillas vaciadas: `git commit -m "arreglo"` → `git commit -m ""`."""
+    return _QUOTED.sub(lambda m: m.group(0)[0] * 2, command)
+
+
+def _patterns(cmds: dict, now: float) -> list[dict]:
+    """Comandos que se repiten cambiando sólo lo de entre comillas: se ofrecen
+    una vez, con el cursor dentro de las comillas."""
+    groups: dict[str, list] = {}
+    for cmd, (n, last) in cmds.items():
+        shape = template(cmd)
+        if shape != cmd:
+            groups.setdefault(shape, []).append((n, last))
+    out = []
+    for shape, uses in groups.items():
+        if len(uses) < 2:
+            continue
+        cut = re.search(r'""|\'\'', shape)
+        item = _item(shape, f"patrón · {len(uses)} variantes", "pattern",
+                     label=shape[:cut.start() + 1] + "…" + shape[cut.start() + 1:] if cut else shape)
+        item["back"] = len(shape) - cut.start() - 1 if cut else 0
+        item["score"] = sum(_frecency(n, last, now) for n, last in uses)
+        out.append(item)
+    return out
+
+
+def _routines(log: list, shell: str) -> list[dict]:
+    """Tríos de comandos que se escriben seguidos una y otra vez: una rutina."""
+    counts: dict[tuple, int] = {}
+    for i in range(len(log) - 2):
+        a, b, c = log[i], log[i + 1], log[i + 2]
+        if b[0] - a[0] > _SEQ_GAP or c[0] - b[0] > _SEQ_GAP:
+            continue
+        trio = (a[1], b[1], c[1])
+        if len(set(trio)) == 3:
+            counts[trio] = counts.get(trio, 0) + 1
+    joiner = " ; " if shell == "powershell" else " && "
+    best = sorted((kv for kv in counts.items() if kv[1] >= _ROUTINE_MIN), key=lambda kv: -kv[1])[:3]
+    return [_item(joiner.join(trio), f"rutina · {n} veces seguidas", "routine", label="  →  ".join(trio))
+            for trio, n in best]
+
+
+def _following(entry: dict, now: float) -> list[dict]:
+    """Lo que sueles escribir después del último comando (visto al menos dos veces)."""
+    log = entry["log"]
+    if not log or now - log[-1][0] > _NEXT_WINDOW:
+        return []
+    last = log[-1][1]
+    followers = sorted(entry["next"].get(last, {}).items(), key=lambda kv: -kv[1])
+    short = last if len(last) <= 28 else last[:27] + "…"
+    return [dict(_item(cmd, f"sueles usarlo tras «{short}» · {n}×", "next"), uses=n)
+            for cmd, n in followers[:3] if n >= 2]
+
+
+def _history(entry: dict, now: float) -> list[dict]:
+    ranked = sorted(entry["cmds"].items(), key=lambda kv: -_frecency(kv[1][0], kv[1][1], now))
     return [dict(_item(cmd, f"usado {n} {'vez' if n == 1 else 'veces'} aquí", "history"), uses=n)
             for cmd, (n, _) in ranked[:40]]
 
 
+def history_log(root: str, limit: int = 200) -> list[dict]:
+    """El registro de la carpeta, lo último primero, para el panel de historial."""
+    if not root:
+        return []
+    entry = _entry(_load_history(), root)
+    base = Path(root)
+    out = []
+    for when, cmd, folder in reversed(entry["log"][-limit:]):
+        try:
+            rel = Path(folder).relative_to(base).as_posix()
+        except ValueError:
+            rel = folder
+        n = entry["cmds"].get(cmd, [0, 0])[0]
+        out.append({"command": cmd, "label": cmd, "kind": "log", "when": when,
+                    "detail": _hace(when) + (f" · {rel}" if rel not in (".", "") else "")
+                              + (f" · {n}×" if n > 1 else "")})
+    return out
+
+
+def _hace(when: float) -> str:
+    secs = max(0, time.time() - when)
+    if secs < 60:
+        return "ahora"
+    if secs < 3600:
+        return f"hace {int(secs // 60)} min"
+    if secs < 86400:
+        return f"hace {int(secs // 3600)} h"
+    days = int(secs // 86400)
+    return "ayer" if days == 1 else f"hace {days} días"
+
+
 def suggestions(root: str, shell: str = "pwsh") -> list[dict]:
-    """Todas las sugerencias de una carpeta: historia primero, luego lo que
-    sale de sus archivos. Sin repetidos (gana la entrada de historia)."""
+    """Todas las sugerencias de una carpeta: lo que suele venir ahora, rutinas,
+    patrones e historia, y luego lo que sale de sus archivos. Sin repetidos."""
     if not root or not Path(root).is_dir():
         return []
     path = Path(root)
@@ -255,10 +407,56 @@ def suggestions(root: str, shell: str = "pwsh") -> list[dict]:
         static = (_scripts(path, shell) + _node(path) + _python(path)
                   + _build_tools(path) + _git(path))
         _CACHE[key] = (signature, time.time(), static)
+    now = time.time()
+    entry = _entry(_load_history(), root)
+    patterns = sorted(_patterns(entry["cmds"], now), key=lambda it: -it["score"])[:5]
+    learned = _following(entry, now) + _routines(entry["log"], shell) + patterns + _history(entry, now)
     seen, out = set(), []
-    for item in _history(path) + static:
+    for item in learned + static:
         if item["command"] in seen:
             continue
         seen.add(item["command"])
         out.append(item)
     return out
+
+
+# ── la sesión anterior de cada carpeta ────────────────────────────────────────
+_SESSIONS_FILE = registry.HOME / "terminal_sesiones.json"
+_SESSION_LINES = 400
+_SESSION_DAYS = 14
+
+
+def save_session(folder: str, lines: list) -> None:
+    """Lo que había en la terminal al cerrar CODE, para reponerlo al volver."""
+    lines = [str(l) for l in lines][-_SESSION_LINES:]
+    if not folder or not any(l.strip() for l in lines):
+        return
+    data = _read_json(_SESSIONS_FILE)
+    data[_key(folder)] = {"when": time.time(), "lines": lines}
+    try:
+        _SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _SESSIONS_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _SESSIONS_FILE)
+    except OSError:
+        pass
+
+
+def take_session(folder: str) -> dict:
+    """La sesión guardada de esa carpeta, UNA vez: la segunda terminal nace limpia."""
+    if not folder:
+        return {}
+    data = _read_json(_SESSIONS_FILE)
+    saved = data.pop(_key(folder), None)
+    if saved is None:
+        return {}
+    try:
+        tmp = _SESSIONS_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _SESSIONS_FILE)
+    except OSError:
+        pass
+    if not isinstance(saved, dict) or time.time() - float(saved.get("when", 0)) > _SESSION_DAYS * 86400:
+        return {}
+    when = time.strftime("%d/%m %H:%M", time.localtime(float(saved["when"])))
+    return {"when": when, "lines": [str(l) for l in saved.get("lines", [])]}
