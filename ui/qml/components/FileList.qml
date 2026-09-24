@@ -69,6 +69,8 @@ ColumnLayout {
         orientation: ListView.Horizontal
         spacing: 5
         clip: true
+        // Sin inercia: con ella un clic durante el deslizamiento sólo lo frenaba y no elegía el papel.
+        interactive: false
         boundsBehavior: Flickable.StopAtBounds
         model: app.roles
         delegate: Pill {
@@ -80,16 +82,24 @@ ColumnLayout {
             onToggled: {
                 roleFilter = modelData.value;
                 app.files.setRoleFilter(modelData.value);
-                papeles.positionViewAtIndex(index, ListView.Contain);
+                // Al centro: pegado al borde quedaba bajo el desvanecido.
+                papeles.positionViewAtIndex(index, ListView.Center);
             }
         }
+        function deslizar(paso) {
+            papeles.contentX = Math.max(0, Math.min(papeles.contentWidth - papeles.width,
+                                                    papeles.contentX - paso * 0.6));
+        }
+        // La rueda (eje vertical) y el deslizamiento lateral del touchpad: cada handler escucha un solo eje.
         WheelHandler {
+            orientation: Qt.Vertical
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: function(evento) {
-                var paso = evento.angleDelta.y !== 0 ? evento.angleDelta.y : evento.angleDelta.x;
-                papeles.contentX = Math.max(0, Math.min(papeles.contentWidth - papeles.width,
-                                                        papeles.contentX - paso * 0.6));
-            }
+            onWheel: function(evento) { papeles.deslizar(evento.angleDelta.y); }
+        }
+        WheelHandler {
+            orientation: Qt.Horizontal
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: function(evento) { papeles.deslizar(evento.angleDelta.x); }
         }
         Rectangle {
             anchors.right: parent.right
@@ -100,6 +110,17 @@ ColumnLayout {
                 orientation: Gradient.Horizontal
                 GradientStop { position: 0.0; color: Qt.alpha(theme.surface, 0) }
                 GradientStop { position: 1.0; color: theme.surface }
+            }
+        }
+        Rectangle {
+            anchors.left: parent.left
+            width: 28
+            height: parent.height
+            visible: papeles.contentX > 2
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: theme.surface }
+                GradientStop { position: 1.0; color: Qt.alpha(theme.surface, 0) }
             }
         }
     }

@@ -358,7 +358,8 @@ ApplicationWindow {
 
                 // Colapsado a una tira de iconos; se recuerda el ancho de antes para devolverlo tal cual.
                 property bool collapsed: false
-                property real expandedWidth: 256
+                // Proporcional a la ventana (con topes): a 125 % o en pantalla chica el mapa conserva su parte.
+                property real expandedWidth: Math.round(Math.max(220, Math.min(300, window.width * 0.19)))
                 readonly property real railWidth: 52
 
                 // El ancho NUNCA se ata a `collapsed`: en el primer layout SplitView colapsaba solo a veces.
@@ -442,10 +443,10 @@ ApplicationWindow {
                         }
                         IconButton {
                             Layout.fillWidth: true
-                            //: El único que puede quedar más estrecho que su texto.
+                            //: Con el panel estrecho se queda en icono (lo dice el tooltip) en vez de «Fijar co…».
                             elideText: true
                             iconName: "pin"
-                            text: app.graph.anchor ? "Soltar ancla" : "Fijar conexión"
+                            text: width < 132 ? "" : (app.graph.anchor ? "Soltar ancla" : "Fijar conexión")
                             active: app.graph.anchor !== ""
                             enabled: window.selected !== "" || app.graph.anchor !== ""
                             tip: "Mantiene encendidas las conexiones del archivo elegido  (Ctrl+P)"
@@ -641,7 +642,7 @@ ApplicationWindow {
                 id: reportsPanel
                 visible: !window.graphFullscreen
                 property bool collapsed: false
-                property real expandedWidth: 420
+                property real expandedWidth: Math.round(Math.max(340, Math.min(520, window.width * 0.31)))
                 readonly property real railWidth: 52
 
                 // Igual que en filesPanel: el ancho no se ata a `collapsed`.

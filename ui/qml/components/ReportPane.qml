@@ -61,7 +61,7 @@ ColumnLayout {
                     required property var modelData
                     required property int index
                     readonly property bool current: app.reportsPane.tab === modelData.id
-                    width: label.width + 26
+                    width: label.width + (theme.compacta ? 18 : 26)
                     height: tabStrip.height
                     visible: index < tabStrip.visibleCount
 
@@ -69,7 +69,9 @@ ColumnLayout {
                         id: label
                         anchors.centerIn: parent
                         spacing: 6
+                        // En compacta, sólo el nombre: caben dos pestañas más sin el botón de «más».
                         Icon {
+                            visible: !theme.compacta
                             name: tabDelegate.modelData.icon
                             size: 14
                             tint: tabDelegate.current ? theme.accent
@@ -208,8 +210,11 @@ ColumnLayout {
             font.family: theme.mono
             font.pixelSize: theme.body
         }
-        onWidthChanged: app.reportsPane.setColumns(
-            Math.floor((width - theme.space_4 - 10) / metrics.averageCharacterWidth))
+        onWidthChanged: {
+            app.reportsPane.setColumns(Math.floor((width - theme.space_4 - 10) / metrics.averageCharacterWidth));
+            app.reportsPane.setAncho(width);
+        }
+        Component.onCompleted: app.reportsPane.setAncho(width)
 
         // Un documento, no un volcado de terminal: columnas de verdad y se ajusta al ancho del panel.
         TextEdit {
@@ -243,7 +248,7 @@ ColumnLayout {
         spacing: theme.space_2
 
         // Por debajo de 420 px los botones se quedan en icono y tooltip.
-        readonly property bool compact: width < 420
+        readonly property bool compact: width < 340
 
         IconButton {
             iconName: "copy"

@@ -936,6 +936,8 @@ class ReportsBridge(QObject):
         self._columns = 96
         self._cache: dict[tuple[str, str, int], str] = {}
         self._cache_html: dict[tuple[str, str], str] = {}
+        #: Ancho del panel en puntos, en saltos de 40: las fichas de cifras se reparten según él.
+        self._ancho = 0
         #: Los colores con que se pinta el HTML: los de la ventana, preset incluido.
         self._tema: dict | None = None
         graph.selectionChanged.connect(self._invalidate_file_tabs)
@@ -969,6 +971,14 @@ class ReportsBridge(QObject):
         self._tab = tab
         self.tabChanged.emit()
         self.textChanged.emit()
+
+    @Slot(float)
+    def setAncho(self, ancho: float) -> None:
+        paso = int(ancho // 40) * 40
+        if paso != self._ancho:
+            self._ancho = paso
+            self._cache_html.clear()
+            self.textChanged.emit()
 
     @Slot(int)
     def setColumns(self, columns: int) -> None:
@@ -1028,7 +1038,7 @@ class ReportsBridge(QObject):
         key = (tab, path if tab in NEEDS_FILE else "")
         cached = self._cache_html.get(key)
         if cached is None:
-            cached = self._cache_html[key] = HtmlRenderer(tema).render(self._build(view, tab, path))
+            cached = self._cache_html[key] = HtmlRenderer(tema, self._ancho).render(self._build(view, tab, path))
         return cached
 
     def _build(self, view: ProjectView, tab: str, path: str):
@@ -1270,9 +1280,9 @@ def _default_preset_colors() -> dict[str, str]:
 #: Alto de las piezas por densidad. «cómoda» son las de siempre (CODE y el launcher no cambian).
 DENSIDADES: dict[str, dict[str, int]] = {
     "comoda": {"control_h": 30, "pill_h": 26, "row_h": 26, "tab_h": 34, "bar_h": 48,
-               "status_h": 26, "mode_h": 28, "panel_head": 34, "field_h": 32},
+               "status_h": 26, "mode_h": 28, "panel_head": 34, "field_h": 32, "compacta": 0},
     "compacta": {"control_h": 26, "pill_h": 22, "row_h": 23, "tab_h": 30, "bar_h": 40,
-                 "status_h": 22, "mode_h": 26, "panel_head": 30, "field_h": 28},
+                 "status_h": 22, "mode_h": 26, "panel_head": 30, "field_h": 28, "compacta": 1},
 }
 #: Tamaños de toda la interfaz de ANÁLISIS; se aplican al volver a abrirla.
 ESCALAS = ("0.9", "1", "1.1", "1.25")

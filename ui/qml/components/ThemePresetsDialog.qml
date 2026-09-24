@@ -70,234 +70,247 @@ Dialog {
         border.color: theme.border_strong
     }
 
-    contentItem: ColumnLayout {
-        spacing: theme.space_3
+    // Con tope de alto y desplazamiento: en una ventana baja el pie tapaba el último campo.
+    contentItem: Flickable {
+        implicitWidth: contenido.implicitWidth
+        implicitHeight: Math.min(contenido.implicitHeight,
+                                 (Overlay.overlay ? Overlay.overlay.height : 700) - 150)
+        contentHeight: contenido.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ThinScrollBar {}
 
-        // ── tamaño y densidad ───────────────────────────────────────────
         ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            Text {
-                text: "Tamaño de la interfaz"
-                color: theme.ink_dim
-                font.pixelSize: theme.small
-                font.family: theme.ui
-            }
-            Row {
-                spacing: 6
-                Repeater {
-                    model: [["0.9", "90 %"], ["1", "100 %"], ["1.1", "110 %"], ["1.25", "125 %"]]
-                    delegate: Pill {
-                        required property var modelData
-                        label: modelData[1]
-                        checked: root.escala === modelData[0]
-                        onToggled: { app.setEscala(modelData[0]); root.escala = modelData[0]; }
-                    }
-                }
-            }
-            Text {
-                Layout.fillWidth: true
-                text: root.escala === root.escalaActual
-                      ? "Agranda o reduce todo por igual, mapa incluido."
-                      : "Se aplica al volver a abrir ANÁLISIS."
-                wrapMode: Text.WordWrap
-                color: root.escala === root.escalaActual ? theme.ink_faint : theme.ink
-                font.pixelSize: theme.tiny
-                font.family: theme.ui
-            }
-            Text {
-                Layout.topMargin: 4
-                text: "Densidad"
-                color: theme.ink_dim
-                font.pixelSize: theme.small
-                font.family: theme.ui
-            }
-            Row {
-                spacing: 6
-                Pill {
-                    label: "Compacta"
-                    checked: root.densidad === "compacta"
-                    onToggled: { app.setDensidad("compacta"); root.densidad = "compacta"; }
-                }
-                Pill {
-                    label: "Cómoda"
-                    checked: root.densidad === "comoda"
-                    onToggled: { app.setDensidad("comoda"); root.densidad = "comoda"; }
-                }
-            }
-            Text {
-                Layout.fillWidth: true
-                text: "Compacta deja más sitio al mapa; la letra no cambia. Se ve al instante."
-                wrapMode: Text.WordWrap
-                color: theme.ink_faint
-                font.pixelSize: theme.tiny
-                font.family: theme.ui
-            }
-        }
+            id: contenido
+            width: parent.width - 10
+            spacing: theme.space_3
 
-        Rectangle { Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: theme.border }
-
-        // ── lista de presets ────────────────────────────────────────────
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            Text {
-                text: "Presets"
-                color: theme.ink_dim
-                font.pixelSize: theme.small
-                font.family: theme.ui
-            }
-            Flow {
+            // ── tamaño y densidad ───────────────────────────────────────────
+            ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                Repeater {
-                    model: root.presetNames
-                    delegate: Rectangle {
-                        height: 28
-                        width: chipLabel.implicitWidth + 24
-                        radius: theme.radius
-                        color: modelData === root.selected ? theme.accent_soft
-                             : (chipHover.containsMouse ? theme.raised : theme.surface)
-                        border.width: 1
-                        border.color: modelData === root.selected ? theme.accent : theme.border
-                        Behavior on color { ColorAnimation { duration: theme.fast } }
-                        Behavior on border.color { ColorAnimation { duration: theme.fast } }
-                        Text {
-                            id: chipLabel
-                            anchors.centerIn: parent
-                            text: modelData
-                            color: modelData === root.selected ? theme.accent : theme.ink_dim
-                            font.pixelSize: theme.small
-                            font.family: theme.ui
-                        }
-                        MouseArea {
-                            id: chipHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.selectPreset(modelData)
-                        }
-                    }
-                }
-            }
-        }
-
-        Rectangle { Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: theme.border }
-
-        // ── los colores del preset activo ───────────────────────────────
-        Repeater {
-            model: root.fields
-            delegate: ColumnLayout {
-                id: colorRow
-                Layout.fillWidth: true
-                property string field: modelData
-                spacing: 6
-
                 Text {
-                    text: root.fieldLabels[colorRow.field] || colorRow.field
+                    text: "Tamaño de la interfaz"
                     color: theme.ink_dim
                     font.pixelSize: theme.small
                     font.family: theme.ui
                 }
+                Row {
+                    spacing: 6
+                    Repeater {
+                        model: [["0.9", "90 %"], ["1", "100 %"], ["1.1", "110 %"], ["1.25", "125 %"]]
+                        delegate: Pill {
+                            required property var modelData
+                            label: modelData[1]
+                            checked: root.escala === modelData[0]
+                            onToggled: { app.setEscala(modelData[0]); root.escala = modelData[0]; }
+                        }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: root.escala === root.escalaActual
+                          ? "Agranda o reduce todo por igual, mapa incluido."
+                          : "Se aplica al volver a abrir ANÁLISIS."
+                    wrapMode: Text.WordWrap
+                    color: root.escala === root.escalaActual ? theme.ink_faint : theme.ink
+                    font.pixelSize: theme.tiny
+                    font.family: theme.ui
+                }
+                Text {
+                    Layout.topMargin: 4
+                    text: "Densidad"
+                    color: theme.ink_dim
+                    font.pixelSize: theme.small
+                    font.family: theme.ui
+                }
+                Row {
+                    spacing: 6
+                    Pill {
+                        label: "Compacta"
+                        checked: root.densidad === "compacta"
+                        onToggled: { app.setDensidad("compacta"); root.densidad = "compacta"; }
+                    }
+                    Pill {
+                        label: "Cómoda"
+                        checked: root.densidad === "comoda"
+                        onToggled: { app.setDensidad("comoda"); root.densidad = "comoda"; }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Compacta deja más sitio al mapa; la letra no cambia. Se ve al instante."
+                    wrapMode: Text.WordWrap
+                    color: theme.ink_faint
+                    font.pixelSize: theme.tiny
+                    font.family: theme.ui
+                }
+            }
 
-                RowLayout {
+            Rectangle { Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.border }
+
+            // ── lista de presets ────────────────────────────────────────────
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Text {
+                    text: "Presets"
+                    color: theme.ink_dim
+                    font.pixelSize: theme.small
+                    font.family: theme.ui
+                }
+                Flow {
                     Layout.fillWidth: true
                     spacing: 6
-
                     Repeater {
-                        model: theme.categorical
+                        model: root.presetNames
                         delegate: Rectangle {
-                            width: 22
-                            height: 22
-                            radius: 5
-                            color: modelData
-                            border.width: (root.workingColors[colorRow.field] || "")
-                                          .toLowerCase() === modelData.toLowerCase() ? 2
-                                          : (swatchHover.containsMouse ? 1 : 0)
-                            border.color: theme.ink
-                            Behavior on border.width { NumberAnimation { duration: theme.fast } }
+                            height: 28
+                            width: chipLabel.implicitWidth + 24
+                            radius: theme.radius
+                            color: modelData === root.selected ? theme.accent_soft
+                                 : (chipHover.containsMouse ? theme.raised : theme.surface)
+                            border.width: 1
+                            border.color: modelData === root.selected ? theme.accent : theme.border
+                            Behavior on color { ColorAnimation { duration: theme.fast } }
+                            Behavior on border.color { ColorAnimation { duration: theme.fast } }
+                            Text {
+                                id: chipLabel
+                                anchors.centerIn: parent
+                                text: modelData
+                                color: modelData === root.selected ? theme.accent : theme.ink_dim
+                                font.pixelSize: theme.small
+                                font.family: theme.ui
+                            }
                             MouseArea {
-                                id: swatchHover
+                                id: chipHover
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.setColor(colorRow.field, modelData)
+                                onClicked: root.selectPreset(modelData)
                             }
                         }
                     }
+                }
+            }
 
-                    Item { Layout.fillWidth: true }
+            Rectangle { Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.border }
 
-                    TextField {
-                        id: hexField
-                        HoverHandler { cursorShape: Qt.IBeamCursor }
-                        Layout.preferredWidth: 92
-                        text: root.workingColors[colorRow.field] || ""
-                        font.family: theme.mono
+            // ── los colores del preset activo ───────────────────────────────
+            Repeater {
+                model: root.fields
+                delegate: ColumnLayout {
+                    id: colorRow
+                    Layout.fillWidth: true
+                    property string field: modelData
+                    spacing: 6
+
+                    Text {
+                        text: root.fieldLabels[colorRow.field] || colorRow.field
+                        color: theme.ink_dim
                         font.pixelSize: theme.small
-                        color: theme.ink
-                        selectByMouse: true
-                        leftPadding: 8
-                        rightPadding: 8
-                        background: Rectangle {
-                            color: theme.surface
-                            radius: theme.radius_small
-                            border.width: 1
-                            border.color: hexField.activeFocus ? theme.accent : theme.border
+                        font.family: theme.ui
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: theme.categorical
+                            delegate: Rectangle {
+                                width: 22
+                                height: 22
+                                radius: 5
+                                color: modelData
+                                border.width: (root.workingColors[colorRow.field] || "")
+                                              .toLowerCase() === modelData.toLowerCase() ? 2
+                                              : (swatchHover.containsMouse ? 1 : 0)
+                                border.color: theme.ink
+                                Behavior on border.width { NumberAnimation { duration: theme.fast } }
+                                MouseArea {
+                                    id: swatchHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.setColor(colorRow.field, modelData)
+                                }
+                            }
                         }
-                        onEditingFinished: {
-                            if (/^#[0-9a-fA-F]{6}$/.test(text)) {
-                                root.setColor(colorRow.field, text);
-                            } else {
-                                text = root.workingColors[colorRow.field] || "";
+
+                        Item { Layout.fillWidth: true }
+
+                        TextField {
+                            id: hexField
+                            HoverHandler { cursorShape: Qt.IBeamCursor }
+                            Layout.preferredWidth: 92
+                            text: root.workingColors[colorRow.field] || ""
+                            font.family: theme.mono
+                            font.pixelSize: theme.small
+                            color: theme.ink
+                            selectByMouse: true
+                            leftPadding: 8
+                            rightPadding: 8
+                            background: Rectangle {
+                                color: theme.surface
+                                radius: theme.radius_small
+                                border.width: 1
+                                border.color: hexField.activeFocus ? theme.accent : theme.border
+                            }
+                            onEditingFinished: {
+                                if (/^#[0-9a-fA-F]{6}$/.test(text)) {
+                                    root.setColor(colorRow.field, text);
+                                } else {
+                                    text = root.workingColors[colorRow.field] || "";
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        Rectangle { Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: theme.border }
+            Rectangle { Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.border }
 
-        // ── guardar como preset nuevo ────────────────────────────────────
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            TextField {
-                id: newNameField
-                HoverHandler { cursorShape: Qt.IBeamCursor }
+            // ── guardar como preset nuevo ────────────────────────────────────
+            RowLayout {
                 Layout.fillWidth: true
-                placeholderText: "Nombre para guardar estos colores como preset…"
-                font.family: theme.ui
-                font.pixelSize: theme.small
-                color: theme.ink
-                selectByMouse: true
-                leftPadding: 8
-                rightPadding: 8
-                background: Rectangle {
-                    color: theme.surface
-                    radius: theme.radius_small
-                    border.width: 1
-                    border.color: newNameField.activeFocus ? theme.accent : theme.border
+                spacing: 6
+                TextField {
+                    id: newNameField
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    Layout.fillWidth: true
+                    placeholderText: "Nombre para guardar estos colores como preset…"
+                    font.family: theme.ui
+                    font.pixelSize: theme.small
+                    color: theme.ink
+                    selectByMouse: true
+                    leftPadding: 8
+                    rightPadding: 8
+                    background: Rectangle {
+                        color: theme.surface
+                        radius: theme.radius_small
+                        border.width: 1
+                        border.color: newNameField.activeFocus ? theme.accent : theme.border
+                    }
+                    onAccepted: if (saveAsButton.enabled) saveAsButton.clicked()
                 }
-                onAccepted: if (saveAsButton.enabled) saveAsButton.clicked()
-            }
-            IconButton {
-                id: saveAsButton
-                iconName: "save"
-                text: "Guardar como…"
-                accent: true
-                enabled: newNameField.text.trim().length > 0
-                onClicked: {
-                    if (app.saveThemePreset(newNameField.text.trim(), root.workingColors)) {
-                        newNameField.text = "";
-                        root.reload();
+                IconButton {
+                    id: saveAsButton
+                    iconName: "save"
+                    text: "Guardar como…"
+                    accent: true
+                    enabled: newNameField.text.trim().length > 0
+                    onClicked: {
+                        if (app.saveThemePreset(newNameField.text.trim(), root.workingColors)) {
+                            newNameField.text = "";
+                            root.reload();
+                        }
                     }
                 }
             }

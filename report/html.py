@@ -16,8 +16,10 @@ _CODIGO = re.compile(r"`([^`]+)`")
 class HtmlRenderer:
     """Convierte un informe en HTML con los colores del tema (`tema`: el diccionario de QML)."""
 
-    def __init__(self, tema: dict):
+    def __init__(self, tema: dict, ancho: float = 0.0):
         self.t = tema
+        #: Ancho del panel en puntos (0 = sin límite): decide cuántas fichas de cifras van por fila.
+        self.ancho = ancho
         self._out: list[str] = []
 
     # ── entrada ─────────────────────────────────────────────────────────────
@@ -41,15 +43,19 @@ class HtmlRenderer:
             self._out.append(f'<p style="margin:4px 0 0 0;color:{t["ink_faint"]}">'
                              f'{self._texto(texto)}</p>')
             return
-        celdas = "".join(
+        # Unos 110 puntos por ficha: en un panel estrecho van en dos filas antes que partir «DECLARA-CIONES».
+        por_fila = len(cifras) if not self.ancho else max(2, min(len(cifras), int((self.ancho - 32) // 110)))
+        celdas = [
             f'<td style="padding:8px 14px 8px 12px;border:1px solid {t["border_strong"]}">'
             f'<span style="font-size:{t["large"] + 1}px;font-weight:600;color:{t["ink"]}">'
             f'{escape(m.group(1))}</span><br>'
             f'<span style="font-size:{t["tiny"]}px;letter-spacing:1.1px;color:{t["ink_faint"]}">'
             f'{escape(m.group(2).upper())}</span></td>'
-            for m in cifras)
+            for m in cifras]
+        filas = "".join("<tr>" + "".join(celdas[i:i + por_fila]) + "</tr>"
+                        for i in range(0, len(celdas), por_fila))
         self._out.append(f'<table cellspacing="0" cellpadding="0" style="margin-top:10px;'
-                         f'border-collapse:collapse"><tr>{celdas}</tr></table>')
+                         f'border-collapse:collapse">{filas}</table>')
 
     # ── bloques ─────────────────────────────────────────────────────────────
     def section(self, block: Section) -> None:

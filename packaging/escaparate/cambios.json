@@ -145,5 +145,8 @@
     "Leyenda \"cómo se lee\" (pastilla o tecla L).",
     "Papelera sin rojo en ANÁLISIS (CODE lo conserva); plurales corregidos.Archivos",
     "Report/html.py (nuevo), report/reports.py, core/scan/source.py, render/painter.py, render/scene.py, render/layout.py, ui/bridge.py, ui/app.py, ui/archivos_proyecto.py, ui/graphitem.py, ui/qml/Main.qml, ui/qml/components/{ReportPane, Leyenda (nuevo), GraphCanvas, FileList, FilterField, CyclesExplorer, IconButton, StatusStrip, TeclasPopup, InspectorCard, MoverPopup, NuevoPopup, ConfirmarPopup}.qml, pruebas/{test_informe_html (nuevo), test_lienzo, test_dibujo, test_biblioteca}.py"
+  ],
+  "1.9.1": [
+    "Mejora en la UX de Analisis"
   ]
 }

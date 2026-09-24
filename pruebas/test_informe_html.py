@@ -16,7 +16,10 @@ from chimera.report.html import HtmlRenderer  # noqa: E402
 
 _app = QGuiApplication.instance() or QGuiApplication([])
 
-from chimera.ui.bridge import para_qml  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from chimera.ui import bridge  # noqa: E402
+from chimera.ui.bridge import DENSIDADES, escala_guardada, para_qml  # noqa: E402
 
 
 def documento() -> Document:
@@ -37,6 +40,12 @@ class Documento(unittest.TestCase):
     def test_las_cifras_del_subtitulo_son_fichas(self):
         self.assertIn(">2.815</span>", self.html)
         self.assertIn(">LÍNEAS</span>", self.html)
+
+    def test_en_un_panel_estrecho_las_fichas_van_en_dos_filas(self):
+        salto = '</tr><tr><td style="padding:8px 14px'
+        estrecho = HtmlRenderer(para_qml(THEME.as_dict()), 340).render(documento())
+        self.assertIn(salto, estrecho)
+        self.assertNotIn(salto, self.html)
 
     def test_la_tabla_tiene_columnas_y_la_cifra_no_choca_con_la_siguiente(self):
         self.assertIn('<th align="right"', self.html)
@@ -74,6 +83,25 @@ class Descripcion(unittest.TestCase):
 
     def test_sin_docstring_el_comentario_de_arriba(self):
         self.assertEqual(self.doc("# Un comentario.\nimport os\n"), "Un comentario.")
+
+
+class Densidad(unittest.TestCase):
+    """Compacta sólo en ANÁLISIS; CODE y el launcher se quedan con las medidas de siempre."""
+
+    def test_de_fabrica_las_medidas_de_siempre(self):
+        tema = para_qml(THEME.as_dict())
+        self.assertEqual((tema["control_h"], tema["row_h"], tema["compacta"]), (30, 26, 0))
+
+    def test_compacta_es_mas_baja_en_todo(self):
+        for clave, valor in DENSIDADES["compacta"].items():
+            if clave != "compacta":
+                self.assertLess(valor, DENSIDADES["comoda"][clave], clave)
+
+    def test_una_escala_que_no_esta_en_la_lista_vuelve_a_100(self):
+        with mock.patch.object(bridge, "_load_analisis_prefs", return_value={"escala": "3"}):
+            self.assertEqual(escala_guardada(), "1")
+        with mock.patch.object(bridge, "_load_analisis_prefs", return_value={"escala": "0.9"}):
+            self.assertEqual(escala_guardada(), "0.9")
 
 
 if __name__ == "__main__":
