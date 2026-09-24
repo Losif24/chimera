@@ -70,6 +70,7 @@ class ImportResolver:
         self._in_dir: dict[str, list[str]] = {}      # "chimera/core" → los suyos
         self._package: dict[str, str] = {}           # "chimera/core" → __init__.py
         self._dirs_by_last: dict[str, list[str]] = {}
+        self._spec_of: dict[str, object] = {f.path: language_of(f.ext) for f in facts}
         #: Las extensiones que EXISTEN en este proyecto.  Sirven para saber si
         #: lo escrito es un nombre de archivo o una ruta de módulo, sin ninguna
         #: tabla de extensiones conocidas: si el proyecto no tiene ni un `.py`,
@@ -122,6 +123,10 @@ class ImportResolver:
         if hit:
             return hit
 
+        # En C y C++ lo escrito es un archivo: si no casó con su nombre, es de fuera.
+        if spec is not None and spec.includes_files:
+            return []
+
         # 2 · una ruta relativa escrita como ruta: `./utils`, `../lib/x`.
         if raw.startswith(("./", "../")):
             return self._at(normpath(f"{dirname(src.lower())}/{raw.lower()}"))
@@ -140,7 +145,14 @@ class ImportResolver:
             return self._from_root(segments, roots, src)
 
         # 5 · una ruta de módulo absoluta, casada por el final.
-        return self._by_suffix("/".join(segments), src)
+        return self._mismo_lenguaje(self._by_suffix("/".join(segments), src, spec), spec)
+
+    def _mismo_lenguaje(self, rutas: list[str], spec) -> list[str]:
+        """Sólo lo del lenguaje de quien importa: en CPython, los cientos de `import sys` iban al
+        `Modules/_testlimitedcapi/sys.c` (el `sys` de verdad no es un archivo) y era «el más usado»."""
+        if spec is None:
+            return rutas
+        return [r for r in rutas if self._spec_of.get(r) is spec]
 
     def _from_root(self, segments: list[str], roots: dict[str, int],
                    src: str) -> list[str]:
@@ -232,7 +244,7 @@ class ImportResolver:
             return list(inside)
         return []
 
-    def _by_suffix(self, route: str, src: str) -> list[str]:
+    def _by_suffix(self, route: str, src: str, spec=None) -> list[str]:
         """`chimera.core.model` → el archivo cuya ruta acaba así.
 
         Primero se prueba contra archivos y luego contra carpetas, en ese orden:
@@ -241,16 +253,27 @@ class ImportResolver:
         """
         segments = route.split("/")
         here = dirname(src.lower())
-        winner = self._best(self._by_stem.get(segments[-1], ()), segments, here,
-                            lambda p: self._route_of[p].split("/"))
+        candidatos = self._by_stem.get(segments[-1], ())
+        if spec is not None:
+            candidatos = [c for c in candidatos if self._spec_of.get(c) is spec]
+        winner, por_archivo = self._best(candidatos, segments, here,
+                                         lambda p: self._route_of[p].split("/"))
+        folder, por_carpeta = self._best(self._dirs_by_last.get(segments[-1], ()), segments,
+                                         here, lambda d: d.split("/"))
+        if winner and folder and self._at(folder):
+            # Un archivo y un paquete con ese nombre en sitios distintos: gana el que cuelga de
+            # más arriba. En Flask, `import flask` iba al `flask.py` de cuatro líneas de una
+            # prueba (tests/…/inner2/) y no a `src/flask/`: 47 dependencias falsas.
+            raiz_archivo = len(self._route_of[winner].split("/")) - por_archivo
+            raiz_carpeta = len(folder.split("/")) - por_carpeta
+            if (por_carpeta, -raiz_carpeta) > (por_archivo, -raiz_archivo):
+                return self._at(folder)
         if winner:
             return [winner]
-        folder = self._best(self._dirs_by_last.get(segments[-1], ()), segments,
-                            here, lambda d: d.split("/"))
         return self._at(folder) if folder else []
 
     def _best(self, candidates, segments: list[str], here: str,
-              parts_of) -> str:
+              parts_of) -> tuple[str, int]:
         """El candidato que más cola de ruta comparte, si es que hay uno claro.
 
         Con una sola palabra en común no basta cuando lo escrito tiene varias:
@@ -261,15 +284,15 @@ class ImportResolver:
         scored = [(_tail_overlap(parts_of(c), segments), c) for c in candidates]
         scored = [(score, c) for score, c in scored if score]
         if not scored:
-            return ""
+            return "", 0
         top = max(score for score, _ in scored)
         if top < 2 and len(segments) > 1:
-            return ""
+            return "", 0
         winners = [c for score, c in scored if score == top]
         if len(winners) == 1:
-            return winners[0]
+            return winners[0], top
         mine = [c for c in winners if dirname(c.lower()) == here or c.lower() == here]
-        return mine[0] if len(mine) == 1 else ""
+        return (mine[0], top) if len(mine) == 1 else ("", 0)
 
 
 def _tail_overlap(a: list[str], b: list[str]) -> int:

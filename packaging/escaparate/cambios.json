@@ -152,5 +152,8 @@
   "1.10.0": [
     "Arreglo de bugs",
     "Mejora en la UX de CODE"
+  ],
+  "1.11.0": [
+    "Mejoras en GUI de analisis"
   ]
 }

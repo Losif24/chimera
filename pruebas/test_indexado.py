@@ -357,6 +357,46 @@ class ProyectoCpp(ProyectoTemporal):
         self.assertEqual(desde_codigo, [])
 
 
+class SimbolosAGranEscala(ProyectoTemporal):
+    """Lo que salió en Qt Creator: símbolos de otro lenguaje, de una prueba y de terceros."""
+
+    archivos = {
+        "src/core/lista.h": "#pragma once\nclass Lista {\npublic:\n    bool isEmpty() const;\n};\n",
+        "src/core/uso.cpp": (
+            '#include "lista.h"\n'
+            "int cuenta(Lista l) { QString s; emit cambiado(); start(); return l.isEmpty() ? state : 1; }\n"),
+        "share/qml/SearchBox.qml": "import QtQuick\nItem {\n    function isEmpty() { return true }\n}\n",
+        "tests/driver.py": "def emit(x):\n    return x\n",
+        "tools/watcher.go": "package main\n\nfunc start() {}\n",
+        "tests/ast/templ01.cpp": "class QString {};\nclass QList {};\n",
+        "tests/ast/usa_templ.cpp": "QString dentro_de_las_pruebas;\n",
+        "src/3rdparty/sol/sol.hpp": "#pragma once\nstruct state {};\n",
+        "src/lua/motor.cpp": '#include "../3rdparty/sol/sol.hpp"\nstate s;\n',
+        "share/translations/qtcreator_ja.ts": (
+            '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n<TS version="2.1" language="ja">\n'
+            "<context><name>Core</name></context>\n</TS>\n"),
+        "web/app.ts": "export function arranca(): void {}\n",
+    }
+
+    def test_una_traduccion_de_qt_no_es_typescript(self):
+        self.assertIsNone(self.repo.file("share/translations/qtcreator_ja.ts"))
+        self.assertIsNotNone(self.repo.file("web/app.ts"))
+
+    def test_un_simbolo_de_otro_lenguaje_no_es_dependencia(self):
+        simbolos = self.destinos("src/core/uso.cpp", EdgeKind.SYMBOL)
+        self.assertIn("src/core/lista.h", simbolos)
+        for otro in ("share/qml/SearchBox.qml", "tests/driver.py", "tools/watcher.go"):
+            self.assertNotIn(otro, simbolos)
+
+    def test_el_producto_no_depende_de_una_prueba_por_un_nombre(self):
+        self.assertNotIn("tests/ast/templ01.cpp", self.destinos("src/core/uso.cpp", EdgeKind.SYMBOL))
+        self.assertIn("tests/ast/templ01.cpp", self.destinos("tests/ast/usa_templ.cpp", EdgeKind.SYMBOL))
+
+    def test_lo_de_terceros_solo_cuenta_si_se_incluye(self):
+        self.assertNotIn("src/3rdparty/sol/sol.hpp", self.destinos("src/core/uso.cpp", EdgeKind.SYMBOL))
+        self.assertIn("src/3rdparty/sol/sol.hpp", self.destinos("src/lua/motor.cpp"))
+
+
 class CapasReales(ProyectoTemporal):
     """La carpeta contenedora no es una capa, y descubrirlo es medio programa."""
 

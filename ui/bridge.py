@@ -592,6 +592,8 @@ class GraphBridge(QObject):
         self._mode = "rama"
         self._by_role = True
         self._only_backward = False
+        #: Sin pruebas, ejemplos ni documentación (`ProjectView.enfocada`).
+        self._enfoque = False
         self._role_focus = ""
         self._hops = 1
         self._selected = ""
@@ -626,6 +628,7 @@ class GraphBridge(QObject):
 
     def reset(self) -> None:
         self._cache.clear()
+        self.__dict__.pop("_vacias_de", None)
         self._selected = self._anchor = self._hovered = ""
         self._history.clear()
         self._position = -1
@@ -635,6 +638,7 @@ class GraphBridge(QObject):
         # veces muy distinto— dejaba la cámara mirando un rincón vacío o
         # metida dentro del centro, según cuál fuera más grande.
         self.rebuild(keep_view=False)
+        self.modeChanged.emit()               # `accesorios` es de cada proyecto
         self.selectionChanged.emit("")
         self.anchorChanged.emit("")
         self.historyChanged.emit()
@@ -650,6 +654,7 @@ class GraphBridge(QObject):
         if view is None or self._item is None:
             return
         self._cache.clear()
+        self.__dict__.pop("_vacias_de", None)
         if self._selected and self._selected not in view.by_path:
             self._selected = ""
             self.selectionChanged.emit("")
@@ -657,6 +662,7 @@ class GraphBridge(QObject):
             self._anchor = ""
             self.anchorChanged.emit("")
         self.rebuild(keep_view=True)
+        self.modeChanged.emit()
         self.statusChanged.emit()
         # El archivo recién creado, renombrado o movido desde aquí queda elegido en su ruta nueva.
         pendiente, self._pendiente = self._pendiente, ""
@@ -682,6 +688,18 @@ class GraphBridge(QObject):
         return self._only_backward
 
     onlyBackward = Property(bool, _get_only_backward, notify=modeChanged)
+
+    def _get_enfoque(self) -> bool:
+        return self._enfoque
+
+    enfoque = Property(bool, _get_enfoque, notify=modeChanged)
+
+    def _get_accesorios(self) -> int:
+        """Cuántos archivos quita el enfoque (0 = no hay nada que quitar: el mando no sale)."""
+        view = self._session.view
+        return len(view.accesorios) if view is not None and view.enfocada is not None else 0
+
+    accesorios = Property(int, _get_accesorios, notify=modeChanged)
 
     def _get_hops(self) -> int:
         return self._hops
@@ -748,6 +766,15 @@ class GraphBridge(QObject):
         self._cache.pop(("capas", self._by_role, not value), None)
         self.modeChanged.emit()
         self.rebuild()
+
+    @Slot(bool)
+    def setEnfoque(self, value: bool) -> None:
+        if value == self._enfoque:
+            return
+        self._enfoque = value
+        self.modeChanged.emit()
+        self.rebuild(keep_view=False)
+        self.statusChanged.emit()
 
     @Slot(int)
     def setHops(self, value: int) -> None:
@@ -859,6 +886,8 @@ class GraphBridge(QObject):
         """La escena de la vista actual, reutilizando la anterior si vale (el vecindario no se guarda).
 
         Las vistas a medida se maquetan al hueco del lienzo; al exportar, a su tamaño grande de siempre."""
+        if self._enfoque and view.enfocada is not None:
+            view = view.enfocada
         scheme = ColorScheme(view, self._by_role)
         if self._mode == "vecindario":
             medida = None if exportar else self._medida()
@@ -867,7 +896,7 @@ class GraphBridge(QObject):
             return scene
 
         medida = None if exportar or self._mode not in RESPONSIVE else self._medida()
-        key = (self._mode, self._by_role, self._only_backward, view.name, medida)
+        key = (self._mode, self._by_role, self._only_backward, view.name, medida, self._enfoque)
         cached = self._cache.get(key)
         if cached is not None:
             return cached
@@ -888,15 +917,22 @@ class GraphBridge(QObject):
         self._cache[key] = scene
         return scene
 
-    @staticmethod
-    def _vacias(view: ProjectView) -> list[str]:
-        """Las carpetas vacías del proyecto: en la rama salen como bloques donde soltar archivos."""
+    def _vacias(self, view: ProjectView) -> list[str]:
+        """Las carpetas vacías del proyecto: en la rama salen como bloques donde soltar archivos.
+
+        Guardadas hasta el próximo reindexado (crear una carpeta desde aquí también reindexa):
+        recorrer el disco costaba 1,1 s en Django en cada rama rehecha, en el hilo de la ventana."""
         from ..core.scan.walker import SKIP_DIRS
 
+        guardadas = self.__dict__.get("_vacias_de")
+        if guardadas is not None and guardadas[0] == str(view.root):
+            return guardadas[1]
         try:
-            return archivos.carpetas_vacias(view.root, SKIP_DIRS)
+            vacias = archivos.carpetas_vacias(view.root, SKIP_DIRS)
         except OSError:
-            return []
+            vacias = []
+        self.__dict__["_vacias_de"] = (str(view.root), vacias)
+        return vacias
 
     def _export_scene(self):
         """Lo que se copia o se guarda: las vistas a medida, a su tamaño grande con el mismo énfasis."""
@@ -913,14 +949,19 @@ class GraphBridge(QObject):
         view = self._session.view
         if view is None:
             return "Sin proyecto abierto."
+        # Con el enfoque, las cifras son las del dibujo (sin pruebas ni ejemplos), y se dice.
+        enfocada = self._enfoque and view.enfocada is not None
         path = self._hovered or self._selected
+        if enfocada and (not path or path in view.enfocada.by_path):
+            view = view.enfocada
         if not path:
             summary = view.overview
             entry = view.entry
             ciclos = "sin ciclos" if not summary.cycles else (
                 "1 ciclo" if summary.cycles == 1 else f"{summary.cycles} ciclos")
             return (f"{reports.num(summary.files)} archivos · {reports.num(view.graph.edge_count)} "
-                    f"dependencias · {ciclos} · arranque en {entry.name if entry else '—'}")
+                    f"dependencias · {ciclos} · arranque en {entry.name if entry else '—'}"
+                    + (" · sin pruebas ni ejemplos" if enfocada else ""))
         row = view.by_path.get(path)
         if row is None:
             return ""

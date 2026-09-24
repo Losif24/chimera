@@ -355,7 +355,11 @@ def _symbol_edges(facts: list[FileFacts],
     En C y C++ no se aplica: allí una cabecera arrastra a las suyas y un tipo
     llega sin que nadie lo pida, que es justo donde este rastro sirve para algo.
     """
+    from .analysis.metrics import es_accesorio, es_ajeno
     from .langs import of as language_of
+    spec_of = {f.path: language_of(f.ext) for f in facts}
+    accesorio = {f.path for f in facts if es_accesorio(f.path)}
+    ajeno = {f.path for f in facts if es_ajeno(f.path)}
     owners: dict[str, set[str]] = {}
     kind_of: dict[str, str] = {}
     for f in facts:
@@ -394,6 +398,16 @@ def _symbol_edges(facts: list[FileFacts],
                 continue
             # Un `namespace col` de un .cpp casaba con cada variable `col` del proyecto (54 flechas falsas).
             if kind_of.get(ident) == "namespace" and ident not in f.qualifiers:
+                continue
+            # Qt Creator: 2.000 .cpp dependían de un `isEmpty` de un .qml, de un `emit` de un .py
+            # y de un `start` de un .go. Un símbolo sólo se usa desde su propio lenguaje.
+            if spec_of.get(target) is not spec:
+                continue
+            # …y de `templ01.cpp`, una prueba que declara un `QString` de mentira (9.314 flechas):
+            # el producto no tira de pruebas ni ejemplos, y lo de terceros sólo cuenta si se incluye.
+            if target in accesorio and f.path not in accesorio:
+                continue
+            if target in ajeno and target not in allowed:
                 continue
             out.append(Edge(f.path, target, EdgeKind.SYMBOL, ident))
     return out

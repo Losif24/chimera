@@ -37,6 +37,25 @@ def es_prueba(path: str) -> bool:
     return bool(_PRUEBA.search(path))
 
 
+#: Carpetas que acompañan al producto sin serlo: ejemplos, documentación, mediciones, datos de prueba.
+_ACOMPANA = re.compile(r'(?:^|/)(?:examples?|samples?|demos?|docs?|docs_src|documentation|'
+                       r'benchmarks?|fixtures|testdata|test_data|ejemplos?)/', re.IGNORECASE)
+
+
+def es_accesorio(path: str) -> bool:
+    """Pruebas, ejemplos y documentación: en Django o FastAPI son más de la mitad de los archivos."""
+    return es_prueba(path) or bool(_ACOMPANA.search(path))
+
+
+_AJENO = re.compile(r'(?:^|/)(?:3rdparty|3rd_party|third_party|thirdparty|third-party|vendor|vendored|'
+                    r'_vendor|external|extern)/', re.IGNORECASE)
+
+
+def es_ajeno(path: str) -> bool:
+    """Código de terceros copiado dentro del proyecto (`3rdparty/`, `vendor/`…)."""
+    return bool(_AJENO.search(path))
+
+
 def _es_puerta(f: FileRow) -> bool:
     """El `__init__.py` de un paquete: corre en cuanto se importa cualquiera de los suyos."""
     spec = langs.of(f.ext)

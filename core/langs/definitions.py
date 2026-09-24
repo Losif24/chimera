@@ -52,6 +52,7 @@ CPP = _r(LanguageSpec(
     # las que ella incluye.  Por eso aquí el rastro de símbolos NO se condiciona
     # a que exista el `#include` — es justo donde ve lo que el include no dice.
     explicit_imports=False,
+    includes_files=True,
 ))
 
 PYTHON = _r(LanguageSpec(

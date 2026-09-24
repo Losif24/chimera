@@ -1,5 +1,6 @@
 // Pill.qml — un interruptor con forma de pastilla; encendido = bloque invertido.
 import QtQuick
+import QtQuick.Controls
 
 Rectangle {
     id: pill
@@ -8,6 +9,8 @@ Rectangle {
     property string iconName: ""
     property bool checked: false
     property color dot: "transparent"
+    //: Explicación al pasar el ratón ("" = ninguna).
+    property string tip: ""
     signal toggled()
     //: doble clic izquierdo — distinto del clic simple, que sólo filtra.
     signal activated()
@@ -67,5 +70,8 @@ Rectangle {
         cursorShape: Qt.PointingHandCursor
         onClicked: pill.toggled()
         onDoubleClicked: pill.activated()
+        ToolTip.visible: pill.tip !== "" && containsMouse
+        ToolTip.delay: 350
+        ToolTip.text: pill.tip
     }
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import colorsys
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 
 from ..core.model import Role
 
@@ -123,8 +124,11 @@ RAINBOW: tuple[str, ...] = tuple(
     for i in range(len(ARCOIRIS_CODE)))
 
 
+@lru_cache(maxsize=64)
 def categorical_palette(n: int) -> tuple[str, ...]:
-    """`n` colores sin repetir: los ocho de siempre y, pasado eso, el círculo repartido."""
+    """`n` colores sin repetir: los ocho de siempre y, pasado eso, el círculo repartido.
+
+    Guardada: la rama la pedía una vez por carpeta, y en Django eran 206 círculos de 206 colores (1,4 s)."""
     if n <= 0:
         return ()
     if n <= len(CATEGORICAL):

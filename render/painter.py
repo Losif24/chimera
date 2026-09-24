@@ -50,10 +50,14 @@ NAME_PX = 11
 NAME_H = 17.0
 NAME_MAX_W = 190.0
 NAME_GAP = 3.0
-#: Títulos de mapa (carpetas, capas): entre 11 y 22 px en pantalla; nunca se encogen al alejarse.
+#: Títulos de mapa (carpetas, capas): entre 11 y 16 px en pantalla; nunca se encogen al alejarse.
 TITLE_MIN_PX = 11
-TITLE_MAX_PX = 22
+TITLE_MAX_PX = 16
 TITLE_MIN_W = 150.0
+#: La letra del lienzo (títulos, nombres, cifras de las gráficas).
+FUENTE_LIENZO = "Bahnschrift"
+#: Lo que ocupa el cuadradito de color delante de un título, con su aire.
+MARCA_W = 11.0
 #: Una extensión que llevan al menos estos archivos se quita de las etiquetas: todos son «.py».
 DOMINANT_EXT = 0.7
 #: Lado de la celda de la rejilla que evita que dos etiquetas se pisen, en píxeles.
@@ -62,7 +66,7 @@ LABEL_CELL = 96.0
 #: Por debajo de esto (px en pantalla) una tarjeta se pinta como tesela maciza del color de su papel.
 TILE_MIN_W = 18.0
 TILE_MIN_H = 9.0
-TILE_ALPHA = {Emphasis.NORMAL: 0.62, Emphasis.MUTED: 0.16}
+TILE_ALPHA = {Emphasis.NORMAL: 0.5, Emphasis.MUTED: 0.14}
 
 #: Radio mínimo de un punto de gráfica en pantalla.
 DOT_MIN_PX = 3.0
@@ -102,7 +106,7 @@ _STYLES: dict[Emphasis, EmphasisStyle] = {
     Emphasis.UPSTREAM: EmphasisStyle(THEME.palette.positive, LIVE_ALPHA, 1.7, THEME.palette.ink),
     Emphasis.DOWNSTREAM: EmphasisStyle(THEME.palette.info, LIVE_ALPHA, 1.7, THEME.palette.ink),
     Emphasis.MUTED: EmphasisStyle(THEME.palette.muted, MUTED_ALPHA, 1.0, THEME.palette.ink_faint),
-    Emphasis.BACKWARD: EmphasisStyle(THEME.palette.danger, 0.75, 1.4, THEME.palette.danger),
+    Emphasis.BACKWARD: EmphasisStyle(THEME.palette.danger, 0.6, 1.15, THEME.palette.danger),
 }
 
 
@@ -165,13 +169,42 @@ class ScenePainter:
             cached = self._elided[key] = self.metrics(size, bold).elidedText(text, mode, width)
         return cached
 
+    def elided_path(self, text: str, size: int, bold: bool, width: float) -> str:
+        """Una ruta que no cabe pierde las carpetas del MEDIO, no el final: «TESTS/…/TEST_BODY».
+
+        Cortada por la derecha, quince carpetas de FastAPI se leían todas «TESTS/TEST_TUTORIAL/TES…»."""
+        if "/" not in text or self.width(text, size, bold) <= width:
+            return self.elided(text, size, bold, width, Qt.ElideRight)
+        partes = text.split("/")
+        pruebas = ([f"{partes[0]}/…/{partes[-1]}"] if len(partes) > 2 else []) + [f"…/{partes[-1]}"]
+        for prueba in pruebas:
+            if self.width(prueba, size, bold) <= width:
+                return prueba
+        return self.elided(pruebas[-1], size, bold, width, Qt.ElideRight)
+
+    def elided_nombre(self, text: str, size: int, bold: bool, width: float) -> str:
+        """«carpeta/archivo» que no cabe: se recorta la carpeta y el archivo queda entero («depen…/models»).
+
+        Por el medio salían «depen…odels» y «opena…odels»: dos `models` sin nombre ninguno."""
+        if "/" not in text or self.width(text, size, bold) <= width:
+            return self.elided(text, size, bold, width, Qt.ElideMiddle)
+        carpeta, archivo = text.rsplit("/", 1)
+        cola = "/" + archivo
+        sitio = width - self.width(cola, size, bold)
+        if sitio < self.width("…", size, bold):
+            return self.elided(text, size, bold, width, Qt.ElideMiddle)
+        return self.elided(carpeta, size, bold, sitio, Qt.ElideRight) + cola
+
     def font(self, size: int, bold: bool = False) -> QFont:
         key = (size, bold)
         cached = self._fonts.get(key)
         if cached is None:
-            cached = QFont(THEME.typography.ui)
+            cached = QFont()
+            # La del lanzador, con la del sistema detrás: el mapa lleva la voz de Chimera, no la de Windows.
+            cached.setFamilies([FUENTE_LIENZO, THEME.typography.ui])
             cached.setPixelSize(max(1, size))
-            cached.setBold(bold)
+            # Seminegrita y no negrita: con la de 700 el lienzo entero pesaba (y parecía de juguete).
+            cached.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
             self._fonts[key] = cached
         return cached
 
@@ -229,7 +262,7 @@ class ScenePainter:
             for link in scene.links:
                 emphasis = link.emphasis if force is None else force
                 live = emphasis in _LIVE
-                if only_live and not live:
+                if (only_live or link.oculta) and not live:
                     continue
                 points = link.points
                 if _outside(min(points[0], points[2], points[4], points[6]),
@@ -292,6 +325,8 @@ class ScenePainter:
         """(color, opacidad, grosor) de una arista; lo piden la suelta y la agrupada."""
         if link.decorative:
             return (link.color, BRANCH_ALPHA, link.width)
+        if link.alfa and emphasis is Emphasis.NORMAL:
+            return (link.color, link.alfa, link.width)
         style = _STYLES[emphasis]
         if link.backward and emphasis is Emphasis.NORMAL:
             style = _STYLES[Emphasis.BACKWARD]
@@ -451,7 +486,7 @@ class ScenePainter:
                 renglones = self._renglones(texto, size, available, renglones_max)
                 if renglones:
                     return size, renglones, pad, available
-        text = self.elided(textos[-1], CARD_TEXT_MIN_PX, False, available)
+        text = self.elided_nombre(textos[-1], CARD_TEXT_MIN_PX, False, available)
         # «p…y» no nombra nada: mejor fuera, entero.
         return (CARD_TEXT_MIN_PX, [text], pad, available) if len(text) >= 8 else None
 
@@ -569,7 +604,7 @@ class ScenePainter:
         text = label.text
         if label.max_width:
             # Medido al tamaño con el que se dibuja, no al de la escena.
-            text = self.elided(text, size, label.bold, width, Qt.ElideRight)
+            text = self.elided_path(text, size, label.bold, width)
         # Sin recorte vertical: la caja de 1,15× centra el renglón pero la Segoe necesita ~1,33× de alto.
         box_h = size * 1.15
         painter.drawText(QRectF(offset, -box_h / 2, width, box_h),
@@ -649,7 +684,7 @@ class ScenePainter:
                 texto = self._corto_actual(node.label)
                 ancho = self.width(texto, NAME_PX, bold) + 16
                 if ancho > NAME_MAX_W:
-                    texto = self.elided(texto, NAME_PX, bold, NAME_MAX_W - 16)
+                    texto = self.elided_nombre(texto, NAME_PX, bold, NAME_MAX_W - 16)
                     ancho = NAME_MAX_W
                 caja = self._sitio(node, zoom, ancho, rejilla, ocupadas, dibujo, forzar=bold)
                 if caja is not None:
@@ -682,16 +717,26 @@ class ScenePainter:
             rejilla.poner(caja)
             colocados.append(("nudo", hub, caja, self.elided(texto, NAME_PX, True, ancho - 14), NAME_PX))
 
+        limites = scene.__dict__.get("_limites")
+        if limites is None:
+            bx, by, bw, bh = scene.bounds()
+            limites = scene.__dict__["_limites"] = (bx, by, bx + bw, by + bh)
+        izquierda, derecha = limites[0] * zoom, limites[2] * zoom
         for label in sorted((l for l in scene.labels if l.pantalla), key=lambda l: -l.prioridad):
             size = self._px_titulo(label, zoom)
             texto = label.text
-            ancho = self.width(texto, size, label.bold)
+            marca = MARCA_W if label.marca else 0.0
+            ancho = self.width(texto, size, label.bold) + marca
             permitido = max(TITLE_MIN_W, label.max_width * zoom) if label.max_width else 320.0
             if ancho > permitido and not label.grow:
-                texto = self.elided(texto, size, label.bold, permitido, Qt.ElideRight)
-                ancho = permitido
+                texto = self.elided_path(texto, size, label.bold, permitido - marca)
+                ancho = self.width(texto, size, label.bold) + marca
             x = label.x * zoom
             x0 = {"left": x, "center": x - ancho / 2, "right": x - ancho}[label.align]
+            # A tamaño de pantalla un título es más ancho que su bloque: en el borde del dibujo se
+            # salía del lienzo («TS/TEST_APPS/…» en Flask). Se corre hacia dentro.
+            if ancho <= derecha - izquierda:
+                x0 = min(max(x0, izquierda), derecha - ancho)
             alto = size * 1.3
             caja = (x0, label.y * zoom - alto / 2, x0 + ancho, label.y * zoom + alto / 2)
             if rejilla.libre(caja):
@@ -718,10 +763,6 @@ class ScenePainter:
                 caja = self._caja_rotulo(label, zoom)
                 rejilla.poner(caja)
                 ocupadas.poner(caja)
-        limites = scene.__dict__.get("_limites")
-        if limites is None:
-            bx, by, bw, bh = scene.bounds()
-            limites = scene.__dict__["_limites"] = (bx, by, bx + bw, by + bh)
         hecho = cache[clave] = (colocados, rejilla, ocupadas, dentro, tuple(v * zoom for v in limites))
         return hecho
 
@@ -746,7 +787,12 @@ class ScenePainter:
         cx, cy = node.x * zoom, node.y * zoom
         x0, y0 = node.left * zoom, node.top * zoom
         x1, y1 = x0 + node.width * zoom, y0 + node.height * zoom
-        centro = (cx - ancho / 2, cy - NAME_H / 2, cx + ancho / 2, cy + NAME_H / 2)
+        # En el borde del dibujo, la etiqueta (más ancha que su tarjeta) se corre hacia dentro:
+        # en el mapa de peso de Qt Creator se leía «exteditor/texteditor.cpp».
+        izquierda = cx - ancho / 2
+        if ancho <= dibujo[2] - dibujo[0]:
+            izquierda = min(max(izquierda, dibujo[0]), dibujo[2] - ancho)
+        centro = (izquierda, cy - NAME_H / 2, izquierda + ancho, cy + NAME_H / 2)
         if forzar or rejilla.libre(centro):
             return centro
         for caja in ((cx - ancho / 2, y1 + 4, cx + ancho / 2, y1 + 4 + NAME_H),
@@ -784,14 +830,32 @@ class ScenePainter:
         painter.restore()
 
     def _titulo(self, painter: QPainter, label: Label, rect: QRectF, texto: str, size: int) -> None:
-        """Un título con halo del color del lienzo: se lee encima de aristas y teselas."""
+        """Un título con halo del color del lienzo: se lee encima de aristas y teselas.
+
+        En una ruta, las carpetas de delante en gris y la suya en claro: se ve dónde está sin que cien
+        rótulos griten a la vez. El color del grupo, si lo lleva, en un cuadradito delante."""
         painter.setFont(self.font(size, label.bold))
-        flags = Qt.AlignCenter | Qt.TextDontClip
-        painter.setPen(self.color(THEME.palette.canvas, 0.92))
-        for dx, dy in _HALO:
-            painter.drawText(rect.translated(dx, dy), flags, texto)
-        painter.setPen(self.color(label.color))
-        painter.drawText(rect, flags, texto)
+        x = rect.left()
+        if label.marca:
+            lado = max(6.0, size * 0.5)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(self.color(label.marca, 0.9))
+            painter.drawRoundedRect(QRectF(x, rect.center().y() - lado / 2, lado, lado), 1.5, 1.5)
+            x += MARCA_W
+        corte = texto.rfind("/") + 1
+        trozos = ((texto[:corte], THEME.palette.ink_faint), (texto[corte:], label.color)) if corte \
+            else ((texto, label.color),)
+        flags = Qt.AlignLeft | Qt.AlignVCenter | Qt.TextDontClip
+        for trozo, tinta in trozos:
+            if not trozo:
+                continue
+            caja = QRectF(x, rect.top(), max(1.0, rect.right() - x), rect.height())
+            painter.setPen(self.color(THEME.palette.canvas, 0.92))
+            for dx, dy in _HALO:
+                painter.drawText(caja.translated(dx, dy), flags, trozo)
+            painter.setPen(self.color(tinta))
+            painter.drawText(caja, flags, trozo)
+            x += self.width(trozo, size, label.bold)
 
     def _etiqueta(self, painter: QPainter, rect: QRectF, texto: str,
                   emphasis: Emphasis, colour: str, nudo: bool = False) -> None:
@@ -803,10 +867,13 @@ class ScenePainter:
             painter.setBrush(self.color(THEME.palette.ink))
             painter.setPen(Qt.NoPen)
         else:
-            borde = colour if emphasis is Emphasis.NORMAL else _STYLES[emphasis].color
+            # En reposo el borde es neutro y el papel va sólo en la raya: cien fichas con el borde
+            # de su color eran confeti. Encendida, el borde dice de qué lado está.
+            normal = emphasis is Emphasis.NORMAL and not nudo
+            borde = THEME.palette.border_strong if normal else (
+                colour if emphasis is Emphasis.NORMAL else _STYLES[emphasis].color)
             painter.setBrush(self.color(THEME.palette.raised, 0.94))
-            painter.setPen(self.pen(borde, 0.55 if emphasis is Emphasis.NORMAL and not nudo else 0.9,
-                                    1.0, cap=Qt.SquareCap))
+            painter.setPen(self.pen(borde, 1.0 if normal else 0.9, 1.0, cap=Qt.SquareCap))
         painter.drawRoundedRect(rect, 4, 4)
         if not foco and not nudo:
             painter.setPen(Qt.NoPen)

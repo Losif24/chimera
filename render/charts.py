@@ -223,7 +223,10 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
     scene = Scene(mode="calor")
     files = [f for f in view.files if f.lines > 0]
     churn = view.churn
-    by_commits = any(churn.get(f.path, 0) > 0 for f in files)
+    # Con commits que no distinguen a nadie (un clon de un solo commit, un repositorio recién
+    # creado) todos caían en la misma columna: entonces el eje es de cuántos dependen.
+    historial = any(churn.get(f.path, 0) > 0 for f in files)
+    by_commits = any(churn.get(f.path, 0) > 1 for f in files)
 
     if not files:
         _heading(scene, "MAPA DE CALOR", "No hay ningún archivo que medir.", "")
@@ -249,6 +252,7 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
     y_bottom = _log_floor(min(f.lines for f in files))
 
     x_title = ("veces que ha cambiado  ·  commits que lo tocan" if by_commits else
+               "cuántos archivos dependen de él  ·  el historial de git no los distingue" if historial else
                "cuántos archivos dependen de él  ·  sin historial de git a mano")
     _heading(
         scene, "MAPA DE CALOR",
@@ -302,18 +306,19 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
         else:
             color = THEME.palette.ink_faint
         scene.add_node(Node(
-            path=row.path, label=row.name,
+            path=row.path, label=view.nombre(row.path),
             x=cell[0] * DOT_STEP + DOT_STEP / 2, y=cell[1] * DOT_STEP + DOT_STEP / 2,
             color=color, shape=NodeShape.DOT, width=DOT, height=DOT, radius=DOT / 2,
             group=row.layer, role=row.role.value, lang=row.lang,
             detail=f"{row.lines} líneas · {x_value}"))
 
-    _worst(scene, caja, files, _x_of, x_top, y_top, by_commits, cyclic, breaking, side, fila)
+    _worst(scene, caja, files, _x_of, x_top, y_top, by_commits, cyclic, breaking, side, fila, view.nombre)
     return scene.index()
 
 
 def _worst(scene: Scene, caja: _Caja, files, x_of, x_top: float, y_top: float,
-           by_commits: bool, cyclic, breaking, side: bool, fila: float = NAME_ROW) -> None:
+           by_commits: bool, cyclic, breaking, side: bool, fila: float = NAME_ROW,
+           nombre=lambda p: p.rsplit("/", 1)[-1]) -> None:
     """Los más arriba a la derecha, con nombre: la gráfica pasa de describir a señalar."""
     if not files:
         return
@@ -344,9 +349,9 @@ def _worst(scene: Scene, caja: _Caja, files, x_of, x_top: float, y_top: float,
         color = (THEME.palette.info if row.path in cyclic
                  else THEME.palette.danger if row.path in breaking
                  else THEME.palette.ink)
-        nombre = f"{i + 1}   {row.name}"
+        texto = f"{i + 1}   {nombre(row.path)}"
         scene.labels.append(Label(
-            text=nombre, x=x0, y=y, color=color, size=small, max_width=detalle_x - x0 - 12.0))
+            text=texto, x=x0, y=y, color=color, size=small, max_width=detalle_x - x0 - 12.0))
         detalle = f"{row.lines} líneas · {x_of(row.path)} {unidad}" + (f" · {marca}" if marca else "")
         scene.labels.append(Label(
             text=detalle, x=detalle_x, y=y, color=THEME.palette.ink_dim, size=tiny,

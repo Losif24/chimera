@@ -95,6 +95,10 @@ class Link:
     target_half: tuple[float, float] = (0.0, 0.0)
     #: Adorno estructural (el tronco de una carpeta), no una dependencia real.
     decorative: bool = False
+    #: Sólo se dibuja encendida (al pasar o elegir): en reposo la representa el haz de su carpeta.
+    oculta: bool = False
+    #: Opacidad propia en reposo (0 = la de su estilo): un haz la lleva según cuántas agrupa.
+    alfa: float = 0.0
 
 
 @dataclass(slots=True)
@@ -132,6 +136,8 @@ class Label:
     #: Título de mapa: se lee a cualquier zoom (tamaño de pantalla) y compite por sitio con los demás.
     pantalla: bool = False
     prioridad: float = 0.0
+    #: Cuadradito de color delante del título ("" = ninguno): el grupo, cuando las tarjetas llevan su color.
+    marca: str = ""
 
 
 @dataclass

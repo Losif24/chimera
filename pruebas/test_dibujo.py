@@ -82,7 +82,7 @@ class Vecindario(ProyectoTemporal):
 
     def test_la_vista_dice_de_que_lado_esta_cada_uno(self):
         textos = " ".join(l.text for l in self.escena().labels)
-        self.assertIn("SE ROMPEN", textos)
+        self.assertIn("Se rompen", textos)
 
     def test_sin_archivo_elegido_no_revienta(self):
         escena = neighbourhood(self.vista, ColorScheme(self.vista), None, 1)

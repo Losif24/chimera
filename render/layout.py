@@ -41,12 +41,14 @@ class ColorScheme:
         return self._palette[self._groups.get(row.layer, 0) % len(self._palette)]
 
     def group(self, name: str, order: Iterable[str]) -> str:
-        names = list(order)
+        names = tuple(order)
         palette = categorical_palette(len(names))
         if not palette:
             return THEME.palette.ink_faint
-        index = names.index(name) if name in names else 0
-        return palette[index % len(palette)]
+        indices = self.__dict__.get("_indices")
+        if indices is None or indices[0] != names:
+            indices = self.__dict__["_indices"] = (names, {n: i for i, n in enumerate(names)})
+        return palette[indices[1].get(name, 0) % len(palette)]
 
 
 # ── 1 · el mapa conceptual ───────────────────────────────────────────────────
@@ -56,6 +58,16 @@ ORBIT_HUB_GAP = 90.0       # aire mínimo entre el nudo y el bloque más cercano
 HUB_RADIUS = 62.0          # el nudo del arranque, en el centro
 #: Hasta cuántas carpetas caben en un solo anillo; más, en anillos concéntricos.
 RING_MAX_BLOCKS = 8
+#: A partir de cuántas dependencias entre carpetas la rama las dibuja en haces, y su grosor máximo.
+AGRUPAR_DESDE = 1500
+HAZ_MAX = 1.6
+#: Haces que se dibujan en reposo: los más gruesos hacia delante y hacia atrás.
+HACES_MAX = 220
+HACES_ATRAS_MAX = 40
+#: Hasta cuántas carpetas se dibuja el tronco del arranque a cada una.
+TRONCOS_MAX = 40
+#: Cuántas carpetas, como mucho, llevan el rótulo en claro (las más pobladas).
+PRINCIPALES = 12
 
 
 def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] | None = None) -> Scene:
@@ -95,7 +107,12 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
         blocks.append((name, members, cols, width, height, bubble))
 
     sitios = _en_anillo(blocks) if len(blocks) <= RING_MAX_BLOCKS else _en_anillos(blocks)
+    # Jerarquía de rótulos: con muchas carpetas, las más pobladas (una docena) se leen primero, en claro.
+    tamanos = sorted((len(b[1]) for b in blocks), reverse=True)
+    principal = tamanos[min(PRINCIPALES, len(tamanos) // 10) - 1] if len(blocks) > 12 else None
+    centros: dict[str, tuple[float, float, float, float]] = {}
     for (name, members, cols, width, height, bubble), (cx, cy) in zip(blocks, sitios):
+        centros[name] = (cx, cy, width / 2, height / 2)
         colour = painter.group(name, order) if members else THEME.palette.ink_faint
         left, top = cx - width / 2, cy - height / 2
         if not members:
@@ -106,52 +123,80 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
                 size=THEME.typography.tiny, align="center", max_width=width - 12, grow=True))
         # El título se aleja del centro: arriba en la mitad de arriba, abajo en la de abajo.
         label_y = top - 30 if cy < 0 else top + height + 30
-        scene.labels.append(Label(
-            text=(name.upper() if name else "(RAÍZ)"), x=cx, y=label_y,
-            color=colour, size=THEME.typography.small, bold=True,
-            align="center", max_width=width, grow=not members,
-            pantalla=True, prioridad=float(len(members))))
+        scene.labels.append(_titulo_carpeta(name, cx, label_y, colour, painter, width, not members,
+                                            float(len(members)),
+                                            principal is not None and len(members) >= principal))
         scene.zones.append((name, left - 18, top - 48, left + width + 18, top + height + 48))
 
         for i, row in enumerate(members):
             r, col = divmod(i, cols)
             scene.add_node(Node(
-                path=row.path, label=row.name,
+                path=row.path, label=view.nombre(row.path),
                 x=left + col * (CARD_W + ORBIT_GAP) + CARD_W / 2,
                 y=top + r * (CARD_H + ORBIT_GAP) + CARD_H / 2,
                 color=painter.of(row.path), shape=NodeShape.CARD,
                 width=CARD_W, height=CARD_H, group=name, role=row.role.value,
                 detail=f"{row.lines} líneas"))
 
-        trunk = _orbit_link(0.0, 0.0, cx, cy, root_path, "", False, 0.0)
-        trunk.decorative = True
-        scene.add_link(trunk)
+        # El tronco del arranque a cada carpeta: con cientos de carpetas era un erizo de radios.
+        if len(blocks) <= TRONCOS_MAX:
+            trunk = _orbit_link(0.0, 0.0, cx, cy, root_path, "", False, 0.0)
+            trunk.decorative = True
+            scene.add_link(trunk)
 
     scene.hub = Node(
         path=root_path, label=entry.name, x=0.0, y=0.0,
         color=THEME.palette.accent, shape=NodeShape.HUB, radius=HUB_RADIUS,
         lang=entry.lang, detail=f"{entry.lines} líneas")
 
-    cruzan = sum(1 for src, dst in view.simple_edges
-                 if src != root_path and dst != root_path and scene.node(src) and scene.node(dst)
-                 and scene.node(src).group != scene.node(dst).group)
-    tinta_cruce = _tinta_por_cantidad(cruzan)
+    # Una pasada para contar los cruces (la tinta depende de cuántos son) y otra para dibujar.
+    nodo = scene._by_path.get
+    pares = []
+    cruzan = 0
     for src, dst in view.simple_edges:
         if src == root_path or dst == root_path:
             continue
-        a, b = scene.node(src), scene.node(dst)
+        a, b = nodo(src), nodo(dst)
         if a is None or b is None:
             continue
-        if view.is_backward(src, dst):
-            scene.add_link(_card_link(a, b, True))
+        pares.append((src, dst, a, b))
+        cruzan += a.group != b.group
+    tinta_cruce = _tinta_por_cantidad(cruzan)
+    # Con miles de cruces, en reposo va un haz por par de carpetas y la arista de cada archivo
+    # sólo sale al encenderlo: en Qt Creator el 3 % hacia atrás, en rojo, tapaba el 97 % sano.
+    agrupar = cruzan > AGRUPAR_DESDE
+    haces: dict[tuple[str, str, bool], int] = {}
+    for src, dst, a, b in pares:
+        atras = view.is_backward(src, dst)
+        if agrupar and a.group != b.group:
+            clave = (a.group, b.group, atras)
+            haces[clave] = haces.get(clave, 0) + 1
+        if atras:
+            link = _card_link(a, b, True)
         elif a.group != b.group:
             link = _orbit_link(a.x, a.y, b.x, b.y, src, dst, False, 0.35, half=CARD_HALF)
             link.color = tinta_cruce
-            scene.add_link(link)
         else:
             link = _card_link(a, b, False)
             link.decorative = True
-            scene.add_link(link)
+        link.oculta = agrupar and a.group != b.group
+        scene.add_link(link)
+    # Sólo las arterias: con 939 carpetas (Qt Creator) salían 3.600 haces, otra maraña.
+    adelante = sorted((c for c in haces.items() if not c[0][2]), key=lambda c: (-c[1], c[0]))[:HACES_MAX]
+    atras_ = sorted((c for c in haces.items() if c[0][2]), key=lambda c: (-c[1], c[0]))[:HACES_ATRAS_MAX]
+    tope = max((c for _, c in adelante + atras_), default=1)
+    for (origen, destino, atras), cuantas in sorted(adelante + atras_):
+        x0, y0, _, _ = centros[origen]
+        x1, y1, mw, mh = centros[destino]
+        haz = _orbit_link(x0, y0, x1, y1, "", "", atras, 0.35, half=(mw, mh))
+        # Hilos, no brochazos: cuántas agrupa va sobre todo en la opacidad. Sin punta: la
+        # dirección se lee al encender un archivo, y cien puntas en reposo eran cien manchas.
+        t = math.log1p(cuantas) / math.log1p(tope)
+        haz.width = min(HAZ_MAX, 0.7 + 0.9 * t)
+        haz.alfa = (0.14 + 0.31 * t) if atras else (0.08 + 0.40 * t)
+        haz.color = THEME.palette.danger if atras else THEME.palette.ink
+        haz.arrow = False
+        scene.add_link(haz)
 
     # Lo que el arranque pone en marcha: en blanco, es por donde se empieza a leer.
     for other in sorted(view.graph.depends_on(root_path)):
@@ -219,6 +264,19 @@ def _en_anillos(blocks: list[tuple]) -> list[tuple[float, float]]:
     return sitios
 
 
+def _titulo_carpeta(name: str, x: float, y: float, colour: str, painter: ColorScheme,
+                    ancho: float, crece: bool, prioridad: float, principal: bool = False) -> Label:
+    """El rótulo de una carpeta en un mapa: su ruta tal cual, en gris y sin negrita (en claro y un
+    punto mayor si es de las principales).
+
+    En mayúsculas, en negrita y de un color por carpeta, cien rótulos gritaban a la vez. El color
+    del grupo queda en un cuadradito, y sólo si las tarjetas lo llevan (sin «colorear por papel»)."""
+    return Label(text=name or "(raíz)", x=x, y=y, color=THEME.palette.ink if principal else THEME.palette.ink_dim,
+                 size=THEME.typography.body if principal else THEME.typography.small,
+                 align="center", max_width=ancho, grow=crece,
+                 pantalla=True, prioridad=prioridad, marca="" if painter.by_role else colour)
+
+
 def _tinta_por_cantidad(n: int) -> str:
     """Blanco hasta ~30 aristas y un gris cada vez más hondo hasta 500: mil blancas son una maraña."""
     if n <= 30:
@@ -242,7 +300,7 @@ def _orbit_link(x0: float, y0: float, x1: float, y1: float, src: str, dst: str,
     return Link(
         src=src, dst=dst, points=(x0, y0, cx1, cy1, cx2, cy2, x1, y1),
         color=THEME.palette.danger if backward else THEME.palette.muted,
-        width=1.6 if backward else 1.0, backward=backward, arrow=True,
+        width=1.1 if backward else 1.0, backward=backward, arrow=True,
         arrow_inset=inset, target_half=half)
 
 
@@ -364,11 +422,10 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
             band = (strips - 1) * (CARD_W + STRIP_GAP)
             alto = max(alto, column_height)
 
-            scene.labels.append(Label(
-                text=name.upper() if name else "(RAÍZ)", x=x + band / 2, y=top + cab.title_y,
-                color=colour, size=THEME.typography.medium, bold=True, align="center",
-                max_width=column_width + holgura, max_size=cab.title_size,
-                pantalla=True, prioridad=1000.0 + len(members)))
+            titulo = _titulo_carpeta(name, x + band / 2, top + cab.title_y, colour, painter,
+                                     column_width + holgura, False, 1000.0 + len(members))
+            titulo.size, titulo.max_size = THEME.typography.medium, cab.title_size
+            scene.labels.append(titulo)
             scene.labels.append(Label(
                 text=files_text(len(members)), x=x + band / 2, y=top + cab.count_y,
                 color=THEME.palette.ink_faint, size=THEME.typography.tiny,
@@ -378,7 +435,7 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
             for index, row in enumerate(members):
                 strip, slot = divmod(index, rows_each)
                 scene.add_node(Node(
-                    path=row.path, label=row.name,
+                    path=row.path, label=view.nombre(row.path),
                     x=x + strip * (CARD_W + STRIP_GAP), y=top + slot * (CARD_H + 12),
                     color=painter.of(row.path), shape=NodeShape.CARD,
                     width=CARD_W, height=CARD_H, group=name, role=row.role.value,
@@ -403,7 +460,7 @@ ATRAS_MUCHAS = 60
 
 def _adelgazar_atras(scene: Scene) -> Scene:
     """Con muchas dependencias hacia atrás, a trazo fino: siguen en rojo y se distinguen una a una."""
-    atras = [link for link in scene.links if link.backward]
+    atras = [link for link in scene.links if link.backward and link.src]   # los haces no: su grosor dice cuántas
     if len(atras) > ATRAS_MUCHAS:
         for link in atras:
             link.width = 0.8
@@ -487,7 +544,7 @@ def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
 
     row = view.by_path[centre]
     node = scene.add_node(Node(
-        path=centre, label=row.name, x=0.0, y=0.0, color=painter.of(centre),
+        path=centre, label=view.nombre(centre), x=0.0, y=0.0, color=painter.of(centre),
         shape=NodeShape.CARD, width=CARD_W, height=CARD_H, role=row.role.value,
         detail=f"{row.lines} líneas · {row.layer}"))
     node.emphasis = Emphasis.FOCUS
@@ -522,7 +579,7 @@ def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
     # Sobre la masa de tarjetas y no sobre el archivo: con todo a un lado, sobresaldría al vacío.
     centro_x = (min(n.left for n in scene.nodes) + max(n.left + n.width for n in scene.nodes)) / 2
     _title(
-        scene, f"VECINDARIO DE {row.name.upper()}",
+        scene, f"Vecindario de {view.nombre(centre)}",
         f"{files_text(rompen)} se entera{'n' if rompen != 1 else ''} si lo tocas · "
         f"necesita {necesita} para funcionar" + ("" if hops == 1 else f" · a {hops} saltos"),
         "la pregunta de esta vista es «¿qué toco si cambio esto?»",
@@ -590,16 +647,16 @@ def _headings(scene: Scene, columnas: list[tuple[str, float, int]],
     fila = techo - (18.0 + LINE * 1.15) * k
     borde = CARD_W / 2 + COL_GAP * 0.3
     if hay_arriba:
-        texto = "SE ROMPEN SI LO TOCAS  →"
+        texto = "Se rompen si lo tocas  →"
         scene.labels.append(Label(
             text=texto, x=-borde, y=fila, color=THEME.palette.positive, size=size,
-            bold=True, align="right", max_width=_ancho_escalado(texto, size, True, k), grow=True,
+            align="right", max_width=_ancho_escalado(texto, size, False, k), grow=True,
             max_size=techo_k))
     if hay_abajo:
-        texto = "←  LO QUE NECESITA PARA FUNCIONAR"
+        texto = "←  Lo que necesita para funcionar"
         scene.labels.append(Label(
             text=texto, x=borde, y=fila, color=THEME.palette.info, size=size,
-            bold=True, align="left", max_width=_ancho_escalado(texto, size, True, k), grow=True,
+            align="left", max_width=_ancho_escalado(texto, size, False, k), grow=True,
             max_size=techo_k))
 
 
@@ -642,7 +699,7 @@ def _side(scene: Scene, view: ProjectView, painter: ColorScheme,
             for slot, path in enumerate(column):
                 row = view.by_path[path]
                 node = scene.add_node(Node(
-                    path=path, label=row.name, x=x,
+                    path=path, label=view.nombre(path), x=x,
                     y=top + slot * (CARD_H + ROW_GAP),
                     color=painter.of(path), shape=NodeShape.CARD,
                     width=CARD_W, height=CARD_H, role=row.role.value,
@@ -715,9 +772,10 @@ def _place(view: ProjectView, painter: ColorScheme, scene: Scene, node: FolderNo
             colour = painter.group(item.path.split("/")[0], view.layer_order)
             if bw > FOLDER_LABEL_MIN and bh > FOLDER_LABEL_MIN:
                 # Centrado en el hueco que reserva la recursión (padding 3 + cabecera).
+                # Como en la rama y las capas: el nombre tal cual y en gris; el color va en el marco.
                 scene.labels.append(Label(
-                    text=item.name.upper(), x=bx + 5, y=by + 3.0 + FOLDER_HEADER_H / 2,
-                    color=colour, size=THEME.typography.tiny, bold=True,
+                    text=item.name, x=bx + 5, y=by + 3.0 + FOLDER_HEADER_H / 2,
+                    color=THEME.palette.ink_dim, size=THEME.typography.tiny,
                     max_width=bw - 8, max_size=FOLDER_HEADER_H - 3.0))
             scene.frames.append(Frame(x=bx, y=by, width=bw, height=bh,
                                       color=colour, label=item.path, depth=depth))
@@ -726,7 +784,7 @@ def _place(view: ProjectView, painter: ColorScheme, scene: Scene, node: FolderNo
         else:
             row = view.by_path[item]
             scene.add_node(Node(
-                path=row.path, label=row.name, x=bx + bw / 2, y=by + bh / 2,
+                path=row.path, label=view.nombre(row.path), x=bx + bw / 2, y=by + bh / 2,
                 color=painter.of(row.path), shape=NodeShape.CARD,
                 width=max(2.0, bw - 2), height=max(2.0, bh - 2),
                 group=row.folder, role=row.role.value, rank=float(row.lines),

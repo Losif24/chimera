@@ -171,6 +171,18 @@ Item {
                     onToggled: app.graph.setByRole(!app.graph.byRole)
                 }
                 Pill {
+                    label: "sin pruebas ni ejemplos"
+                    visible: app.graph.accesorios > 0
+                    checked: app.graph.enfoque
+                    tip: "Quita del dibujo " + app.graph.accesorios + " archivos de pruebas, ejemplos y "
+                         + "documentación: queda el producto. La lista y los informes no cambian."
+                    onToggled: {
+                        app.graph.setEnfoque(!app.graph.enfoque);
+                        app.setUiPref("sinAccesorios", app.graph.enfoque ? "1" : "0");
+                    }
+                    Component.onCompleted: if (app.uiPref("sinAccesorios") === "1") app.graph.setEnfoque(true)
+                }
+                Pill {
                     label: "cómo se lee"
                     iconName: "info"
                     visible: root.esMapa

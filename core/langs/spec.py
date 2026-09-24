@@ -83,6 +83,10 @@ class LanguageSpec:
     #: los tipos: una función de nombre único de otra vista casaba y enredaba 29
     #: archivos en un círculo que no existe (y un `copy` casaba con Python).
     symbol_kinds: frozenset[str] = frozenset()
+    #: Lo importado es el nombre de un ARCHIVO, extensión incluida (C y C++): sin ella no es de
+    #: casa. `#include <QObject>` acababa en la carpeta `tests/manual/qobject/` y `#include
+    #: <algorithm>`, la de la biblioteca estándar, en el `utils/algorithm.h` de Qt Creator.
+    includes_files: bool = False
 
     @cached_property
     def mask(self) -> Pattern:

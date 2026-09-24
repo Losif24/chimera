@@ -94,6 +94,10 @@ def scan(path: Path, root: Path) -> FileFacts | None:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    # Un `.ts` de Qt Linguist es XML de traducciones, no TypeScript: en Qt Creator eran cuarenta
+    # «archivos de código» de 50.000 líneas que se comían el mapa de peso.
+    if kind is Kind.SOURCE and text.lstrip("﻿ \t\r\n")[:5].lower() == "<?xml":
+        return None
 
     rel = path.relative_to(root).as_posix()
     parts = rel.split("/")

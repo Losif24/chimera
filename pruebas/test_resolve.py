@@ -99,6 +99,53 @@ class Python(unittest.TestCase):
         self.assertEqual(self.resolver(".inventado", "chimera/cli/main.py"), [])
 
 
+class DisposicionSrc(unittest.TestCase):
+    """Flask: el paquete vive en `src/flask/` y una prueba tiene un `flask.py` de cuatro líneas."""
+
+    def setUp(self) -> None:
+        self.r = resolver("src/flask/__init__.py", "src/flask/app.py", "src/flask/json/__init__.py",
+                          "tests/test_basic.py", "tests/test_apps/cliapp/inner1/inner2/flask.py",
+                          "store.py", "store/__init__.py", "store/items.py")
+
+    def test_el_paquete_de_arriba_gana_al_archivo_de_una_prueba(self):
+        self.assertEqual(self.r.resolve("flask", "tests/test_basic.py", ".py"), ["src/flask/__init__.py"])
+
+    def test_un_modulo_dentro_del_paquete(self):
+        self.assertEqual(self.r.resolve("flask.json", "tests/test_basic.py", ".py"),
+                         ["src/flask/json/__init__.py"])
+
+    def test_archivo_y_carpeta_juntos_sigue_el_archivo(self):
+        self.assertEqual(self.r.resolve("store", "src/flask/app.py", ".py"), ["store.py"])
+
+
+class OtroLenguaje(unittest.TestCase):
+    """CPython: un `import sys` de Python no puede ir a un `sys.c`."""
+
+    def setUp(self) -> None:
+        self.r = resolver("Lib/os.py", "Lib/json/__init__.py", "Modules/_testlimitedcapi/sys.c",
+                          "Modules/_json.c", "Include/json.h")
+
+    def test_un_modulo_de_python_no_casa_con_un_archivo_de_c(self):
+        self.assertEqual(self.r.resolve("sys", "Lib/os.py", ".py"), [])
+        self.assertEqual(self.r.resolve("_json", "Lib/os.py", ".py"), [])
+
+    def test_el_paquete_de_python_sigue_encontrandose(self):
+        self.assertEqual(self.r.resolve("json", "Lib/os.py", ".py"), ["Lib/json/__init__.py"])
+
+    def test_un_include_con_extension_no_cambia(self):
+        self.assertEqual(self.r.resolve("json.h", "Modules/_json.c", ".c"), ["Include/json.h"])
+
+    def test_un_include_de_cpp_no_es_una_carpeta(self):
+        """Qt Creator: `#include <QObject>` acababa en `tests/manual/qobject/` (511 flechas)."""
+        r = resolver("tests/manual/qobject/tst_manual_qobject.cpp", "src/app/main.cpp",
+                     "src/libs/utils/algorithm.h")
+        self.assertEqual(r.resolve("QObject", "src/app/main.cpp", ".cpp"), [])
+        # Y `<algorithm>` es la de la biblioteca estándar, no `utils/algorithm.h`.
+        self.assertEqual(r.resolve("algorithm", "src/app/main.cpp", ".cpp"), [])
+        self.assertEqual(r.resolve("utils/algorithm.h", "src/app/main.cpp", ".cpp"),
+                         ["src/libs/utils/algorithm.h"])
+
+
 class Cpp(unittest.TestCase):
     """El caso que ya funcionaba.  Está aquí para que siga funcionando."""
 

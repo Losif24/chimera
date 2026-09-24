@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import (Property, QPointF, QRectF, QSizeF, Qt, QTimer,
                             Signal, Slot, QEasingCurve, QVariantAnimation)
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPixmap
 from PySide6.QtQml import QmlElement
 from PySide6.QtQuick import QQuickPaintedItem
 
@@ -49,6 +49,10 @@ RESIZE_SETTLE_MS = 160
 
 #: Mantener pulsado un archivo este tiempo sin moverlo lo «levanta» para soltarlo en otra carpeta.
 HOLD_TO_CARRY_MS = 420
+
+#: La rejilla de puntos del lienzo: paso en píxeles de pantalla y opacidad de cada punto.
+REJILLA_PX = 24
+REJILLA_ALFA = 38
 
 
 @QmlElement
@@ -160,6 +164,7 @@ class GraphItem(QQuickPaintedItem):
     # ── pintar ──────────────────────────────────────────────────────────────
     def paint(self, painter: QPainter) -> None:
         painter.fillRect(QRectF(0, 0, self.width(), self.height()), QColor(THEME.palette.canvas))
+        self._rejilla(painter, self.width(), self.height(), self._pan.x(), self._pan.y())
         scene = self._scene
         if scene is None:
             return
@@ -298,6 +303,12 @@ class GraphItem(QQuickPaintedItem):
         # Abajo lleva el lienzo; arriba va transparente para que se vean las aristas.
         self._base_below.fill(QColor(THEME.palette.canvas))
         self._base_above.fill(Qt.transparent)
+        rejilla = QPainter(self._base_below)
+        try:
+            self._rejilla(rejilla, width + margin * 2, height + margin * 2,
+                          self._pan.x() + margin, self._pan.y() + margin)
+        finally:
+            rejilla.end()
         for pixmap, part in ((self._base_below, "abajo"), (self._base_above, "arriba")):
             painter = QPainter(pixmap)
             try:
@@ -320,6 +331,22 @@ class GraphItem(QQuickPaintedItem):
     def _settle(self) -> None:
         """La mano ha parado: toca dejarlo nítido."""
         self.update()
+
+    def _rejilla(self, painter: QPainter, ancho: float, alto: float, ox: float, oy: float) -> None:
+        """Puntos tenues cada `REJILLA_PX`, pegados al dibujo (se mueven al arrastrar): el vacío se
+        lee como lienzo de trabajo y no como un negro plano. Sólo en pantalla; el PNG sale limpio."""
+        tesela = self.__dict__.get("_tesela")
+        if tesela is None:
+            tesela = QPixmap(REJILLA_PX, REJILLA_PX)
+            tesela.fill(Qt.transparent)
+            punto = QPainter(tesela)
+            punto.fillRect(QRectF(0, 0, 1, 1), QColor(255, 255, 255, REJILLA_ALFA))
+            punto.end()
+            self.__dict__["_tesela"] = tesela
+        painter.save()
+        painter.setBrushOrigin(QPointF(ox % REJILLA_PX, oy % REJILLA_PX))
+        painter.fillRect(QRectF(0, 0, ancho, alto), QBrush(tesela))
+        painter.restore()
 
     # ── coordenadas ─────────────────────────────────────────────────────────
     def to_scene(self, x: float, y: float) -> tuple[float, float]:

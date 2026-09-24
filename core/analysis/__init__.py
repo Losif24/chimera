@@ -13,6 +13,7 @@ ejecutar, medir y comprobar desde una terminal sin abrir una ventana.
 """
 from __future__ import annotations
 
+from collections import Counter
 from functools import cached_property
 from pathlib import Path
 
@@ -22,7 +23,8 @@ from .architecture import Architecture, Violation, analyse
 from .conventions import Anomaly, ConventionLearner, Convention, Group
 from .graph import STRUCTURAL, Cycle, DependencyGraph
 from .hierarchy import FolderInsight, build_tree, flatten, insight
-from .metrics import GIANT_LINES, Hotspot, Overview, RiskFile, crossroads, giants, \
+from .enfoque import RepoEnfocado
+from .metrics import GIANT_LINES, Hotspot, Overview, RiskFile, crossroads, es_accesorio, giants, \
     hotspots, orphans, overview, risk_hotspots, undocumented
 from . import churn as _churn
 from . import diagnostics as _diagnostics
@@ -73,6 +75,57 @@ class ProjectView:
     @cached_property
     def folder_of(self) -> dict[str, str]:
         return {f.path: f.folder for f in self.files}
+
+    @cached_property
+    def nombres(self) -> dict[str, str]:
+        """El nombre que distingue a cada archivo en un dibujo: el suyo, y si se repite en el
+        proyecto, las carpetas justas para no confundirlo («auth_tests/tests.py»).
+
+        En Django salían veinte tarjetas «tests» y ocho «models» sin forma de saber cuál era cuál."""
+        grupos: dict[str, list[FileRow]] = {}
+        for f in self.files:
+            grupos.setdefault(f.name.lower(), []).append(f)
+        nombres = {}
+        for filas in grupos.values():
+            if len(filas) == 1:
+                nombres[filas[0].path] = filas[0].name
+                continue
+            base = filas[0].name.count("/") + 1
+            partes = {f.path: f.path.split("/") for f in filas}
+            restantes = filas
+            for k in range(base + 1, base + 4):          # hasta tres carpetas más; luego, lo que haya
+                cuenta = Counter("/".join(p[-k:]).lower() for p in partes.values())
+                siguen = []
+                for f in restantes:
+                    cola = "/".join(partes[f.path][-k:])
+                    if cuenta[cola.lower()] == 1 or k == base + 3:
+                        nombres[f.path] = cola
+                    else:
+                        siguen.append(f)
+                restantes = siguen
+                if not restantes:
+                    break
+        return nombres
+
+    def nombre(self, path: str) -> str:
+        """`nombres` de un archivo (el nombre a secas si no está en el índice)."""
+        return self.nombres.get(path) or path.rsplit("/", 1)[-1]
+
+    # ── el producto, sin lo que lo acompaña ─────────────────────────────────
+    @cached_property
+    def accesorios(self) -> frozenset[str]:
+        """Pruebas, ejemplos y documentación (`metrics.es_accesorio`)."""
+        return frozenset(f.path for f in self.files if es_accesorio(f.path))
+
+    @cached_property
+    def enfocada(self) -> ProjectView | None:
+        """El mismo proyecto sin sus accesorios, o None si no hay nada que quitar o no quedaría casi nada."""
+        quedan = len(self.files) - len(self.accesorios)
+        if not self.accesorios or quedan < 3:
+            return None
+        vista = ProjectView(RepoEnfocado(self.repo, self.accesorios), self.name, self.root)
+        vista.__dict__["accesorios"] = frozenset()
+        return vista
 
     # ── el grafo ────────────────────────────────────────────────────────────
     @cached_property
@@ -221,17 +274,18 @@ class ProjectView:
         entries = [f for f in self.files if f.role is Role.ENTRY]
         canonical = ("main", "app", "index", "cli", "run", "start", "__main__",
                      self.name.lower())
-        if entries:
-            if len(entries) == 1:
-                return entries[0]
-            for candidate in entries:
-                if candidate.stem.lower() in canonical:
-                    return candidate
-            return entries[0]
 
-        for f in self.files:
-            if f.stem.lower() in canonical:
-                return f
+        # Primero el producto (Qt Creator «arrancaba» en el main.cpp de un ejemplo de su
+        # documentación), luego el nombre de arranque y luego el más cerca de la raíz.
+        def orden(f: FileRow) -> tuple:
+            return (es_accesorio(f.path), f.stem.lower() not in canonical, f.path.count("/"), f.path)
+
+        if entries:
+            return min(entries, key=orden)
+
+        nombrados = [f for f in self.files if f.stem.lower() in canonical]
+        if nombrados:
+            return min(nombrados, key=orden)
         if not self.files:
             return None
         return min(self.files, key=lambda f: (
