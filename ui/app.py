@@ -26,7 +26,7 @@ from PySide6.QtQuick import QQuickWindow
 from .. import __version__
 from ..render.theme import THEME, tema_code
 from . import ipc, logs
-from .bridge import Bridge
+from .bridge import ESCALA_ARRANQUE, Bridge, escala_guardada, para_qml
 from .iconprovider import PROVIDER_ID, IconProvider
 from .launcher_bridge import LauncherBridge
 from .updater import Updater
@@ -359,7 +359,7 @@ def _contexto_comun(context, role: str, updater: Updater) -> None:
     context.setContextProperty("updater", updater)
     context.setContextProperty("appRole", role)
     context.setContextProperty("appVersion", __version__)
-    context.setContextProperty("theme", THEME.as_dict())
+    context.setContextProperty("theme", para_qml(THEME.as_dict()))
     context.setContextProperty("brandImage", _file_url(BRAND_IMAGE))
     context.setContextProperty("heroVideo", _file_url(HERO_VIDEO))
     context.setContextProperty("heroImage", _file_url(HERO_IMAGE))
@@ -392,6 +392,8 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
         opened = bridge.start(project_name)
         bridge.attach_context(context)
     _contexto_comun(context, role, updater)
+    if role == "analysis":
+        bridge.usar_densidad(bridge.uiPref("densidad") or "compacta")
     context.setContextProperty("app", bridge)
     context.setContextProperty("ipc", hub)
     context.setContextProperty("hasProject", opened)
@@ -429,7 +431,14 @@ def run(project_name: str | None = None, role: str = "analysis",
     QQuickWindow.setTextRenderType(QQuickWindow.NativeTextRendering)
     _set_app_user_model_id(role)
 
+    # El tamaño de ANÁLISIS: Qt sólo lo lee al crear la aplicación, y no se hereda a CODE.
+    escala = escala_guardada() if role == "analysis" and "QT_SCALE_FACTOR" not in os.environ else ""
+    if escala and escala != "1":
+        os.environ["QT_SCALE_FACTOR"] = escala
     app = QGuiApplication(sys.argv)
+    if escala and escala != "1":
+        del os.environ["QT_SCALE_FACTOR"]
+        ESCALA_ARRANQUE[0] = escala
     if role == "code":
         return _run_code(app, project_name, message)
     # Una sola copia por rol: la segunda le pasa su encargo a la primera.

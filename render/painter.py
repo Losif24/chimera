@@ -5,6 +5,8 @@ Mover el ratón cambia el énfasis, no la geometría: colores, fuentes y plumas 
 from __future__ import annotations
 
 import math
+import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,12 +38,26 @@ LANG_ICONS: dict[str, str] = {
 MIN_LABEL_PX = 11.0
 MAX_LABEL_PX = 26.0
 
-#: Letra de las tarjetas en pantalla: nunca menos de 10 px ni más de 15 px, sea cual sea el zoom.
-CARD_TEXT_MIN_PX = 10.0
-CARD_TEXT_MAX_PX = 15.0
-#: Por debajo de esto (px en pantalla) la tarjeta va sin nombre: sería una mancha.
-CARD_TEXT_MIN_H = 11.0
-CARD_TEXT_MIN_W = 36.0
+#: Letra dentro de la tarjeta, en píxeles de pantalla: de 11 a 14 sea cual sea el zoom.
+CARD_TEXT_MIN_PX = 11
+CARD_TEXT_MAX_PX = 14
+#: Tarjeta más pequeña que esto en pantalla: su nombre sale fuera, en una etiqueta.
+CARD_TEXT_MIN_H = 12.0
+CARD_TEXT_MIN_W = 40.0
+
+#: La etiqueta de un nombre que no cabe en su tarjeta: 11 px, y sólo si no pisa otra (como en un mapa).
+NAME_PX = 11
+NAME_H = 17.0
+NAME_MAX_W = 190.0
+NAME_GAP = 3.0
+#: Títulos de mapa (carpetas, capas): entre 11 y 22 px en pantalla; nunca se encogen al alejarse.
+TITLE_MIN_PX = 11
+TITLE_MAX_PX = 22
+TITLE_MIN_W = 150.0
+#: Una extensión que llevan al menos estos archivos se quita de las etiquetas: todos son «.py».
+DOMINANT_EXT = 0.7
+#: Lado de la celda de la rejilla que evita que dos etiquetas se pisen, en píxeles.
+LABEL_CELL = 96.0
 
 #: Por debajo de esto (px en pantalla) una tarjeta se pinta como tesela maciza del color de su papel.
 TILE_MIN_W = 18.0
@@ -100,7 +116,9 @@ class ScenePainter:
         self._icons: dict[str, QPixmap | None] = {}
         self._pens: dict[tuple, QPen] = {}
         self._elided: dict[tuple, str] = {}
+        self._widths: dict[tuple, float] = {}
         self._damp = 1.0
+        self._ext = ""
 
     # ── cachés ──────────────────────────────────────────────────────────────
     def color(self, value: str, alpha: float = 1.0) -> QColor:
@@ -165,6 +183,15 @@ class ScenePainter:
             self._metrics[key] = cached
         return cached
 
+    def width(self, text: str, size: int, bold: bool = False) -> float:
+        key = (text, size, bold)
+        cached = self._widths.get(key)
+        if cached is None:
+            if len(self._widths) > 8000:
+                self._widths.clear()
+            cached = self._widths[key] = self.metrics(size, bold).horizontalAdvance(text)
+        return cached
+
     # ── entrada ─────────────────────────────────────────────────────────────
     def paint(self, painter: QPainter, scene: Scene, zoom: float = 1.0, *,
               clip: tuple[float, float, float, float] | None = None,
@@ -177,6 +204,7 @@ class ScenePainter:
         painter.setRenderHint(QPainter.TextAntialiasing, True)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         zoom = max(zoom, 1e-4)
+        self._ext = self._ext_de(scene)
         vivas = 0 if force is not None else sum(1 for link in scene.links if link.emphasis in _LIVE)
         self._damp = 1.0 if vivas <= LIVE_MANY else max(LIVE_DAMP_MIN, math.sqrt(LIVE_MANY / vivas))
 
@@ -240,12 +268,15 @@ class ScenePainter:
 
         if not only_live:
             for label in scene.labels:
+                if label.pantalla:
+                    continue        # va con los nombres, en `_rotulos`
                 span = (label.max_width or 320.0) * (3.0 if label.grow else 1.0)
                 if _outside(label.x - span, label.y - span, label.x + span, label.y + span, clip):
                     continue
                 self._label(painter, label, zoom)
             if scene.hub is not None:
                 self._hub(painter, scene.hub, zoom)
+        self._rotulos(painter, scene, zoom, clip, force, only_live)
         if clip is not None:
             painter.restore()
 
@@ -369,24 +400,78 @@ class ScenePainter:
             painter.drawRoundedRect(QRectF(rect.left() + 3, rect.top() + 4, 3, rect.height() - 8),
                                     1.5, 1.5)
 
-        if node.width * zoom < CARD_TEXT_MIN_W or node.height * zoom < CARD_TEXT_MIN_H:
-            return
-        size = max(THEME.typography.small, CARD_TEXT_MIN_PX / zoom)
-        size = int(round(min(size, CARD_TEXT_MAX_PX / zoom, node.height * 0.6)))
-        if size < 1:
-            return
+        dentro = self._dentro_de(node, zoom)
+        if dentro is None:
+            return          # no cabe: su nombre sale fuera, en `_rotulos`
+        size, renglones, pad, available = dentro
         bold = emphasis is Emphasis.FOCUS
+        # En píxeles de pantalla: la letra sale entera y nítida a cualquier zoom, no escalada.
+        painter.save()
+        painter.scale(1.0 / zoom, 1.0 / zoom)
         painter.setFont(self.font(size, bold))
         painter.setPen(self.color(style.ink, 1.0 if live else 0.5))
-        pad = max(11.0, 6.0 / zoom)
-        available = rect.width() - pad - 5.0
-        if available <= size:
-            return
-        text = self.elided(node.label, size, bold, available)
-        if text != node.label and len(text) < 5:
-            return          # «p…y» no nombra nada: mejor la tarjeta limpia
-        painter.drawText(QRectF(rect.left() + pad, rect.top(), available, rect.height()),
-                         Qt.AlignVCenter | Qt.AlignLeft, text)
+        paso = size * 1.2
+        arriba = rect.center().y() * zoom - paso * len(renglones) / 2
+        for i, renglon in enumerate(renglones):
+            if bold and len(renglones) == 1:
+                renglon = self.elided(renglon, size, True, available)
+            painter.drawText(QRectF(rect.left() * zoom + pad, arriba + i * paso, available, paso),
+                             Qt.AlignVCenter | Qt.AlignLeft | Qt.TextDontClip, renglon)
+        painter.restore()
+
+    def _dentro_de(self, node: Node, zoom: float):
+        """`_dentro` con el nombre corto de la escena del nodo (lo guarda la escena en `_rotulos`)."""
+        return self._dentro(node, zoom, self._corto_actual(node.label))
+
+    def _dentro(self, node: Node, zoom: float, corto: str = "") -> tuple[int, list[str], float, float] | None:
+        """(letra, renglones, sangría, ancho) del nombre dentro de la tarjeta, en pantalla; `None` si no cabe.
+
+        Entero; si no, sin la extensión de todos (`corto`); si no, partido en renglones; recortado sólo si aún dice algo."""
+        ancho, alto = node.width * zoom, node.height * zoom
+        if node.shape is not NodeShape.CARD or alto < CARD_TEXT_MIN_H or ancho < CARD_TEXT_MIN_W:
+            return None
+        # Tras la raya de color (de 3 a 6 en la escena) y con aire.
+        pad = max(7.0, 6.0 * zoom + 5.0) if node.width > 40 else 6.0
+        available = ancho - pad - 6.0
+        mayor = int(min(CARD_TEXT_MAX_PX, max(CARD_TEXT_MIN_PX, round(alto * 0.46))))
+        if available < CARD_TEXT_MIN_PX * 2:
+            return None
+        textos = (node.label, corto) if corto and corto != node.label else (node.label,)
+        tallas = range(mayor, CARD_TEXT_MIN_PX - 1, -1)
+        # Un renglón antes que dos, y la talla que pide la tarjeta antes que la extensión: vecinas iguales, letra igual.
+        for size in tallas:
+            for texto in textos:
+                if self.width(texto, size) <= available:
+                    return size, [texto], pad, available
+        for size in tallas:
+            renglones_max = min(3, int((alto - 4.0) // (size * 1.2)))
+            if renglones_max < 2:
+                continue
+            for texto in reversed(textos):
+                renglones = self._renglones(texto, size, available, renglones_max)
+                if renglones:
+                    return size, renglones, pad, available
+        text = self.elided(textos[-1], CARD_TEXT_MIN_PX, False, available)
+        # «p…y» no nombra nada: mejor fuera, entero.
+        return (CARD_TEXT_MIN_PX, [text], pad, available) if len(text) >= 8 else None
+
+    def _renglones(self, texto: str, size: int, ancho: float, maximo: int) -> list[str] | None:
+        """El texto en `maximo` renglones como mucho, partido sólo por «_ - / .» o una mayúscula; nunca a media palabra."""
+        key = ("renglones", texto, size, int(ancho), maximo)
+        if key in self._elided:
+            return self._elided[key]
+        renglones: list[str] = []
+        for trozo in _TROZOS.findall(texto):
+            if self.width(trozo, size) > ancho:
+                renglones = []
+                break
+            if renglones and self.width(renglones[-1] + trozo, size) <= ancho:
+                renglones[-1] += trozo
+            else:
+                renglones.append(trozo)
+        hecho = renglones if 0 < len(renglones) <= maximo else None
+        self._elided[key] = hecho
+        return hecho
 
     def _tile(self, painter: QPainter, node: Node, emphasis: Emphasis, zoom: float) -> None:
         """Una tarjeta que ya no se lee: tesela maciza del color de su papel (o del foco que la enciende)."""
@@ -443,6 +528,8 @@ class ScenePainter:
                                icon, QRectF(icon.rect()))
             painter.restore()
 
+        if not self._hub_cabe(hub, zoom):
+            return          # demasiado pequeño: su nombre va debajo, en `_rotulos`
         name_size = int(round(min(max(THEME.typography.medium, 11.0 / zoom), radius * 0.4)))
         tiny = int(round(min(max(THEME.typography.tiny, 9.0 / zoom), radius * 0.25)))
         gap = name_size * 0.5 + tiny * 0.95
@@ -489,47 +576,331 @@ class ScenePainter:
                          flags | Qt.AlignVCenter | Qt.TextDontClip, text)
         painter.restore()
 
+    # ── títulos y nombres a tamaño de pantalla, sin pisarse ─────────────────
+    @staticmethod
+    def _hub_cabe(hub: Node, zoom: float) -> bool:
+        """Si el nombre del arranque se lee dentro de su círculo (10 px o más en pantalla)."""
+        return hub.radius * 0.4 * zoom >= 10.0
+
+    def _cabe_dentro(self, node: Node, zoom: float) -> bool:
+        """Si su nombre se lee dentro de la tarjeta; si no, sale fuera en una etiqueta."""
+        return self._dentro_de(node, zoom) is not None
+
+    @staticmethod
+    def _px_titulo(label: Label, zoom: float) -> int:
+        ceiling = label.max_size or MAX_LABEL_PX
+        escena = min(ceiling, max(label.size, MIN_LABEL_PX / zoom))
+        return int(round(min(TITLE_MAX_PX, max(TITLE_MIN_PX, escena * zoom))))
+
+    @staticmethod
+    def _grados(scene: Scene) -> dict[str, int]:
+        """Conexiones de cada archivo: decide qué nombre se queda cuando no caben todos."""
+        grados = scene.__dict__.get("_grados")
+        if grados is None:
+            grados = {}
+            for link in scene.links:
+                if not link.decorative:
+                    grados[link.src] = grados.get(link.src, 0) + 1
+                    grados[link.dst] = grados.get(link.dst, 0) + 1
+            scene.__dict__["_grados"] = grados
+        return grados
+
+    @staticmethod
+    def _ext_de(scene: Scene) -> str:
+        """La extensión que llevan casi todos: en un proyecto de Python, «.py» no distingue a nadie."""
+        ext = scene.__dict__.get("_ext")
+        if ext is None:
+            cuenta = Counter(n.label.rsplit(".", 1)[-1] for n in scene.nodes if "." in n.label[1:])
+            comun, veces = cuenta.most_common(1)[0] if cuenta else ("", 0)
+            ext = "." + comun if comun and veces >= DOMINANT_EXT * len(scene.nodes) else ""
+            scene.__dict__["_ext"] = ext
+        return ext
+
+    def _corto_actual(self, nombre: str) -> str:
+        """El nombre sin la extensión dominante de la escena que se está pintando."""
+        ext = self._ext
+        return nombre[:-len(ext)] if ext and nombre.endswith(ext) and len(nombre) > len(ext) + 2 else nombre
+
+    def _colocar(self, scene: Scene, zoom: float, vivos: bool) -> list[tuple]:
+        """Qué título y qué nombre caben sin pisarse: el arranque, los títulos, el foco, lo encendido y el resto.
+
+        No depende de la ventana, sólo del zoom y del foco: al arrastrar no aparecen ni se van nombres."""
+        foco = next((n.path for n in scene.nodes if n.emphasis is Emphasis.FOCUS), "")
+        clave = (round(zoom, 5), vivos, foco)
+        cache = scene.__dict__.setdefault("_rotulos", {})
+        hecho = cache.get(clave)
+        if hecho is not None:
+            return hecho
+        if len(cache) > 16:
+            cache.clear()
+        fijos, fondo, ocupadas, dentro, dibujo = self._fijo(scene, zoom)
+        colocados = list(fijos)
+        candidatos = [n for n in scene.nodes
+                      if n.shape is NodeShape.CARD and n.path not in dentro
+                      and n.emphasis is not Emphasis.MUTED and (not vivos or n.emphasis in _LIVE)]
+        if candidatos:
+            rejilla = _Rejilla(fondo)
+            grados = self._grados(scene)
+            candidatos.sort(key=lambda n: (n.emphasis is Emphasis.FOCUS, n.emphasis in _LIVE,
+                                           n.rank if n.rank >= 0 else grados.get(n.path, 0), -len(n.label)),
+                            reverse=True)
+            for node in candidatos:
+                bold = node.emphasis is Emphasis.FOCUS
+                texto = self._corto_actual(node.label)
+                ancho = self.width(texto, NAME_PX, bold) + 16
+                if ancho > NAME_MAX_W:
+                    texto = self.elided(texto, NAME_PX, bold, NAME_MAX_W - 16)
+                    ancho = NAME_MAX_W
+                caja = self._sitio(node, zoom, ancho, rejilla, ocupadas, dibujo, forzar=bold)
+                if caja is not None:
+                    rejilla.poner(caja)
+                    colocados.append(("nombre", node, caja, texto, NAME_PX))
+        cache[clave] = colocados
+        return colocados
+
+    def _fijo(self, scene: Scene, zoom: float) -> tuple:
+        """Lo que no cambia con el foco, una vez por zoom: el arranque, los títulos y lo que ningún nombre tapa.
+
+        (colocados, rejilla de lo ocupado, rejilla de tarjetas, tarjetas con nombre dentro, límites del dibujo)."""
+        cache = scene.__dict__.setdefault("_fijo", {})
+        clave = round(zoom, 5)
+        hecho = cache.get(clave)
+        if hecho is not None:
+            return hecho
+        if len(cache) > 8:
+            cache.clear()
+        self._ext = self._ext_de(scene)
+        rejilla = _Rejilla()
+        colocados: list[tuple] = []
+
+        hub = scene.hub
+        if hub is not None and not self._hub_cabe(hub, zoom):
+            texto = hub.path.rsplit("/", 1)[-1] if hub.path else hub.label
+            ancho = min(NAME_MAX_W, self.width(texto, NAME_PX, True) + 16)
+            cx, abajo = hub.x * zoom, (hub.y + hub.radius + 6) * zoom + 3
+            caja = (cx - ancho / 2, abajo, cx + ancho / 2, abajo + NAME_H)
+            rejilla.poner(caja)
+            colocados.append(("nudo", hub, caja, self.elided(texto, NAME_PX, True, ancho - 14), NAME_PX))
+
+        for label in sorted((l for l in scene.labels if l.pantalla), key=lambda l: -l.prioridad):
+            size = self._px_titulo(label, zoom)
+            texto = label.text
+            ancho = self.width(texto, size, label.bold)
+            permitido = max(TITLE_MIN_W, label.max_width * zoom) if label.max_width else 320.0
+            if ancho > permitido and not label.grow:
+                texto = self.elided(texto, size, label.bold, permitido, Qt.ElideRight)
+                ancho = permitido
+            x = label.x * zoom
+            x0 = {"left": x, "center": x - ancho / 2, "right": x - ancho}[label.align]
+            alto = size * 1.3
+            caja = (x0, label.y * zoom - alto / 2, x0 + ancho, label.y * zoom + alto / 2)
+            if rejilla.libre(caja):
+                rejilla.poner(caja)
+                colocados.append(("titulo", label, caja, texto, size))
+
+        # Lo que ya se lee (el nudo, las tarjetas con nombre dentro, los rótulos) no se tapa.
+        if hub is not None:
+            r = (hub.radius + 6) * zoom
+            rejilla.poner((hub.x * zoom - r, hub.y * zoom - r, hub.x * zoom + r, hub.y * zoom + r))
+        # Fuera del centro, una etiqueta sólo va sobre el vacío: encima de otra tarjeta la nombraría a ella.
+        ocupadas = _Rejilla()
+        dentro: set[str] = set()
+        for n in scene.nodes:
+            if n.shape is not NodeShape.CARD:
+                continue
+            caja = (n.left * zoom, n.top * zoom, (n.left + n.width) * zoom, (n.top + n.height) * zoom)
+            ocupadas.poner(caja)
+            if self._cabe_dentro(n, zoom):
+                dentro.add(n.path)
+                rejilla.poner(caja)
+        for label in scene.labels:
+            if not label.pantalla and not label.rotation:
+                caja = self._caja_rotulo(label, zoom)
+                rejilla.poner(caja)
+                ocupadas.poner(caja)
+        limites = scene.__dict__.get("_limites")
+        if limites is None:
+            bx, by, bw, bh = scene.bounds()
+            limites = scene.__dict__["_limites"] = (bx, by, bx + bw, by + bh)
+        hecho = cache[clave] = (colocados, rejilla, ocupadas, dentro, tuple(v * zoom for v in limites))
+        return hecho
+
+    def _caja_rotulo(self, label: Label, zoom: float) -> tuple:
+        """Dónde cae en pantalla un rótulo normal, con la misma letra y el mismo ancho que `_label`."""
+        ceiling = label.max_size or MAX_LABEL_PX
+        size = int(round(min(ceiling, max(label.size, MIN_LABEL_PX / max(zoom, 1e-4)))))
+        tope = label.max_width or 320.0
+        if label.grow and label.max_width:
+            tope = label.max_width * max(1.0, size / max(1, label.size))
+        ancho = min(tope, self.width(label.text, size, label.bold)) * zoom
+        x, y, alto = label.x * zoom, label.y * zoom, size * 1.15 * zoom
+        x0 = {"left": x, "center": x - ancho / 2, "right": x - ancho}[label.align]
+        return (x0, y - alto / 2, x0 + ancho, y + alto / 2)
+
+    @staticmethod
+    def _sitio(node: Node, zoom: float, ancho: float, rejilla: "_Rejilla", ocupadas: "_Rejilla",
+               dibujo: tuple, forzar: bool) -> tuple | None:
+        """Encima de su tarjeta; si está ocupado, debajo, arriba o a un lado, sobre el vacío y dentro del dibujo.
+
+        `forzar`: el que se mira sale siempre, aunque tape a otro."""
+        cx, cy = node.x * zoom, node.y * zoom
+        x0, y0 = node.left * zoom, node.top * zoom
+        x1, y1 = x0 + node.width * zoom, y0 + node.height * zoom
+        centro = (cx - ancho / 2, cy - NAME_H / 2, cx + ancho / 2, cy + NAME_H / 2)
+        if forzar or rejilla.libre(centro):
+            return centro
+        for caja in ((cx - ancho / 2, y1 + 4, cx + ancho / 2, y1 + 4 + NAME_H),
+                     (cx - ancho / 2, y0 - 4 - NAME_H, cx + ancho / 2, y0 - 4),
+                     (x1 + 4, cy - NAME_H / 2, x1 + 4 + ancho, cy + NAME_H / 2),
+                     (x0 - 4 - ancho, cy - NAME_H / 2, x0 - 4, cy + NAME_H / 2)):
+            dentro = (caja[0] >= dibujo[0] and caja[1] >= dibujo[1]
+                      and caja[2] <= dibujo[2] and caja[3] <= dibujo[3])
+            if dentro and rejilla.libre(caja) and ocupadas.libre(caja):
+                return caja
+        return None
+
+    def _rotulos(self, painter: QPainter, scene: Scene, zoom: float,
+                 clip: tuple[float, float, float, float] | None,
+                 force: Emphasis | None, only_live: bool) -> None:
+        """Los colocados, en píxeles de pantalla: el fondo apagado lleva los títulos; la capa viva, los nombres."""
+        colocados = self._colocar(scene, zoom, only_live or force is Emphasis.MUTED)
+        if not colocados:
+            return
+        vista = None if clip is None else (clip[0] * zoom, clip[1] * zoom, clip[2] * zoom, clip[3] * zoom)
+        painter.save()
+        painter.scale(1.0 / zoom, 1.0 / zoom)
+        for tipo, obj, caja, texto, size in colocados:
+            if (only_live and tipo != "nombre") or (force is Emphasis.MUTED and tipo == "nombre"):
+                continue
+            if _outside(*caja, vista):
+                continue
+            rect = QRectF(caja[0], caja[1], caja[2] - caja[0], caja[3] - caja[1])
+            if tipo == "titulo":
+                self._titulo(painter, obj, rect, texto, size)
+            elif tipo == "nudo":
+                self._etiqueta(painter, rect, texto, Emphasis.NORMAL, THEME.palette.accent, nudo=True)
+            else:
+                self._etiqueta(painter, rect, texto, obj.emphasis, obj.color)
+        painter.restore()
+
+    def _titulo(self, painter: QPainter, label: Label, rect: QRectF, texto: str, size: int) -> None:
+        """Un título con halo del color del lienzo: se lee encima de aristas y teselas."""
+        painter.setFont(self.font(size, label.bold))
+        flags = Qt.AlignCenter | Qt.TextDontClip
+        painter.setPen(self.color(THEME.palette.canvas, 0.92))
+        for dx, dy in _HALO:
+            painter.drawText(rect.translated(dx, dy), flags, texto)
+        painter.setPen(self.color(label.color))
+        painter.drawText(rect, flags, texto)
+
+    def _etiqueta(self, painter: QPainter, rect: QRectF, texto: str,
+                  emphasis: Emphasis, colour: str, nudo: bool = False) -> None:
+        """El nombre fuera de su tarjeta: ficha oscura con la raya de su papel; el foco, en bloque invertido.
+
+        `nudo`: el arranque, con borde blanco y en negrita (el foco ya es el bloque blanco)."""
+        foco = emphasis is Emphasis.FOCUS
+        if foco:
+            painter.setBrush(self.color(THEME.palette.ink))
+            painter.setPen(Qt.NoPen)
+        else:
+            borde = colour if emphasis is Emphasis.NORMAL else _STYLES[emphasis].color
+            painter.setBrush(self.color(THEME.palette.raised, 0.94))
+            painter.setPen(self.pen(borde, 0.55 if emphasis is Emphasis.NORMAL and not nudo else 0.9,
+                                    1.0, cap=Qt.SquareCap))
+        painter.drawRoundedRect(rect, 4, 4)
+        if not foco and not nudo:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(self.color(colour))
+            painter.drawRoundedRect(QRectF(rect.left() + 3, rect.top() + 4, 2, rect.height() - 8), 1, 1)
+        painter.setFont(self.font(NAME_PX, foco or nudo))
+        painter.setPen(self.color(THEME.palette.canvas if foco else THEME.palette.ink))
+        painter.drawText(rect.adjusted(8, 0, -6, 0) if not nudo else rect, Qt.AlignCenter | Qt.TextDontClip, texto)
+
+
+#: Los trozos por los que se puede partir un nombre: tras «_ - /», antes de «.» o de una mayúscula.
+_TROZOS = re.compile(r"[^_\-/.A-Z]*[_\-/]+|\.[^_\-/.]*|[A-Z]+[^_\-/.A-Z]*[_\-/]*|[^_\-/.A-Z]+")
+
+#: Ocho vecinos a 1,2 px: el halo que despega un título del fondo.
+_HALO = tuple((dx * 1.2, dy * 1.2) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
+
+
+class _Rejilla:
+    """Cajas ya ocupadas en pantalla, por celdas: comprobar un hueco mira sólo las cercanas.
+
+    `fondo`: otra rejilla que sólo se consulta (lo fijo de un zoom, compartido por todos los focos)."""
+
+    __slots__ = ("_celdas", "_fondo")
+
+    def __init__(self, fondo: "_Rejilla | None" = None):
+        self._celdas: dict[tuple[int, int], list[tuple]] = {}
+        self._fondo = fondo
+
+    def libre(self, caja: tuple) -> bool:
+        x0, y0, x1, y1 = caja[0] - NAME_GAP, caja[1] - NAME_GAP, caja[2] + NAME_GAP, caja[3] + NAME_GAP
+        celdas = self._celdas
+        for cx in range(int(caja[0] // LABEL_CELL), int(caja[2] // LABEL_CELL) + 1):
+            for cy in range(int(caja[1] // LABEL_CELL), int(caja[3] // LABEL_CELL) + 1):
+                for a0, b0, a1, b1 in celdas.get((cx, cy), ()):
+                    if a0 < x1 and x0 < a1 and b0 < y1 and y0 < b1:
+                        return False
+        return self._fondo is None or self._fondo.libre(caja)
+
+    def poner(self, caja: tuple) -> None:
+        celdas = self._celdas
+        for cx in range(int(caja[0] // LABEL_CELL), int(caja[2] // LABEL_CELL) + 1):
+            for cy in range(int(caja[1] // LABEL_CELL), int(caja[3] // LABEL_CELL) + 1):
+                celdas.setdefault((cx, cy), []).append(caja)
+
 
 # ── el mismo dibujo, sobre un lienzo distinto ───────────────────────────────
-#: Resolución de un PNG: entre 2× y 4× mientras quepa en el presupuesto de píxeles, nunca bajo 1×.
+#: Resolución de una imagen: hasta 4× mientras quepa; si no cabe ni a 1×, se dibuja como la pantalla
+#: a ese zoom (teselas y nombres que no se pisan) en vez de hacer una imagen que nadie abre.
 MAX_SCALE = 4.0
 MIN_SCALE = 2.0
-PIXEL_BUDGET = 320_000_000
-FLOOR_SCALE = 1.0
+#: Un PNG que abre cualquier visor (Qt no lee más de 256 MB): ~56 millones de píxeles, 16 384 de lado.
+PIXEL_BUDGET = 56_000_000
+PNG_MAX_SIDE = 16_384
+#: Windows pasa la imagen copiada como mapa de bits entero: con cientos de MB se pega vacía.
+CLIPBOARD_BUDGET = 24_000_000
+CLIPBOARD_MAX_SIDE = 8_192
 
 
-def best_scale(width: float, height: float, margin: float = 40.0) -> float:
-    """Cuánto se puede ampliar esta escena sin pasarse del presupuesto."""
-    points = max(1.0, (width + margin * 2) * (height + margin * 2))
-    fits = math.sqrt(PIXEL_BUDGET / points)
-    if fits >= MIN_SCALE:
-        return min(MAX_SCALE, fits)
-    return max(FLOOR_SCALE, fits)
+def best_scale(width: float, height: float, margin: float = 40.0,
+               budget: float = PIXEL_BUDGET, max_side: float = PNG_MAX_SIDE) -> float:
+    """Cuánto se puede ampliar esta escena sin pasarse del presupuesto ni del lado máximo."""
+    lados = (width + margin * 2, height + margin * 2)
+    fits = min(math.sqrt(budget / max(1.0, lados[0] * lados[1])), max_side / max(1.0, *lados))
+    return min(MAX_SCALE, fits)
 
 
 def render_to_image(scene: Scene, *, scale: float | None = None,
                     margin: float = 40.0, background: str | None = None,
-                    alpha: bool = True):
+                    alpha: bool = True, budget: float = PIXEL_BUDGET,
+                    max_side: float = PNG_MAX_SIDE):
     """La escena entera como imagen, con el MISMO pintor; `alpha` se apaga para el portapapeles."""
     from PySide6.QtGui import QImage
 
     x, y, width, height = scene.bounds()
     if scale is None:
-        scale = best_scale(width, height, margin)
+        scale = best_scale(width, height, margin, budget, max_side)
+    # Hasta 1× se amplía con el `devicePixelRatio`; por debajo, el pintor decide como a ese zoom.
+    zoom = min(1.0, scale)
     pixel_width = max(1, int((width + margin * 2) * scale))
     pixel_height = max(1, int((height + margin * 2) * scale))
     fmt = QImage.Format_ARGB32_Premultiplied if alpha else QImage.Format_RGB32
     image = QImage(pixel_width, pixel_height, fmt)
-    image.setDevicePixelRatio(scale)
+    if image.isNull():
+        return image
+    image.setDevicePixelRatio(scale / zoom)
     image.fill(QColor(background or THEME.palette.canvas))
 
     painter = QPainter(image)
     try:
-        # Sin `painter.scale`: el `devicePixelRatio` del QImage ya escala.
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         painter.setRenderHint(QPainter.LosslessImageRendering, True)
+        painter.scale(zoom, zoom)
         painter.translate(margin - x, margin - y)
-        ScenePainter().paint(painter, scene, 1.0)
+        ScenePainter().paint(painter, scene, zoom)
     finally:
         painter.end()
     return image

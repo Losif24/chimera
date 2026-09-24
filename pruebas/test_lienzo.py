@@ -16,8 +16,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPointF                          # noqa: E402
 from PySide6.QtGui import QGuiApplication, QImage, QPainter  # noqa: E402
 
-from chimera.render.painter import MIN_LABEL_PX, ScenePainter  # noqa: E402
-from chimera.render.scene import Emphasis, Label, Link, Node, Scene  # noqa: E402
+from chimera.render.painter import (CLIPBOARD_BUDGET, CLIPBOARD_MAX_SIDE, MIN_LABEL_PX,  # noqa: E402
+                                    TITLE_MIN_PX, ScenePainter, render_to_image)
+from chimera.render.scene import Emphasis, Label, Link, Node, NodeShape, Scene  # noqa: E402
 from chimera.render.theme import THEME                      # noqa: E402
 
 _app = QGuiApplication.instance() or QGuiApplication([])
@@ -257,6 +258,94 @@ class Cache(unittest.TestCase):
         self.item._settle_timer.stop()
         self.pintar()
         self.assertGreater(self.veces, veces)
+
+
+def rejilla_de_archivos(n: int = 36) -> Scene:
+    """Seis por fila, apretadas como en un bloque de la rama; el primero conecta con todos."""
+    scene = Scene(mode="prueba")
+    for i in range(n):
+        fila, col = divmod(i, 6)
+        scene.add_node(Node(path=f"p/f{i:02d}.py", label=f"f{i:02d}.py", x=col * 180.0, y=fila * 40.0,
+                            color="#4C9AFF", width=172.0, height=30.0))
+    a = scene.node("p/f00.py")
+    for i in range(1, n):
+        b = scene.node(f"p/f{i:02d}.py")
+        scene.add_link(Link(src=a.path, dst=b.path, points=(a.x, a.y, a.x, a.y, b.x, b.y, b.x, b.y),
+                            color="#888888"))
+    scene.labels.append(Label(text="PAQUETE", x=450.0, y=-400.0, color="#FFFFFF", size=12, bold=True,
+                              align="center", max_width=1000.0, pantalla=True, prioridad=5.0))
+    scene.hub = Node(path="main.py", label="main.py", x=450.0, y=-1500.0, color="#FFFFFF",
+                     shape=NodeShape.HUB, radius=62.0)
+    return scene.index()
+
+
+class Rotulos(unittest.TestCase):
+    """Los nombres se leen a cualquier zoom: dentro si caben, fuera y sin pisarse si no."""
+
+    def setUp(self):
+        self.painter = ScenePainter()
+        self.scene = rejilla_de_archivos()
+
+    def colocados(self, zoom: float, tipo: str, vivos: bool = False) -> list[tuple]:
+        return [c for c in self.painter._colocar(self.scene, zoom, vivos) if c[0] == tipo]
+
+    def test_de_cerca_los_nombres_van_dentro_de_la_tarjeta(self):
+        self.assertEqual(self.colocados(1.0, "nombre"), [])
+        self.assertIsNotNone(self.painter._dentro(self.scene.node("p/f00.py"), 1.0))
+
+    def test_de_lejos_hay_nombres_y_ninguno_pisa_a_otro(self):
+        nombres = self.colocados(0.08, "nombre")
+        self.assertGreater(len(nombres), 1)
+        self.assertLess(len(nombres), 36)
+        cajas = [c[2] for c in nombres]
+        for i, a in enumerate(cajas):
+            for b in cajas[i + 1:]:
+                self.assertFalse(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3], (a, b))
+
+    def test_de_lejos_se_queda_el_mas_conectado_y_sin_la_extension_de_todos(self):
+        nombres = {c[1].path: c[3] for c in self.colocados(0.08, "nombre")}
+        self.assertEqual(nombres.get("p/f00.py"), "f00")
+
+    def test_el_que_se_mira_sale_siempre_y_con_foco_solo_compite_lo_encendido(self):
+        self.scene.spotlight("p/f20.py")
+        nombres = [c[1] for c in self.colocados(0.08, "nombre", vivos=True)]
+        self.assertIn("p/f20.py", [n.path for n in nombres])
+        self.assertTrue(all(n.emphasis is not Emphasis.MUTED for n in nombres))
+
+    def test_los_titulos_y_el_arranque_no_se_encogen_al_alejarse(self):
+        titulo = self.colocados(0.05, "titulo")
+        self.assertEqual(len(titulo), 1)
+        self.assertGreaterEqual(titulo[0][4], TITLE_MIN_PX)
+        self.assertEqual([c[3] for c in self.colocados(0.1, "nudo")], ["main.py"])
+        self.assertEqual(self.colocados(1.0, "nudo"), [])
+
+    def test_de_lejos_se_pintan_letras(self):
+        """A 0,08 las tarjetas son teselas: sin etiquetas no habría ni un píxel blanco."""
+        imagen = QImage(400, 300, QImage.Format_ARGB32_Premultiplied)
+        imagen.fill(0)
+        p = QPainter(imagen)
+        try:
+            p.translate(160, 140)
+            p.scale(0.08, 0.08)
+            self.painter.paint(p, self.scene, 0.08)
+        finally:
+            p.end()
+        blancos = sum(1 for y in range(300) for x in range(400) if imagen.pixelColor(x, y).lightness() > 200)
+        self.assertGreater(blancos, 40)
+
+
+class Copiar(unittest.TestCase):
+    """La imagen del portapapeles: dentro de lo que Windows pega, opaca y con dibujo."""
+
+    def test_opaca_dentro_del_presupuesto_y_no_vacia(self):
+        imagen = render_to_image(rejilla_de_archivos(), alpha=False, budget=CLIPBOARD_BUDGET,
+                                 max_side=CLIPBOARD_MAX_SIDE)
+        self.assertFalse(imagen.isNull())
+        self.assertFalse(imagen.hasAlphaChannel())
+        self.assertLessEqual(imagen.width() * imagen.height(), CLIPBOARD_BUDGET)
+        self.assertLessEqual(max(imagen.width(), imagen.height()), CLIPBOARD_MAX_SIDE)
+        muestra = {imagen.pixel(x, y) for y in range(0, imagen.height(), 7) for x in range(0, imagen.width(), 7)}
+        self.assertGreater(len(muestra), 8)
 
 
 if __name__ == "__main__":

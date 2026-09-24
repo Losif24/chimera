@@ -33,13 +33,20 @@ Item {
     function zoomIn() { canvas.zoom_by(1.25); }
     function zoomOut() { canvas.zoom_by(0.8); }
     function askForPng() { pngDialog.open(); }
+    //: La leyenda se recuerda abierta o cerrada entre sesiones (tecla L).
+    property bool leyendaAbierta: app.uiPref("leyenda") === "1"
+    readonly property bool esMapa: ["rama", "capas", "vecindario", "peso"].indexOf(app.graph.mode) >= 0
+    function alternarLeyenda() {
+        leyendaAbierta = !leyendaAbierta;
+        app.setUiPref("leyenda", leyendaAbierta ? "1" : "0");
+    }
 
     Rectangle { anchors.fill: parent; color: theme.canvas }
 
     GraphItem {
         id: canvas
         anchors.fill: parent
-        insetTop: settingsRow.y + settingsRow.height
+        insetTop: cabecera.y + cabecera.height
         insetRight: tools.width + theme.space_3
 
         onNodeHovered: function(path) { root.hovered(path); app.graph.hover(path); }
@@ -53,47 +60,57 @@ Item {
         Component.onCompleted: app.graph.attach(canvas)
     }
 
-    // ── las vistas: una fila por familia (conexiones arriba, medidas abajo) ─
-    Rectangle {
-        id: modeBar
+    // ── las vistas y sus ajustes: una fila; lo que no cabe baja a la siguiente ─
+    Flow {
+        id: cabecera
         anchors.top: parent.top
         anchors.left: parent.left
+        anchors.right: parent.right
         anchors.margins: theme.space_3
-        width: modeColumn.width + 8
-        height: modeColumn.height + 8
-        radius: theme.radius
-        color: Qt.alpha(theme.overlay, 0.94)
-        border.width: 1
-        border.color: theme.border
+        anchors.rightMargin: theme.space_3 + 40
+        spacing: 6
 
-        Column {
-            id: modeColumn
-            anchors.centerIn: parent
-            spacing: 4
+        // Iconos para no tapar el mapa; la activa lleva su nombre y todas lo dicen al pasar (y 1…7).
+        Rectangle {
+            id: modeBar
+            width: modeRow.width + 8
+            height: modeRow.height + 8
+            radius: theme.radius
+            color: Qt.alpha(theme.overlay, 0.94)
+            border.width: 1
+            border.color: theme.border
 
-            Repeater {
-                model: ["grafo", "grafica"]
+            Row {
+                id: modeRow
+                anchors.centerIn: parent
+                spacing: 2
 
-                delegate: Row {
-                    id: familyRow
-                    required property string modelData
-                    spacing: 2
-
-                    Repeater {
-                        model: app.modes.filter(function(vista) {
-                            return vista.group === familyRow.modelData;
-                        })
-
-                        delegate: Item {
+                Repeater {
+                    model: app.modes
+                    delegate: Row {
+                        id: celda
+                        required property var modelData
+                        required property int index
+                        spacing: 2
+                        // Una raya fina entre las vistas de conexiones y las de medidas.
+                        Rectangle {
+                            visible: celda.index > 0 && app.modes[celda.index - 1].group !== celda.modelData.group
+                            width: 1
+                            height: (theme.mode_h || 28) - 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: theme.border_strong
+                        }
+                        Item {
                             id: modeTab
-                            required property var modelData
-                            width: modeLabel.width + 22
-                            height: 28
-                            readonly property bool current: app.graph.mode === modeTab.modelData.id
+                            readonly property var modelData: celda.modelData
+                            readonly property bool current: app.graph.mode === modelData.id
+                            width: current ? modeLabel.width + 20 : (theme.mode_h || 28)
+                            height: theme.mode_h || 28
                             // Encendida = bloque invertido; sin invertir (otro tema), el acento de siempre.
                             readonly property color ink: current
                                 ? (theme.invert ? theme.ink_inverse : theme.accent)
                                 : modeMouse.containsMouse ? theme.ink : theme.ink_faint
+                            Behavior on width { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
 
                             Rectangle {
                                 anchors.fill: parent
@@ -113,13 +130,13 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
                                 Text {
+                                    visible: modeTab.current
                                     text: modeTab.modelData.label
                                     color: modeTab.ink
                                     font.pixelSize: theme.small
                                     font.family: theme.ui
-                                    font.weight: modeTab.current ? Font.DemiBold : Font.Normal
+                                    font.weight: Font.DemiBold
                                     anchors.verticalCenter: parent.verticalCenter
-                                    Behavior on color { ColorAnimation { duration: theme.fast } }
                                 }
                             }
                             MouseArea {
@@ -129,9 +146,53 @@ Item {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: app.graph.setMode(modeTab.modelData.id)
                                 ToolTip.visible: containsMouse
-                                ToolTip.delay: 600
-                                ToolTip.text: modeTab.modelData.hint
+                                ToolTip.delay: 350
+                                ToolTip.text: modeTab.modelData.label + "  (" + (celda.index + 1) + ")\n"
+                                              + modeTab.modelData.hint
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── ajustes de la vista actual, al lado de las vistas ───────────────
+        Item {
+            width: settingsRow.width
+            height: modeBar.height
+            Row {
+                id: settingsRow
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                Pill {
+                    label: "colorear por papel"
+                    checked: app.graph.byRole
+                    onToggled: app.graph.setByRole(!app.graph.byRole)
+                }
+                Pill {
+                    label: "cómo se lee"
+                    iconName: "info"
+                    visible: root.esMapa
+                    checked: root.leyendaAbierta
+                    onToggled: root.alternarLeyenda()
+                }
+                Pill {
+                    label: "sólo hacia atrás"
+                    checked: app.graph.onlyBackward
+                    visible: app.graph.mode === "capas"
+                    onToggled: app.graph.setOnlyBackward(!app.graph.onlyBackward)
+                }
+                Row {
+                    spacing: 4
+                    visible: app.graph.mode === "vecindario"
+                    Repeater {
+                        model: [1, 2, 3, 4]
+                        delegate: Pill {
+                            required property int modelData
+                            label: modelData + (modelData === 1 ? " salto" : " saltos")
+                            checked: app.graph.hops === modelData
+                            onToggled: app.graph.setHops(modelData)
                         }
                     }
                 }
@@ -139,38 +200,14 @@ Item {
         }
     }
 
-    // ── ajustes de la vista actual ──────────────────────────────────────────
-    Row {
-        id: settingsRow
-        anchors.top: modeBar.bottom
-        anchors.left: modeBar.left
+    Leyenda {
+        anchors.top: cabecera.bottom
+        anchors.left: cabecera.left
         anchors.topMargin: theme.space_2
-        spacing: 6
-
-        Pill {
-            label: "colorear por papel"
-            checked: app.graph.byRole
-            onToggled: app.graph.setByRole(!app.graph.byRole)
-        }
-        Pill {
-            label: "sólo hacia atrás"
-            checked: app.graph.onlyBackward
-            visible: app.graph.mode === "capas"
-            onToggled: app.graph.setOnlyBackward(!app.graph.onlyBackward)
-        }
-        Row {
-            spacing: 4
-            visible: app.graph.mode === "vecindario"
-            Repeater {
-                model: [1, 2, 3, 4]
-                delegate: Pill {
-                    required property int modelData
-                    label: modelData + (modelData === 1 ? " salto" : " saltos")
-                    checked: app.graph.hops === modelData
-                    onToggled: app.graph.setHops(modelData)
-                }
-            }
-        }
+        visible: root.leyendaAbierta && root.esMapa && canvas.carrying === ""
+        modo: app.graph.mode
+        porPapel: app.graph.byRole
+        onCerrar: root.alternarLeyenda()
     }
 
     // ── zoom y exportación ──────────────────────────────────────────────────
@@ -206,7 +243,10 @@ Item {
         IconButton {
             iconName: "image"
             tip: "Copiar el grafo como imagen  (Ctrl+Shift+C)"
-            onClicked: { app.graph.copyImage(); root.flash("Imagen copiada"); }
+            onClicked: {
+                var r = app.graph.copyImage();
+                root.flash(r ? "Imagen copiada · " + r : "No se pudo copiar la imagen");
+            }
         }
         IconButton {
             iconName: "save"

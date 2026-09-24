@@ -29,7 +29,7 @@ Rectangle {
     // barra— así que aquí sólo se pide que se abra.
     signal openThemeSettings()
 
-    height: 48
+    height: theme.bar_h || 48
     color: theme.surface
 
     // La pantalla de «ningún proyecto abierto» (Main.qml) explica qué
@@ -99,29 +99,17 @@ Rectangle {
             elide: Text.ElideMiddle
         }
 
+        // Acciones del proyecto en iconos: lo que dicen, en el tooltip; el blanco macizo queda para lo activo.
         IconButton {
-            // Ancho explícito a propósito —igual que los botones del
-            // diálogo de "hay cambios sin guardar" en CodeEditor.qml—:
-            // dentro de un RowLayout con un Text de Layout.fillWidth como
-            // hermano, el cálculo automático de IconButton entra en un
-            // ciclo (Text.width depende de control.availableWidth, que
-            // depende del ancho del propio botón, que depende de
-            // Text.width…) y se queda con el texto invisible, sólo el
-            // icono. Se vio en vivo: implicitWidth salía en 39 para
-            // "Reindexar", el ancho de un botón sin texto.
-            Layout.preferredWidth: 122
             iconName: "refresh"
-            text: "Reindexar"
             enabled: !app.projects.busy && app.projects.current !== ""
-            tip: "Vuelve a leer el proyecto entero  (Ctrl+R)"
+            tip: "Reindexar: vuelve a leer el proyecto entero  (Ctrl+R)"
             onClicked: app.projects.reindex()
         }
         IconButton {
-            Layout.preferredWidth: 168
             iconName: "plus"
-            text: "Añadir proyecto"
-            accent: true
             enabled: !app.projects.busy
+            tip: "Añadir proyecto…"
             onClicked: folderDialog.open()
         }
         IconButton {
@@ -163,7 +151,7 @@ Rectangle {
         }
         IconButton {
             iconName: "settings"
-            tip: "Tema de la interfaz — presets de color"
+            tip: "Apariencia: tamaño, densidad y colores"
             onClicked: bar.openThemeSettings()
         }
     }

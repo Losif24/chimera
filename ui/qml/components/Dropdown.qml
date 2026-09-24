@@ -11,7 +11,7 @@ ComboBox {
     property string iconName: ""
     property color dotColor: "transparent"
 
-    implicitHeight: 32
+    implicitHeight: theme.field_h || 32
     font.pixelSize: theme.body
     font.family: theme.ui
 

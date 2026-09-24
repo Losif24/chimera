@@ -1,10 +1,5 @@
-// CyclesExplorer.qml — recorre, ciclo a ciclo y conexión a conexión,
-// quién depende de quién dentro de cada grupo enredado.
-//
-// Antes de esto un ciclo era un número en la barra de estado y una
-// etiqueta suelta en la tarjeta de archivo: se sabía que algo estaba
-// enredado, nunca CÓMO. Elegir un grupo y darle a «siguiente» va
-// enseñando la cadena real, un enlace detrás de otro.
+// CyclesExplorer.qml — recorre, ciclo a ciclo y conexión a conexión, quién depende de quién.
+// Lo que rompe la compilación va en bloque invertido; lo que sólo enreda, con contorno.
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -65,19 +60,18 @@ ColumnLayout {
         visible: root.activeCycle !== null
 
         Rectangle {
-            readonly property bool porInclude: root.activeCycle
-                && root.activeCycle.category === "circular de #include"
+            readonly property bool rompe: root.activeCycle !== null && root.activeCycle.rompe
             height: 22
             width: catLabel.implicitWidth + 20
             radius: 11
-            color: porInclude
-                   ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.18)
-                   : Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.18)
+            color: rompe ? theme.ink : "transparent"
+            border.width: rompe ? 0 : 1
+            border.color: theme.ink_dim
             Text {
                 id: catLabel
                 anchors.centerIn: parent
-                text: root.activeCycle ? root.activeCycle.category : ""
-                color: parent.porInclude ? theme.danger : theme.warning
+                text: root.activeCycle ? root.activeCycle.etiqueta : ""
+                color: parent.rompe ? theme.canvas : theme.ink
                 font.pixelSize: theme.tiny
                 font.family: theme.ui
                 font.weight: Font.DemiBold
@@ -93,8 +87,9 @@ ColumnLayout {
         steps: {
             if (!root.activeCycle) return [];
             return root.activeCycle.edges.map(function(e) {
-                var via = e.byInclude && e.bySymbol ? "#include + símbolo"
-                        : e.byInclude ? "#include"
+                var palabra = root.activeCycle.palabra;
+                var via = e.byInclude && e.bySymbol ? palabra + " + símbolo"
+                        : e.byInclude ? palabra
                         : "símbolo";
                 return {
                     label: e.srcName + "  depende de  " + e.dstName
@@ -115,8 +110,8 @@ ColumnLayout {
         text: root.activeCycle
               ? (root.activeCycle.size + " archivos enredados entre sí: "
                  + "desde cualquiera de ellos se llega a cualquier otro"
-                 + (root.activeCycle.category === "circular de #include"
-                    ? ", así que no se puede entender —ni compilar— uno solo."
+                 + (root.activeCycle.rompe
+                    ? ", así que no se puede entender —ni " + (root.activeCycle.palabra === "import" ? "cargar" : "compilar") + "— uno solo."
                     : ". No rompe la compilación, pero sí el entendimiento: "
                       + "ninguno se explica sin los demás."))
               : ""

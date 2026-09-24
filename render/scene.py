@@ -55,6 +55,8 @@ class Node:
     detail: str = ""
     emphasis: Emphasis = Emphasis.NORMAL
     anchored: bool = False
+    #: Cuánto importa su nombre cuando no caben todos (negativo = por sus conexiones).
+    rank: float = -1.0
 
     @property
     def left(self) -> float:
@@ -127,6 +129,9 @@ class Label:
     max_size: float = 0.0
     #: Texto libre (títulos, cifras): su ancho crece con la letra en vez de recortarse.
     grow: bool = False
+    #: Título de mapa: se lee a cualquier zoom (tamaño de pantalla) y compite por sitio con los demás.
+    pantalla: bool = False
+    prioridad: float = 0.0
 
 
 @dataclass

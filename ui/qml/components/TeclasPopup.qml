@@ -12,7 +12,8 @@ Ventanita {
             ["/  ·  Ctrl+F", "buscar; ↑↓ recorren resultados, Intro vuelve al mapa"],
             ["Alt+← / Alt+→", "atrás / adelante en lo visitado"],
             ["1 … 7", "cambiar de vista"],
-            ["F  ·  + / −  ·  F11", "encajar, acercar/alejar, pantalla completa"] ] },
+            ["F  ·  + / −  ·  F11", "encajar, acercar/alejar, pantalla completa"],
+            ["L", "cómo se lee: qué es cada color y cada línea"] ] },
         { titulo: "EL ARCHIVO ELEGIDO", teclas: [
             ["Intro", "abrirlo en CODE con el proyecto"],
             ["Ctrl+E", "modificarlo en CODE, sólo ese archivo"],

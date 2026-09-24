@@ -20,7 +20,7 @@ Rectangle {
 
         Item {
             width: parent.width
-            height: panel.title ? 34 : 0
+            height: panel.title ? (theme.panel_head || 34) : 0
             visible: panel.title !== ""
 
             Text {
@@ -54,7 +54,7 @@ Rectangle {
         Item {
             id: body
             width: parent.width
-            height: parent.height - (panel.title ? 34 : 0)
+            height: parent.height - (panel.title ? (theme.panel_head || 34) : 0)
             clip: true
         }
     }

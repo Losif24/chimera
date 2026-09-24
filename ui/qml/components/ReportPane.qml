@@ -1,8 +1,5 @@
-// ReportPane.qml — el panel de la derecha: pestañas y texto copiable.
-//
-// La regla de la casa: cualquier cosa que se vea aquí se puede copiar.  Un
-// informe que sólo existe como píxeles se acaba reescribiendo a mano, y ahí es
-// donde se cuelan los errores.
+// ReportPane.qml — el panel de la derecha: pestañas e informe como documento.
+// Todo lo que se ve aquí se puede copiar: «Copiar informe» da el mismo informe en texto.
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
@@ -12,14 +9,11 @@ ColumnLayout {
     id: root
     spacing: 0
 
-    // Antes esto era un Flickable: lo que no cabía seguía ahí, sólo que fuera
-    // de la vista y sin ninguna pista de que hacía falta arrastrar para
-    // llegar a «Flujo» o «Crear». Ahora lo que no cabe se recoge en el botón
-    // de los tres puntos — se ve que hay más, y un clic basta para llegar.
+    // Las pestañas que no caben van al botón de los tres puntos: se ve que hay más.
     Item {
         id: tabStrip
         Layout.fillWidth: true
-        Layout.preferredHeight: 34
+        Layout.preferredHeight: theme.tab_h || 34
 
         property int visibleCount: tabRepeater.count
         readonly property bool overflowHasCurrent: {
@@ -38,9 +32,7 @@ ColumnLayout {
                 if (!each) { visibleCount = tabRepeater.count; return; }
                 total += each.width;
             }
-            // Caben todas: no hace falta reservar sitio para un botón que no
-            // va a aparecer. Reservarlo siempre cortaba una pestaña de más
-            // justo en el ancho por defecto, que es donde más se nota.
+            // Si caben todas no se reserva sitio al botón: cortaba una pestaña en el ancho por defecto.
             if (total <= width) { visibleCount = tabRepeater.count; return; }
 
             var reserve = overflowButton.width + 4;
@@ -174,9 +166,7 @@ ColumnLayout {
                 Layout.preferredHeight: 1
                 color: theme.border }
 
-    // El informe de siempre sigue explicando el porqué; esto enseña el
-    // cómo, un paso a la vez y con botones a la vista —nada que adivinar
-    // por teclado—. Ver StepWalker.qml.
+    // Encima del informe, el recorrido paso a paso (ver StepWalker.qml).
     ImpactWalker {
         Layout.fillWidth: true
         Layout.margins: theme.space_3
@@ -201,22 +191,18 @@ ColumnLayout {
         Layout.fillHeight: true
         visible: app.reportsPane.tab !== "ciclos"
         clip: true
-        contentWidth: body.width
+        contentWidth: width
         contentHeight: body.height
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}
-        ScrollBar.horizontal: ThinScrollBar {}
 
-        // El texto se reinicia arriba al cambiar de pestaña: seguir a media
-        // altura del informe anterior desorienta más que ayuda.
+        // Cada pestaña empieza arriba: seguir a media altura de la anterior desorienta.
         Connections {
             target: app.reportsPane
-            function onTabChanged() { scroller.contentY = 0; scroller.contentX = 0; }
+            function onTabChanged() { scroller.contentY = 0; }
         }
 
-        // El informe se rehace al ancho del panel.  `Math.floor` sobre el
-        // ancho de un carácter del tipo monoespaciado: es el número de columnas
-        // que caben de verdad, no una estimación.
+        // Columnas para la versión en texto (la que se copia), medidas con la letra fija.
         FontMetrics {
             id: metrics
             font.family: theme.mono
@@ -225,19 +211,24 @@ ColumnLayout {
         onWidthChanged: app.reportsPane.setColumns(
             Math.floor((width - theme.space_4 - 10) / metrics.averageCharacterWidth))
 
+        // Un documento, no un volcado de terminal: columnas de verdad y se ajusta al ancho del panel.
         TextEdit {
             id: body
-            padding: theme.space_3
-            text: app.reportsPane.text
+            width: scroller.width
+            leftPadding: theme.space_4
+            rightPadding: theme.space_4
+            topPadding: theme.space_4
+            bottomPadding: theme.space_5
+            text: app.reportsPane.html
             readOnly: true
             selectByMouse: true
             selectionColor: theme.accent
             selectedTextColor: theme.ink_inverse
             color: theme.ink_dim
             font.pixelSize: theme.body
-            font.family: theme.mono
-            textFormat: TextEdit.PlainText
-            wrapMode: TextEdit.NoWrap
+            font.family: theme.ui
+            textFormat: TextEdit.RichText
+            wrapMode: TextEdit.Wrap
         }
     }
 
@@ -251,10 +242,7 @@ ColumnLayout {
         Layout.margins: theme.space_2
         spacing: theme.space_2
 
-        // Con el panel al mínimo (340px) los tres botones con texto no caben
-        // sin apretarse; por debajo de este ancho se quedan en icono y
-        // tooltip, igual que ya hacen «Atrás»/«Adelante» en el panel de la
-        // izquierda.
+        // Por debajo de 420 px los botones se quedan en icono y tooltip.
         readonly property bool compact: width < 420
 
         IconButton {

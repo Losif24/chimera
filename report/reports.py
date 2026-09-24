@@ -45,6 +45,15 @@ def num(value: int) -> str:
     return f"{value:,}".replace(",", ".")
 
 
+def que_es(doc: str, nombre: str, tope: int) -> str:
+    """La primera frase de la descripción, sin el «main.py — » del principio (cortar en «.» dejaba «main»)."""
+    texto = (doc or "").strip()
+    if texto.startswith(nombre) and " — " in texto[:len(nombre) + 4]:
+        texto = texto.split(" — ", 1)[1]
+    frase = texto.split(". ")[0].rstrip(".")
+    return frase if len(frase) <= tope else frase[:tope - 1].rstrip() + "…"
+
+
 def _pct(value: float) -> str:
     return f"{value * 100:.0f} %"
 
@@ -82,7 +91,7 @@ def overview_report(view: ProjectView) -> Document:
             if row is None:
                 continue
             rows.append([row.name, row.role.value, row.layer,
-                         (row.doc or "").split(".")[0][:70]])
+                         que_es(row.doc, row.name, 70)])
         arranque.add(Table(["arranca", "papel", "capa", "qué es"], rows,
                            empty="(no pone en marcha nada del proyecto)"))
 
@@ -115,28 +124,29 @@ def _add_warnings(section, view: ProjectView) -> None:
     if o.cycles:
         any_warning = True
         biggest = view.graph.cycles[0]
+        grupos = "1 grupo" if o.cycles == 1 else f"{o.cycles} grupos"
+        cuantos = "" if o.cycles == 1 else f", {o.cyclic_files} archivos en total. El mayor tiene {biggest.size}"
         section.add(Note(
-            f"{o.cycles} grupos de archivos enredados entre sí, "
-            f"{o.cyclic_files} archivos en total. El mayor tiene "
-            f"{biggest.size}: ninguno de ellos se puede entender ni compilar "
-            f"sin los demás.", tone="danger" if biggest.size > 2 else "warning"))
+            f"{grupos} de archivos enredados entre sí{cuantos}: ninguno de ellos se puede "
+            f"entender ni compilar sin los demás.", tone="danger" if biggest.size > 2 else "warning"))
     if view.architecture.violations:
         any_warning = True
+        n = len(view.architecture.violations)
         section.add(Note(
-            f"{len(view.architecture.violations)} dependencias van contra la "
+            ("1 dependencia va" if n == 1 else f"{n} dependencias van") + " contra la "
             f"arquitectura: una capa de abajo tirando de una de arriba.",
             tone="warning"))
     if o.orphans:
         any_warning = True
         section.add(Note(
-            f"{o.orphans} archivos que nadie importa, nadie usa y nadie nombra. "
-            f"No son borrables sin mirar —a un arranque no lo llama nadie— pero "
-            f"merecen un vistazo.", tone="info"))
+            ("1 archivo que nadie importa" if o.orphans == 1 else f"{o.orphans} archivos que nadie importa")
+            + ", nadie usa y nadie nombra. No son borrables sin mirar —a un arranque no lo llama "
+            "nadie— pero merecen un vistazo.", tone="info"))
     if o.giants:
         any_warning = True
         section.add(Note(
-            f"{o.giants} archivos pasan de las mil quinientas líneas. Ya no se "
-            f"leen de una sentada.", tone="info"))
+            ("1 archivo pasa" if o.giants == 1 else f"{o.giants} archivos pasan")
+            + " de las mil quinientas líneas. Ya no se leen de una sentada.", tone="info"))
     if not any_warning:
         section.add(Note("Sin ciclos, sin violaciones de capas y sin restos "
                          "sueltos.", tone="good"))
@@ -507,10 +517,16 @@ def cycles_report(view: ProjectView) -> Document:
     return doc
 
 
+def palabra_enlace(view: ProjectView, members) -> str:
+    """Cómo se llama el enlace que rompe: «#include» en C, C++ y C#; «import» en lo demás."""
+    langs = {view.by_path[m].lang for m in members if m in view.by_path}
+    return "#include" if langs & {"C/C++", "C#"} else "import"
+
+
 def _add_cycles(doc: Document, view: ProjectView) -> None:
     cycles = view.graph.cycles
     section = doc.section(
-        f"Archivos enredados entre sí  ({len(cycles)} grupos)",
+        "Archivos enredados entre sí  (" + ("1 grupo" if len(cycles) == 1 else f"{len(cycles)} grupos") + ")",
         "Un grupo donde desde cualquier archivo se llega a cualquier otro. No "
         "se puede compilar por separado, ni entender por separado, ni sacar uno "
         "sin arrastrar a los demás.")
@@ -519,15 +535,17 @@ def _add_cycles(doc: Document, view: ProjectView) -> None:
         return
     for cycle in cycles[:8]:
         title = ("Pareja" if cycle.is_pair else f"Grupo de {cycle.size}")
-        item = doc.section(f"{title}  ·  {cycle.category}", level=2)
+        palabra = palabra_enlace(view, cycle.members)
+        item = doc.section(f"{title}  ·  {cycle.category.replace('#include', palabra)}", level=2)
         if cycle.category == "circular de #include":
-            item.add(Note("Se rompe al compilar: un `#include` de vuelta.",
-                          tone="danger"))
+            item.add(Note("Se rompe al compilar: un `#include` de vuelta." if palabra == "#include" else
+                          "Puede romperse al cargar: un `import` de vuelta, y el primero en cargarse "
+                          "encuentra al otro a medio hacer.", tone="danger"))
         else:
-            item.add(Note("No hay `#include` de vuelta —esto compila—, pero "
-                          "por símbolos (qué usa a qué por dentro) el círculo "
-                          "se cierra igual. Es acoplamiento de diseño, no un "
-                          "error de compilación.", tone="warning"))
+            item.add(Note(f"No hay `{palabra}` de vuelta —esto "
+                          f"{'compila' if palabra == '#include' else 'carga'}—, pero por símbolos (qué usa "
+                          "a qué por dentro) el círculo se cierra igual. Es acoplamiento de diseño, no un "
+                          "error.", tone="warning"))
         item.add(Bullets(list(cycle.members), limit=20))
         if cycle.is_pair:
             a, b = cycle.members
@@ -657,7 +675,7 @@ def readme(view: ProjectView) -> Document:
     piezas.add(Table(
         ["archivo", "dependen de él", "depende de", "líneas", "papel", "qué es"],
         [[h.path, str(h.fan_in), str(h.fan_out), num(h.lines), h.role.value,
-          (view.by_path[h.path].doc or "").split(".")[0][:80]]
+          que_es(view.by_path[h.path].doc, view.by_path[h.path].name, 80)]
          for h in view.hotspots if h.path in view.by_path],
         align=["left", "right", "right", "right", "left", "left"]))
 

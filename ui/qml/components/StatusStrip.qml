@@ -8,7 +8,7 @@ Rectangle {
     property string note: ""
     property bool busy: false
 
-    height: 26
+    height: theme.status_h || 26
     color: theme.background
 
     Rectangle { width: parent.width; height: 1; color: theme.border }
@@ -43,8 +43,8 @@ Rectangle {
         Text {
             text: strip.message
             color: theme.ink_faint
-            font.pixelSize: theme.tiny
-            font.family: theme.mono
+            font.pixelSize: theme.small
+            font.family: theme.ui
             elide: Text.ElideRight
             width: Math.min(implicitWidth, parent.width - 20)
             anchors.verticalCenter: parent.verticalCenter

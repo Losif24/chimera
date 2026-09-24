@@ -24,13 +24,16 @@ Button {
 
     //: Con `theme.invert`, lo principal y lo encendido son un bloque macizo de acento con tinta inversa.
     readonly property bool solid: theme.invert === true && !danger && (accent || (active && !quiet))
+    //: En blanco y negro lo peligroso no va en rojo: se reconoce porque pide confirmación antes.
+    readonly property bool rojo: danger && theme.invert !== true
 
-    readonly property color edge: danger ? theme.danger
+    readonly property color edge: rojo ? theme.danger
+                                : danger ? (hovered ? theme.ink_dim : theme.border_strong)
                                 : (accent || active) ? theme.accent
                                 : (hovered ? theme.border_strong : theme.border)
     readonly property color ink: !enabled ? theme.ink_faint
                                : solid ? theme.ink_inverse
-                               : danger ? theme.danger
+                               : rojo ? theme.danger
                                : (accent || active) ? theme.accent
                                : (hovered ? theme.ink : theme.ink_dim)
 
@@ -39,8 +42,8 @@ Button {
                                     || hovered || down
 
     background: Rectangle {
-        implicitWidth: 30
-        implicitHeight: 30
+        implicitWidth: theme.control_h || 30
+        implicitHeight: theme.control_h || 30
         radius: theme.radius
         color: control.solid ? (control.down ? Qt.darker(theme.accent, 1.25)
                                 : control.hovered ? Qt.darker(theme.accent, 1.1) : theme.accent)

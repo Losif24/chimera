@@ -17,8 +17,8 @@ import unittest
 from chimera.core.model import EdgeKind
 from chimera.render import ColorScheme
 from chimera.render.layout import CARD_H, CARD_W, concept_map, layers, neighbourhood
-from chimera.render.painter import (FLOOR_SCALE, MAX_SCALE, MIN_SCALE,
-                                   PIXEL_BUDGET, best_scale)
+from chimera.render.painter import (CLIPBOARD_BUDGET, CLIPBOARD_MAX_SIDE, MAX_SCALE,
+                                   PIXEL_BUDGET, PNG_MAX_SIDE, best_scale)
 from chimera.render.theme import THEME
 
 from .util import ProyectoTemporal
@@ -228,25 +228,28 @@ class Resolucion(unittest.TestCase):
         self.assertEqual(best_scale(400, 200), MAX_SCALE)
 
     def test_un_dibujo_grande_baja_hasta_caber(self):
-        # 8244×7990 es lo que mide de verdad la «rama completa» de
-        # TradingTuff (304 archivos) — el caso que dejó al descubierto que
-        # el techo viejo (40 millones) ni siquiera llegaba a `MIN_SCALE` y
-        # exportaba sin supermuestreo ninguno, pese a pedir «legible al
-        # hacer zoom». Con cualquier lado por debajo de esto el resultado
-        # se clava en `MAX_SCALE` — ver `test_un_dibujo_pequeño_sale_al_maximo`.
+        # 8244×7990 mide la «rama completa» de TradingTuff: el PNG tiene que abrirse en cualquier visor.
         lado = 8244
         escala = best_scale(lado, lado)
         self.assertLess(escala, MAX_SCALE)
-        self.assertGreaterEqual(escala, MIN_SCALE)
-        self.assertLessEqual(((lado + 80) * escala) ** 2, PIXEL_BUDGET * 1.05)
+        self.assertLessEqual(((lado + 80) * escala) ** 2, PIXEL_BUDGET * 1.001)
+        self.assertLessEqual((lado + 80) * escala, PNG_MAX_SIDE)
 
-    def test_un_dibujo_desmedido_baja_del_minimo_antes_que_reventar(self):
-        """Medio giga de memoria para una imagen que no abre nadie, no."""
-        self.assertLess(best_scale(20000, 20000), MIN_SCALE)
-        self.assertGreaterEqual(best_scale(20000, 20000), FLOOR_SCALE)
+    def test_el_portapapeles_nunca_pasa_de_lo_que_windows_pega(self):
+        """La rama de chimera (3166×3154) se copiaba a 12 982 px de lado, 640 MB: se pegaba vacía."""
+        for ancho, alto in ((3166, 3154), (3360, 937), (20000, 400)):
+            escala = best_scale(ancho, alto, budget=CLIPBOARD_BUDGET, max_side=CLIPBOARD_MAX_SIDE)
+            lados = ((ancho + 80) * escala, (alto + 80) * escala)
+            self.assertLessEqual(lados[0] * lados[1], CLIPBOARD_BUDGET * 1.001)
+            self.assertLessEqual(max(lados), CLIPBOARD_MAX_SIDE + 1)
+        self.assertGreater(best_scale(3166, 3154, budget=CLIPBOARD_BUDGET, max_side=CLIPBOARD_MAX_SIDE), 1.2)
 
-    def test_nunca_por_debajo_del_tamaño_real(self):
-        self.assertEqual(best_scale(1e6, 1e6), FLOOR_SCALE)
+    def test_un_dibujo_desmedido_baja_de_1x_sin_pasarse(self):
+        """Por debajo de 1× el pintor dibuja como a ese zoom: teselas y nombres que no se pisan."""
+        escala = best_scale(1e6, 1e6)
+        self.assertLess(escala, 1.0)
+        self.assertGreater(escala, 0.0)
+        self.assertLessEqual(((1e6 + 80) * escala) ** 2, PIXEL_BUDGET * 1.001)
 
 
 if __name__ == "__main__":

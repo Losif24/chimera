@@ -109,7 +109,8 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
         scene.labels.append(Label(
             text=(name.upper() if name else "(RAÍZ)"), x=cx, y=label_y,
             color=colour, size=THEME.typography.small, bold=True,
-            align="center", max_width=width, grow=not members))
+            align="center", max_width=width, grow=not members,
+            pantalla=True, prioridad=float(len(members))))
         scene.zones.append((name, left - 18, top - 48, left + width + 18, top + height + 48))
 
         for i, row in enumerate(members):
@@ -366,11 +367,13 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
             scene.labels.append(Label(
                 text=name.upper() if name else "(RAÍZ)", x=x + band / 2, y=top + cab.title_y,
                 color=colour, size=THEME.typography.medium, bold=True, align="center",
-                max_width=column_width + holgura, max_size=cab.title_size))
+                max_width=column_width + holgura, max_size=cab.title_size,
+                pantalla=True, prioridad=1000.0 + len(members)))
             scene.labels.append(Label(
                 text=files_text(len(members)), x=x + band / 2, y=top + cab.count_y,
                 color=THEME.palette.ink_faint, size=THEME.typography.tiny,
-                align="center", max_width=column_width + holgura, max_size=cab.count_size))
+                align="center", max_width=column_width + holgura, max_size=cab.count_size,
+                pantalla=True, prioridad=float(len(members))))
 
             for index, row in enumerate(members):
                 strip, slot = divmod(index, rows_each)
@@ -726,7 +729,7 @@ def _place(view: ProjectView, painter: ColorScheme, scene: Scene, node: FolderNo
                 path=row.path, label=row.name, x=bx + bw / 2, y=by + bh / 2,
                 color=painter.of(row.path), shape=NodeShape.CARD,
                 width=max(2.0, bw - 2), height=max(2.0, bh - 2),
-                group=row.folder, role=row.role.value,
+                group=row.folder, role=row.role.value, rank=float(row.lines),
                 detail=f"{row.lines} líneas · {row.role.value}"))
 
 

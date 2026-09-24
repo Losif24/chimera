@@ -1,19 +1,5 @@
-// ThemePresetsDialog.qml — presets de color de la interfaz, guardados por
-// quien use el programa.
-//
-// Sólo toca lo que `Palette` llama «significado» —acento, acento
-// secundario, positivo, info, peligro, aviso, aristas apagadas—: la
-// escala negra/blanca (fondo, superficies, bordes, tinta) no es un campo
-// de preset, se queda fija siempre — pedido tal cual, «todo debe estar en
-// negro». `accent_soft` tampoco se pide aquí: `app.saveThemePreset` lo
-// deriva solo de `accent` con transparencia, así que ningún preset deja
-// el halo de un ámbar viejo detrás de un acento nuevo.
-//
-// Cambiar un color aquí se ve al instante en TODA la ventana —incluida
-// ésta misma—, porque `theme` es una única propiedad de contexto que
-// `app.applyThemePreset`/`saveThemePreset`/`previewThemeColors` reescriben
-// entera del lado de Python; este diálogo no relee nada por su cuenta,
-// sólo pide y muestra lo que ya cambió.
+// ThemePresetsDialog.qml — apariencia de ANÁLISIS: tamaño, densidad y presets de color.
+// Sólo los colores de «significado» son de preset; la escala negra y blanca no se toca.
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -23,7 +9,7 @@ Dialog {
     anchors.centerIn: Overlay.overlay
     modal: true
     width: 480
-    title: "Tema de la interfaz"
+    title: "Apariencia"
     header: CabeceraDialogo { texto: root.title }
     padding: theme.space_3
 
@@ -40,11 +26,17 @@ Dialog {
     })
 
     property var presetNames: []
+    property string escala: ""
+    property string escalaActual: ""
+    property string densidad: ""
     property string selected: ""
     property var workingColors: ({})
     readonly property bool isBuiltin: root.selected === app.defaultThemePresetName
 
     function reload() {
+        root.escala = app.escalaGuardada();
+        root.escalaActual = app.escalaActual();
+        root.densidad = app.densidad();
         root.presetNames = app.themePresetNames();
         root.selected = app.currentThemePresetName();
         root.workingColors = app.themePresetColors(root.selected);
@@ -80,6 +72,72 @@ Dialog {
 
     contentItem: ColumnLayout {
         spacing: theme.space_3
+
+        // ── tamaño y densidad ───────────────────────────────────────────
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Text {
+                text: "Tamaño de la interfaz"
+                color: theme.ink_dim
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+            Row {
+                spacing: 6
+                Repeater {
+                    model: [["0.9", "90 %"], ["1", "100 %"], ["1.1", "110 %"], ["1.25", "125 %"]]
+                    delegate: Pill {
+                        required property var modelData
+                        label: modelData[1]
+                        checked: root.escala === modelData[0]
+                        onToggled: { app.setEscala(modelData[0]); root.escala = modelData[0]; }
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: root.escala === root.escalaActual
+                      ? "Agranda o reduce todo por igual, mapa incluido."
+                      : "Se aplica al volver a abrir ANÁLISIS."
+                wrapMode: Text.WordWrap
+                color: root.escala === root.escalaActual ? theme.ink_faint : theme.ink
+                font.pixelSize: theme.tiny
+                font.family: theme.ui
+            }
+            Text {
+                Layout.topMargin: 4
+                text: "Densidad"
+                color: theme.ink_dim
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+            Row {
+                spacing: 6
+                Pill {
+                    label: "Compacta"
+                    checked: root.densidad === "compacta"
+                    onToggled: { app.setDensidad("compacta"); root.densidad = "compacta"; }
+                }
+                Pill {
+                    label: "Cómoda"
+                    checked: root.densidad === "comoda"
+                    onToggled: { app.setDensidad("comoda"); root.densidad = "comoda"; }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "Compacta deja más sitio al mapa; la letra no cambia. Se ve al instante."
+                wrapMode: Text.WordWrap
+                color: theme.ink_faint
+                font.pixelSize: theme.tiny
+                font.family: theme.ui
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: theme.border }
 
         // ── lista de presets ────────────────────────────────────────────
         ColumnLayout {

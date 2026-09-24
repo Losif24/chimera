@@ -17,9 +17,9 @@ Rectangle {
                                : checked ? theme.accent
                                : mouse.containsMouse ? theme.ink : theme.ink_dim
 
-    implicitHeight: 26
+    implicitHeight: theme.pill_h || 26
     implicitWidth: row.implicitWidth + 20
-    radius: 13
+    radius: height / 2
     color: solid ? (mouse.containsMouse ? Qt.darker(theme.accent, 1.1) : theme.accent)
          : checked ? theme.accent_soft
          : mouse.containsMouse ? theme.raised : "transparent"

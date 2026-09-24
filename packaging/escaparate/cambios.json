@@ -125,5 +125,25 @@
   ],
   "1.8.0": [
     "Cambios en Chimera Analisis"
+  ],
+  "1.9.0": [
+    "Trabajar con archivos y teclado",
+    "Teclado: flechas para moverse por el mapa, Intro abre en CODE, Mayús+F10 abre el menú, F2 renombra, Ctrl+E modifica solo ese archivo, Ctrl+M mueve, Ctrl+D duplica, Ctrl+N archivo nuevo, Ctrl+Mayús+N carpeta nueva, Supr a la Papelera (pregunta antes), Ctrl+X / Ctrl+V cortar y pegar, F1 lista de teclas.",
+    "Carpetas nuevas: anidadas (\"a/b\"), creables desde el diálogo de mover con una ruta que no existe. Las carpetas vacías salen en Rama como un bloque donde soltar archivos.",
+    "Búsqueda: ↑↓ recorren resultados; Intro o Esc devuelven el teclado al mapa.",
+    "Nombres legibles y copiar imagen",
+    "Nombres a 11–14 px en pantalla a cualquier zoom. Si no caben en la tarjeta, salen en una etiqueta que no pisa a otra. Si tampoco caben todos, se quedan los más conectados.",
+    "Títulos de carpeta y capa nunca bajan de 11 px.",
+    "\"Copiar imagen\" se pegaba vacía (12 982 × 12 937 px, unos 640 MB). Ahora ≤ 24 MP y 8192 px de lado. Los PNG guardados ≤ 56 MP.",
+    "Pasar el ratón cuesta menos de 1 ms (lo fijo se guarda por zoom).",
+    "Pulido general",
+    "Informes como documento (report/html.py): cifras en fichas, tablas por columnas, avisos por peso. \"Copiar informe\" sigue dando texto.",
+    "Fallo de fuente: \"Cascadia Mono, Consolas, monospace\" caía a Arial en QML. bridge.para_qml la resuelve a una fuente instalada.",
+    "Descripciones: docstrings de módulo de varias líneas, sin comillas \"\"\" sobrantes; \"qué es\" ya no se corta en \"main.py\". Hace falta Reindexar para verlo.",
+    "Ciclos: \"import\" en vez de \"#include\" fuera de C/C++/C#; chip sin color.",
+    "Lista de archivos con su carpeta en gris; \"muy usado\" en negrita.",
+    "Leyenda \"cómo se lee\" (pastilla o tecla L).",
+    "Papelera sin rojo en ANÁLISIS (CODE lo conserva); plurales corregidos.Archivos",
+    "Report/html.py (nuevo), report/reports.py, core/scan/source.py, render/painter.py, render/scene.py, render/layout.py, ui/bridge.py, ui/app.py, ui/archivos_proyecto.py, ui/graphitem.py, ui/qml/Main.qml, ui/qml/components/{ReportPane, Leyenda (nuevo), GraphCanvas, FileList, FilterField, CyclesExplorer, IconButton, StatusStrip, TeclasPopup, InspectorCard, MoverPopup, NuevoPopup, ConfirmarPopup}.qml, pruebas/{test_informe_html (nuevo), test_lienzo, test_dibujo, test_biblioteca}.py"
   ]
 }

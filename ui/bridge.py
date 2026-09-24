@@ -40,9 +40,11 @@ from ..core.scan.walker import walk
 from ..core.store import Repository, registry
 from ..render import ColorScheme
 from ..render.layout import LAYOUTS, RESPONSIVE, concept_map, layers, neighbourhood
-from ..render.painter import LANG_ICONS, _LANG_ICON_DIR, render_to_image
+from ..render.painter import (CLIPBOARD_BUDGET, CLIPBOARD_MAX_SIDE, LANG_ICONS, _LANG_ICON_DIR,
+                              render_to_image)
 from ..render.theme import ROLE_COLORS, SINTAXIS_CODE, THEME, with_alpha
 from ..report import as_markdown, as_text, reports
+from ..report.html import HtmlRenderer
 from . import archivos_proyecto as archivos
 from . import git_lineas, ipc, reemplazar
 from .models import FileListModel, role_options
@@ -867,9 +869,10 @@ class GraphBridge(QObject):
         if not path:
             summary = view.overview
             entry = view.entry
-            return (f"{summary.files} archivos · {view.graph.edge_count} "
-                    f"dependencias · {summary.cycles} ciclos · arranque en "
-                    f"{entry.name if entry else '—'}")
+            ciclos = "sin ciclos" if not summary.cycles else (
+                "1 ciclo" if summary.cycles == 1 else f"{summary.cycles} ciclos")
+            return (f"{reports.num(summary.files)} archivos · {reports.num(view.graph.edge_count)} "
+                    f"dependencias · {ciclos} · arranque en {entry.name if entry else '—'}")
         row = view.by_path.get(path)
         if row is None:
             return ""
@@ -884,13 +887,18 @@ class GraphBridge(QObject):
         return "   ·   ".join(pieces)
 
     # ── exportar ────────────────────────────────────────────────────────────
-    @Slot(result=bool)
-    def copyImage(self) -> bool:
+    @Slot(result=str)
+    def copyImage(self) -> str:
+        """La vista entera al portapapeles, del tamaño que Windows sí pega; devuelve «ancho × alto px» o ""."""
         scene = self._export_scene()
         if scene is None:
-            return False
-        QGuiApplication.clipboard().setImage(render_to_image(scene, alpha=False))
-        return True
+            return ""
+        image = render_to_image(scene, alpha=False, budget=CLIPBOARD_BUDGET, max_side=CLIPBOARD_MAX_SIDE)
+        if image.isNull():
+            return ""
+        image.setDevicePixelRatio(1.0)
+        QGuiApplication.clipboard().setImage(image)
+        return f"{image.width()} × {image.height()} px"
 
     @Slot(str, result=str)
     def savePng(self, folder: str) -> str:
@@ -927,6 +935,9 @@ class ReportsBridge(QObject):
         self._tab = "resumen"
         self._columns = 96
         self._cache: dict[tuple[str, str, int], str] = {}
+        self._cache_html: dict[tuple[str, str], str] = {}
+        #: Los colores con que se pinta el HTML: los de la ventana, preset incluido.
+        self._tema: dict | None = None
         graph.selectionChanged.connect(self._invalidate_file_tabs)
         session.changed.connect(self._invalidate_all)
 
@@ -939,6 +950,17 @@ class ReportsBridge(QObject):
         return self._render(self._tab)
 
     text = Property(str, _get_text, notify=textChanged)
+
+    def _get_html(self) -> str:
+        return self._render_html(self._tab)
+
+    #: El mismo informe como documento: tablas de verdad y avisos por peso. Copiar sigue dando `text`.
+    html = Property(str, _get_html, notify=textChanged)
+
+    def set_tema(self, tema: dict) -> None:
+        self._tema = dict(tema)
+        self._cache_html.clear()
+        self.textChanged.emit()
 
     @Slot(str)
     def setTab(self, tab: str) -> None:
@@ -967,14 +989,16 @@ class ReportsBridge(QObject):
 
     @Slot(str)
     def _invalidate_file_tabs(self, _path: str) -> None:
-        for key in list(self._cache):
-            if key[0] in NEEDS_FILE:
-                del self._cache[key]
+        for cache in (self._cache, self._cache_html):
+            for key in list(cache):
+                if key[0] in NEEDS_FILE:
+                    del cache[key]
         self.textChanged.emit()
 
     @Slot()
     def _invalidate_all(self) -> None:
         self._cache.clear()
+        self._cache_html.clear()
         self.textChanged.emit()
 
     def _render(self, tab: str) -> str:
@@ -991,6 +1015,21 @@ class ReportsBridge(QObject):
         text = as_text(self._build(view, tab, path), width=self._columns)
         self._cache[key] = text
         return text
+
+    def _render_html(self, tab: str) -> str:
+        tema = self._tema or para_qml(THEME.as_dict())
+        view = self._session.view
+        if view is None:
+            return _vacio_html(tema, "Ningún proyecto abierto", "Añade uno con «Añadir proyecto», arriba.")
+        path = self._graph.selected
+        if tab in NEEDS_FILE and not path:
+            etiqueta = {t["id"]: t["label"] for t in TABS}.get(tab, tab)
+            return _vacio_html(tema, etiqueta, "Elige un archivo en la lista o en el mapa para ver este informe.")
+        key = (tab, path if tab in NEEDS_FILE else "")
+        cached = self._cache_html.get(key)
+        if cached is None:
+            cached = self._cache_html[key] = HtmlRenderer(tema).render(self._build(view, tab, path))
+        return cached
 
     def _build(self, view: ProjectView, tab: str, path: str):
         if tab == "resumen":
@@ -1228,6 +1267,45 @@ def _default_preset_colors() -> dict[str, str]:
     return {field: getattr(THEME.palette, field) for field in _PRESET_FIELDS}
 
 
+#: Alto de las piezas por densidad. «cómoda» son las de siempre (CODE y el launcher no cambian).
+DENSIDADES: dict[str, dict[str, int]] = {
+    "comoda": {"control_h": 30, "pill_h": 26, "row_h": 26, "tab_h": 34, "bar_h": 48,
+               "status_h": 26, "mode_h": 28, "panel_head": 34, "field_h": 32},
+    "compacta": {"control_h": 26, "pill_h": 22, "row_h": 23, "tab_h": 30, "bar_h": 40,
+                 "status_h": 22, "mode_h": 26, "panel_head": 30, "field_h": 28},
+}
+#: Tamaños de toda la interfaz de ANÁLISIS; se aplican al volver a abrirla.
+ESCALAS = ("0.9", "1", "1.1", "1.25")
+
+
+#: La escala con la que arrancó el proceso; la pone `app.run` antes de crear la aplicación.
+ESCALA_ARRANQUE = ["1"]
+
+
+def escala_guardada() -> str:
+    """La escala elegida para ANÁLISIS ("1" si no hay otra válida)."""
+    valor = str(_load_analisis_prefs().get("escala", "1"))
+    return valor if valor in ESCALAS else "1"
+
+
+def para_qml(tema: dict) -> dict:
+    """El tema listo para QML: «Cascadia Mono, Consolas, …» se queda en la primera instalada.
+
+    QML no reparte la lista como QFont: la toma como un nombre que no existe y cae a Arial."""
+    datos = dict(tema)
+    instaladas = set(QFontDatabase.families())
+    for clave in ("ui", "mono"):
+        lista = str(datos.get(clave, ""))
+        elegida = next((f.strip() for f in lista.split(",") if f.strip() in instaladas), "")
+        if not elegida:
+            fija = QFontDatabase.FixedFont if clave == "mono" else QFontDatabase.GeneralFont
+            elegida = QFontDatabase.systemFont(fija).family()
+        datos[clave] = elegida
+    for clave, valor in DENSIDADES["comoda"].items():
+        datos.setdefault(clave, valor)
+    return datos
+
+
 def _load_theme_state() -> dict:
     empty = {"active": "", "presets": {}}
     if not _THEME_PRESETS_FILE.exists():
@@ -1276,6 +1354,9 @@ class Bridge(QObject):
         #: `None` hasta que `app.py` lo entrega, justo después de crear el
         #: motor y antes de cargar `Main.qml`.
         self._qml_context = None
+        #: Densidad de la ventana: sólo ANÁLISIS la cambia; CODE se queda en «cómoda».
+        self._densidad = "comoda"
+        self._tema_crudo: dict | None = None
         #: Lo escaneado del disco para el panel ESQUEMA — ver
         #: `_scanned_symbols`.
         self._symbol_scans: dict[tuple, list] = {}
@@ -1289,7 +1370,7 @@ class Bridge(QObject):
     graph = Property(QObject, lambda self: self._graph, constant=True)
     reportsPane = Property(QObject, lambda self: self._reports, constant=True)
     files = Property(QObject, lambda self: self._files, constant=True)
-    theme = Property("QVariantMap", lambda self: THEME.as_dict(), constant=True)
+    theme = Property("QVariantMap", lambda self: para_qml(THEME.as_dict()), constant=True)
     modes = Property("QVariantList", lambda self: MODES, constant=True)
     tabs = Property("QVariantList", lambda self: TABS, constant=True)
     roles = Property("QVariantList", lambda self: role_options(), constant=True)
@@ -1818,15 +1899,53 @@ class Bridge(QObject):
     def usar_tema(self, base: dict) -> None:
         """El tema de esta ventana (CODE tiene el suyo): los presets van encima."""
         self._theme_base = dict(base)
-        if self._qml_context is not None:
-            self._qml_context.setContextProperty("theme", dict(base))
+        self._poner_tema(base)
 
     def _apply_theme_dict(self, colors: dict[str, str]) -> None:
         merged = dict(getattr(self, "_theme_base", None) or THEME.as_dict())
         merged.update(colors)
         merged["accent_soft"] = with_alpha(colors.get("accent", THEME.palette.accent), 0.18)
+        self._poner_tema(merged)
+
+    def _poner_tema(self, tema: dict) -> None:
+        """El tema a QML y a los informes, con la fuente resuelta y las medidas de la densidad."""
+        self._tema_crudo = dict(tema)
+        listo = para_qml(tema)
+        listo.update(DENSIDADES[self._densidad])
+        self._reports.set_tema(listo)
         if self._qml_context is not None:
-            self._qml_context.setContextProperty("theme", merged)
+            self._qml_context.setContextProperty("theme", listo)
+
+    def usar_densidad(self, densidad: str) -> None:
+        """La de ANÁLISIS al montar la ventana (la guardada, o compacta la primera vez)."""
+        self._densidad = densidad if densidad in DENSIDADES else "compacta"
+        self._poner_tema(self._tema_crudo or THEME.as_dict())
+
+    @Slot(result=str)
+    def densidad(self) -> str:
+        return self._densidad
+
+    @Slot(str)
+    def setDensidad(self, densidad: str) -> None:
+        """Cambia en vivo: se reescribe el tema con las medidas nuevas."""
+        if densidad not in DENSIDADES or densidad == self._densidad:
+            return
+        self.setUiPref("densidad", densidad)
+        self.usar_densidad(densidad)
+
+    @Slot(result=str)
+    def escalaGuardada(self) -> str:
+        return escala_guardada()
+
+    @Slot(result=str)
+    def escalaActual(self) -> str:
+        """La escala con la que arrancó esta ventana (la guardada se aplica al volver a abrir)."""
+        return ESCALA_ARRANQUE[0]
+
+    @Slot(str)
+    def setEscala(self, valor: str) -> None:
+        if valor in ESCALAS:
+            self.setUiPref("escala", valor)
 
     def apply_saved_theme(self) -> None:
         """Al arrancar: si la última vez se dejó un preset puesto, se
@@ -2297,6 +2416,7 @@ class Bridge(QObject):
             return []
         out = []
         for cycle in view.graph.cycles:
+            palabra = reports.palabra_enlace(view, cycle.members)
             edges = []
             for (src, dst), kinds in zip(cycle.edges, cycle.kinds):
                 src_row, dst_row = view.by_path.get(src), view.by_path.get(dst)
@@ -2309,7 +2429,9 @@ class Bridge(QObject):
                     "bySymbol": EdgeKind.SYMBOL in kinds,
                 })
             out.append({"size": cycle.size, "members": list(cycle.members),
-                        "edges": edges, "category": cycle.category})
+                        "edges": edges, "category": cycle.category,
+                        "rompe": cycle.category == "circular de #include", "palabra": palabra,
+                        "etiqueta": cycle.category.replace("#include", palabra)})
         return out
 
     #: Un anillo puede traer cientos de archivos —el primero de un cimiento
@@ -2560,6 +2682,12 @@ def _local_path(url: str) -> Path | None:
     if url.startswith("file:"):
         return Path(QUrl(url).toLocalFile())
     return Path(url)
+
+
+def _vacio_html(tema: dict, titulo: str, pista: str) -> str:
+    """Un informe que aún no tiene de qué hablar: qué es y qué hacer, sin parecer un error."""
+    return (f'<p style="margin:0;font-size:{tema["large"] + 2}px;font-weight:600;color:{tema["ink"]}">'
+            f'{titulo}</p><p style="margin:8px 0 0 0;color:{tema["ink_faint"]};line-height:145%">{pista}</p>')
 
 
 def _placeholder(tab: str) -> str:

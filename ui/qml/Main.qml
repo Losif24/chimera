@@ -271,13 +271,17 @@ ApplicationWindow {
     Shortcut { sequences: ["-", "_"];    onActivated: canvas.zoomOut() }
     Shortcut { sequence: "Ctrl+S";       onActivated: canvas.askForPng() }
     Shortcut { sequence: "Ctrl+C";       onActivated: { app.reportsPane.copy(); flash("Informe copiado"); } }
-    Shortcut { sequence: "Ctrl+Shift+C"; onActivated: { app.graph.copyImage(); flash("Imagen copiada"); } }
+    Shortcut { sequence: "Ctrl+Shift+C"; onActivated: {
+                   var r = app.graph.copyImage();
+                   flash(r ? "Imagen copiada · " + r : "No se pudo copiar la imagen");
+               } }
     Shortcut { sequence: "Ctrl+Shift+F"; onActivated: { app.reportsPane.copyFlow(); flash("Flujo copiado"); } }
     Shortcut { sequence: "Ctrl+R";       onActivated: app.projects.reindex() }
     Shortcut { sequence: "Alt+Left";     onActivated: app.graph.back() }
     Shortcut { sequence: "Alt+Right";    onActivated: app.graph.forward() }
     Shortcut { sequence: "Ctrl+P";       onActivated: app.graph.toggleAnchor() }
     Shortcut { sequence: "I";            onActivated: window.alternarFicha() }
+    Shortcut { sequence: "L";            enabled: window.teclasLibres; onActivated: canvas.alternarLeyenda() }
     Shortcut { sequence: "F1";           onActivated: teclasPopup.open() }
     // Sobre el archivo elegido: renombrar, abrir sólo él en CODE, mover, duplicar, nuevo junto a él y Papelera.
     Shortcut { sequence: "F2";           enabled: window.teclasLibres && window.selected !== ""
@@ -354,7 +358,7 @@ ApplicationWindow {
 
                 // Colapsado a una tira de iconos; se recuerda el ancho de antes para devolverlo tal cual.
                 property bool collapsed: false
-                property real expandedWidth: 300
+                property real expandedWidth: 256
                 readonly property real railWidth: 52
 
                 // El ancho NUNCA se ata a `collapsed`: en el primer layout SplitView colapsaba solo a veces.
@@ -637,7 +641,7 @@ ApplicationWindow {
                 id: reportsPanel
                 visible: !window.graphFullscreen
                 property bool collapsed: false
-                property real expandedWidth: 520
+                property real expandedWidth: 420
                 readonly property real railWidth: 52
 
                 // Igual que en filesPanel: el ancho no se ata a `collapsed`.

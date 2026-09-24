@@ -61,21 +61,45 @@ ColumnLayout {
         onSoltado: root.soltarFoco()
     }
 
-    Flow {
+    // Los papeles en una fila: la rueda la desliza y el borde se desvanece si hay más a la derecha.
+    ListView {
+        id: papeles
         Layout.fillWidth: true
+        Layout.preferredHeight: theme.pill_h || 26
+        orientation: ListView.Horizontal
         spacing: 5
-
-        Repeater {
-            model: app.roles
-            Pill {
-                label: modelData.label === "todos los papeles" ? "todos"
-                                                               : modelData.label
-                dot: modelData.value ? modelData.color : "transparent"
-                checked: roleFilter === modelData.value
-                onToggled: {
-                    roleFilter = modelData.value;
-                    app.files.setRoleFilter(modelData.value);
-                }
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        model: app.roles
+        delegate: Pill {
+            required property var modelData
+            required property int index
+            label: modelData.label === "todos los papeles" ? "todos" : modelData.label
+            dot: modelData.value ? modelData.color : "transparent"
+            checked: roleFilter === modelData.value
+            onToggled: {
+                roleFilter = modelData.value;
+                app.files.setRoleFilter(modelData.value);
+                papeles.positionViewAtIndex(index, ListView.Contain);
+            }
+        }
+        WheelHandler {
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: function(evento) {
+                var paso = evento.angleDelta.y !== 0 ? evento.angleDelta.y : evento.angleDelta.x;
+                papeles.contentX = Math.max(0, Math.min(papeles.contentWidth - papeles.width,
+                                                        papeles.contentX - paso * 0.6));
+            }
+        }
+        Rectangle {
+            anchors.right: parent.right
+            width: 28
+            height: parent.height
+            visible: papeles.contentX + papeles.width < papeles.contentWidth - 2
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: Qt.alpha(theme.surface, 0) }
+                GradientStop { position: 1.0; color: theme.surface }
             }
         }
     }
@@ -113,7 +137,7 @@ ColumnLayout {
 
             delegate: Rectangle {
                 width: symbolList.width
-                height: 26
+                height: theme.row_h || 26
                 radius: theme.radius_small
                 color: symbolHover.containsMouse ? theme.raised : "transparent"
                 Behavior on color { ColorAnimation { duration: theme.fast } }
@@ -177,11 +201,9 @@ ColumnLayout {
 
         delegate: Rectangle {
             width: list.width
-            height: 26
+            height: theme.row_h || 26
             radius: theme.radius_small
-            // Ver la nota del árbol de archivos en `CodeEditor.qml`: con el
-            // fondo en negro puro, `theme.background` al pasar por encima es
-            // el mismo negro de debajo y el ratón no señalaba nada.
+            // `raised` y no `background`: sobre negro puro, el ratón no señalaba nada.
             color: model.path === root.selectedPath ? theme.raised
                  : hover.containsMouse ? theme.raised : "transparent"
             Behavior on color { ColorAnimation { duration: theme.fast } }
@@ -200,9 +222,9 @@ ColumnLayout {
                 id: nameText
                 anchors.left: parent.left
                 anchors.leftMargin: 12
-                anchors.right: fanIn.left
-                anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
+                // Ancho natural hasta donde quepa: detrás, en gris, su carpeta.
+                width: Math.min(implicitWidth, fanIn.x - 18 - x)
                 elide: Text.ElideMiddle
                 font.pixelSize: theme.body
                 font.family: theme.ui
@@ -210,8 +232,7 @@ ColumnLayout {
                                                               : Font.Normal
                 color: model.path === root.selectedPath ? theme.accent
                                                         : theme.ink_dim
-                // El trozo que encaja con lo buscado va en ámbar, sin fondo:
-                // un resalte macizo sobre una lista larga marea.
+                // Lo que encaja con lo buscado, en la tinta de acento y sin fondo: un resalte macizo marea.
                 text: {
                     if (model.matchStart < 0 || search.text === "")
                         return model.name;
@@ -225,15 +246,33 @@ ColumnLayout {
                 textFormat: Text.RichText
             }
 
+            // Tres «__init__.py» seguidos no se distinguen sin saber de qué carpeta es cada uno.
+            Text {
+                anchors.left: nameText.right
+                anchors.leftMargin: 7
+                anchors.right: fanIn.left
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                visible: model.folder !== "" && width > 24
+                text: model.folder === "(raíz)" ? "raíz" : model.folder + "/"
+                elide: Text.ElideLeft
+                color: theme.ink_faint
+                opacity: 0.8
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+
             Text {
                 id: fanIn
                 anchors.right: parent.right
                 anchors.rightMargin: 9
                 anchors.verticalCenter: parent.verticalCenter
                 text: model.fanIn > 0 ? model.fanIn : ""
-                color: model.fanIn >= 20 ? theme.warning : theme.ink_faint
+                // Muy usado (20 o más) se dice con peso, no con color.
+                color: model.fanIn >= 20 ? theme.ink : theme.ink_faint
                 font.pixelSize: theme.tiny
                 font.family: theme.mono
+                font.weight: model.fanIn >= 20 ? Font.Bold : Font.Normal
                 opacity: hover.containsMouse || model.path === root.selectedPath
                          ? 1 : 0.5
             }

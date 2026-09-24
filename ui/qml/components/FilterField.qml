@@ -18,7 +18,7 @@ Rectangle {
     signal navegar(int paso)
     signal soltado()
 
-    implicitHeight: compact ? 24 : 32
+    implicitHeight: compact ? 24 : (theme.field_h || 32)
     radius: compact ? theme.radius_small + 1 : theme.radius
     color: theme.background
     border.width: 1
