@@ -16,6 +16,8 @@ from .scene import (Emphasis, Frame, Label, Link, Node, NodeShape, Scene,
 from .theme import THEME, ROLE_COLORS, categorical_palette
 
 CARD_W, CARD_H = 172.0, 30.0
+VACIA_PISTA = "vacía"
+VACIA_MAX_W = 360.0
 CARD_HALF = (CARD_W / 2, CARD_H / 2)
 
 
@@ -56,8 +58,10 @@ HUB_RADIUS = 62.0          # el nudo del arranque, en el centro
 RING_MAX_BLOCKS = 8
 
 
-def concept_map(view: ProjectView, painter: ColorScheme) -> Scene:
-    """El arranque en el centro y una carpeta por bloque alrededor; lo que cruza de carpeta se enciende."""
+def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] | None = None) -> Scene:
+    """El arranque en el centro y una carpeta por bloque alrededor; lo que cruza de carpeta se enciende.
+
+    `vacias`: carpetas sin archivos (recién creadas), que salen como bloques vacíos donde soltar archivos."""
     scene = Scene(mode="rama")
     files = view.files
     if not files:
@@ -72,28 +76,41 @@ def concept_map(view: ProjectView, painter: ColorScheme) -> Scene:
             continue
         folders.setdefault(row.folder, []).append(row)
     order = sorted(folders)
+    # Los colores salen del orden de las carpetas con código: una vacía nueva no se los cambia a las demás.
+    huecas = sorted(set(vacias or ()) - set(folders))
 
     blocks = []
-    for name in order:
-        members = sorted(folders[name], key=lambda f: f.path)
+    for name in order + huecas:
+        members = sorted(folders.get(name, []), key=lambda f: f.path)
         cols = max(1, round(math.sqrt(len(members))))
-        rows = math.ceil(len(members) / cols)
+        rows = max(1, math.ceil(len(members) / cols))
         width = cols * CARD_W + (cols - 1) * ORBIT_GAP
         height = rows * CARD_H + (rows - 1) * ORBIT_GAP
+        if not members:
+            # Vacía: tan ancha como su ruta y alta como dos tarjetas, para soltar sin apuntar.
+            width = min(VACIA_MAX_W, max(CARD_W, text_width(name.upper(), THEME.typography.small, True)))
+            height = 2 * CARD_H + ORBIT_GAP
         # El círculo del bloque incluye su título arriba o abajo, para que ningún vecino lo pise.
         bubble = math.hypot(width, height + 106.0) / 2 + ORBIT_BLOCK_GAP / 6
         blocks.append((name, members, cols, width, height, bubble))
 
     sitios = _en_anillo(blocks) if len(blocks) <= RING_MAX_BLOCKS else _en_anillos(blocks)
     for (name, members, cols, width, height, bubble), (cx, cy) in zip(blocks, sitios):
-        colour = painter.group(name, order)
+        colour = painter.group(name, order) if members else THEME.palette.ink_faint
         left, top = cx - width / 2, cy - height / 2
+        if not members:
+            scene.frames.append(Frame(x=left, y=top, width=width, height=height,
+                                      color=THEME.palette.ink_faint, label=name, fill=0.04, dashed=True))
+            scene.labels.append(Label(
+                text=VACIA_PISTA, x=cx, y=cy, color=THEME.palette.ink_faint,
+                size=THEME.typography.tiny, align="center", max_width=width - 12, grow=True))
         # El título se aleja del centro: arriba en la mitad de arriba, abajo en la de abajo.
         label_y = top - 30 if cy < 0 else top + height + 30
         scene.labels.append(Label(
             text=(name.upper() if name else "(RAÍZ)"), x=cx, y=label_y,
             color=colour, size=THEME.typography.small, bold=True,
-            align="center", max_width=width))
+            align="center", max_width=width, grow=not members))
+        scene.zones.append((name, left - 18, top - 48, left + width + 18, top + height + 48))
 
         for i, row in enumerate(members):
             r, col = divmod(i, cols)
@@ -663,6 +680,7 @@ def weight_map(view: ProjectView, painter: ColorScheme, width: float = PESO_W,
     root = view.tree
     if not root.total_lines:
         return scene.index()
+    scene.zones.append(("", 0.0, 0.0, width, height))
     _place(view, painter, scene, root, 0.0, 0.0, width, height, depth=0)
     return scene.index()
 
@@ -700,6 +718,7 @@ def _place(view: ProjectView, painter: ColorScheme, scene: Scene, node: FolderNo
                     max_width=bw - 8, max_size=FOLDER_HEADER_H - 3.0))
             scene.frames.append(Frame(x=bx, y=by, width=bw, height=bh,
                                       color=colour, label=item.path, depth=depth))
+            scene.zones.append((item.path, bx, by, bx + bw, by + bh))
             _place(view, painter, scene, item, bx, by, bw, bh, depth + 1)
         else:
             row = view.by_path[item]

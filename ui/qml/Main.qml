@@ -25,23 +25,152 @@ ApplicationWindow {
     property string selected: app.graph.selected
     property string hovered: ""
     property string toast: ""
+    property string ultimoAviso: ""
     //: El grafo solo, sin paneles laterales (F11): no cambia el dibujo, sólo el sitio que le queda.
     property bool graphFullscreen: false
     //: La ficha flotante con descripción y motivo (tecla I); se recuerda entre sesiones.
     property bool fichaAmpliada: app.uiPref("fichaAmpliada") === "1"
+    //: Hasta cuándo (ms) los reindexados se deben a un cambio hecho aquí: no se anuncian.
+    property real cambioPropioHasta: 0
+    //: El archivo cortado con Ctrl+X, a la espera de un Ctrl+V en otra carpeta ("" si ninguno).
+    property string cortado: ""
+    // Las teclas del mapa (flechas, Intro, Supr…) sólo cuando no se escribe ni hay un diálogo o menú abierto.
+    readonly property bool escribiendo: activeFocusItem !== null && activeFocusItem.cursorPosition !== undefined
+    readonly property bool hayVentanita: fileMenu.opened || folderMenu.opened || moverPopup.opened
+                                         || nuevoPopup.opened || confirmar.opened || teclasPopup.opened
+                                         || filesModal.opened || reportsModal.opened
+    readonly property bool teclasLibres: !escribiendo && !hayVentanita && !inspector.renaming
 
     function alternarFicha() {
         window.fichaAmpliada = !window.fichaAmpliada;
         app.setUiPref("fichaAmpliada", window.fichaAmpliada ? "1" : "0");
     }
 
-    // La ficha del archivo elegido; en Vecindario no, porque su título ya lo dice y taparía el dibujo.
+    // La ficha del archivo elegido (compacta: también en Vecindario, que es desde donde se trabaja con él).
     function fichaDeLaSeleccion() {
-        return window.selected && app.graph.mode !== "vecindario" ? app.fileInfo(window.selected) : ({});
+        return window.selected ? app.fileInfo(window.selected) : ({});
     }
+
+    // ── trabajar con un archivo del proyecto sin salir de ANÁLISIS ─────────
+    function carpetaDe(path) {
+        var corte = path.lastIndexOf("/");
+        return corte >= 0 ? path.substring(0, corte) : "";
+    }
+    function acciones(path, item, x, y) {
+        if (!path) return;
+        fileMenu.path = path;
+        if (item) fileMenu.popup(item, Qt.point(x, y)); else fileMenu.popup();
+    }
+    //: «Modificar»: CODE con sólo ese archivo, sin el árbol del proyecto.
+    function abrirSolo(path) {
+        var ruta = app.filePath(path);
+        if (ruta) ipc.send("code", { cmd: "soloArchivo", path: ruta });
+    }
+    function copiarRuta(path, relativa) {
+        app.copyText(relativa ? path : app.filePath(path));
+        window.flash(relativa ? "Ruta relativa copiada" : "Ruta copiada");
+    }
+    function renombrar(path) {
+        if (!path) return;
+        if (window.selected !== path) app.graph.select(path);
+        window.hovered = "";
+        inspector.info = app.fileInfo(path);
+        inspector.empezarRenombre();
+    }
+    function confirmarRenombre(nombre) {
+        var info = inspector.info;
+        if (!nombre || nombre === info.name) { inspector.terminarRenombre(); return; }
+        var r = app.renameFile(info.path, nombre);
+        if (!r.ok) { inspector.error = r.error; return; }
+        window.marcarCambioPropio();
+        inspector.terminarRenombre();
+        inspector.info = Object.assign({}, info, { name: nombre });
+        window.flash("Renombrado: " + nombre);
+    }
+    function mover(path, carpeta) {
+        if (path) moverPopup.abrir(path, carpeta);
+    }
+    function confirmarMover(path, carpeta) {
+        var r = app.moveFile(path, carpeta);
+        if (!r.ok) { moverPopup.error = r.error; return; }
+        window.marcarCambioPropio();
+        if (window.cortado === path) window.cortado = "";
+        moverPopup.close();
+        window.flash("Movido a " + (carpeta === "" ? "la raíz" : carpeta + "/"));
+    }
+    function duplicar(path) {
+        var r = app.duplicateFile(path);
+        if (r.ok) window.marcarCambioPropio();
+        window.flash(r.ok ? "Duplicado: " + r.rel.split("/").pop() : r.error);
+    }
+    //: El nombre que se propone: la extensión de los vecinos (o la del archivo elegido).
+    function nuevoEn(carpeta, comoCarpeta) {
+        var ext = window.selected && window.selected.lastIndexOf(".") > 0
+                  ? window.selected.substring(window.selected.lastIndexOf(".")) : ".txt";
+        nuevoPopup.abrir(carpeta, "nuevo" + ext, !!comoCarpeta);
+    }
+    function crear(carpeta, nombre, esCarpeta, abrir) {
+        var r = app.createEntry(carpeta, nombre, esCarpeta);
+        if (!r.ok) { nuevoPopup.error = r.error; return; }
+        window.marcarCambioPropio();
+        nuevoPopup.close();
+        window.flash(esCarpeta ? "Carpeta creada: " + nombre + " — en la rama, suelta archivos en su bloque"
+                               : "Creado: " + nombre);
+        if (abrir && r.path) ipc.send("code", { cmd: "soloArchivo", path: r.path });
+    }
+    function nuevaCarpetaEn(carpeta) { window.nuevoEn(carpeta, true); }
+    //: «Crear carpeta y mover aquí», desde el diálogo de mover al escribir una ruta que no existe.
+    function crearYMover(path, carpeta) {
+        var r = app.createFolderAndMove(path, carpeta);
+        if (!r.ok) { moverPopup.error = r.error; return; }
+        window.marcarCambioPropio();
+        if (window.cortado === path) window.cortado = "";
+        moverPopup.close();
+        window.flash("Carpeta " + carpeta + "/ creada y «" + path.split("/").pop() + "» dentro");
+    }
+    // ── con el teclado ─────────────────────────────────────────────────────
+    //: Flechas: al archivo más cercano en esa dirección, trayéndolo a la vista si hace falta.
+    function navegar(dx, dy) {
+        var p = canvas.vecino(window.selected, dx, dy);
+        if (!p) return;
+        app.graph.select(p);
+        canvas.asegurarVisible(p);
+        files.revealSelected();
+    }
+    function cortar(path) {
+        window.cortado = path;
+        window.flash("Cortado: " + path.split("/").pop() + " — elige un archivo de otra carpeta y Ctrl+V");
+    }
+    //: Pegar lo cortado en `carpeta`: se confirma con el mismo diálogo de mover, ya elegida.
+    function pegarEn(carpeta) {
+        if (!window.cortado) return;
+        if (window.carpetaDe(window.cortado) === carpeta) {
+            window.flash("Ya está en esa carpeta: elige un archivo de otra");
+            return;
+        }
+        moverPopup.abrir(window.cortado, carpeta);
+    }
+    function aPapelera(path) {
+        var imp = app.fileImpact(path);
+        confirmar.preguntar(
+            "ENVIAR A LA PAPELERA",
+            "¿Mandar <b>" + path.split("/").pop() + "</b> a la Papelera de Windows?",
+            imp.usedBy > 0 ? imp.usedBy + (imp.usedBy === 1 ? " archivo lo importa" : " archivos lo importan")
+                             + " (" + imp.names.join(", ") + "): dejarán de encontrarlo. Se puede recuperar desde la Papelera."
+                           : "Nadie lo importa. Se puede recuperar desde la Papelera.",
+            "A la Papelera", "trash",
+            function() {
+                var r = app.trashFile(path);
+                if (r.ok) window.marcarCambioPropio();
+                window.flash(r.ok ? "En la Papelera: " + path.split("/").pop() : r.error);
+            });
+    }
+
+    function marcarCambioPropio() { window.cambioPropioHasta = Date.now() + 10000; }
 
     function flash(message) {
         window.toast = message;
+        window.ultimoAviso = message;
         toastTimer.restart();
     }
 
@@ -127,7 +256,12 @@ ApplicationWindow {
     }
 
     // ── atajos ──────────────────────────────────────────────────────────────
-    Shortcut { sequence: "Esc";          onActivated: app.graph.clearSelection() }
+    // Esc deshace lo último pendiente: primero un corte, luego la selección.
+    Shortcut { sequence: "Esc";          enabled: !window.hayVentanita && !inspector.renaming
+               onActivated: {
+                   if (window.cortado) { window.cortado = ""; window.flash("Corte cancelado"); }
+                   else app.graph.clearSelection();
+               } }
     Shortcut { sequence: "/";            onActivated: files.focusSearch() }
     Shortcut { sequence: "Ctrl+F";       onActivated: files.focusSearch() }
     Shortcut { sequence: "F";            onActivated: canvas.fit() }
@@ -144,6 +278,35 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right";    onActivated: app.graph.forward() }
     Shortcut { sequence: "Ctrl+P";       onActivated: app.graph.toggleAnchor() }
     Shortcut { sequence: "I";            onActivated: window.alternarFicha() }
+    Shortcut { sequence: "F1";           onActivated: teclasPopup.open() }
+    // Sobre el archivo elegido: renombrar, abrir sólo él en CODE, mover, duplicar, nuevo junto a él y Papelera.
+    Shortcut { sequence: "F2";           enabled: window.teclasLibres && window.selected !== ""
+                                         onActivated: window.renombrar(window.selected) }
+    Shortcut { sequence: "Ctrl+E";       enabled: window.selected !== ""; onActivated: window.abrirSolo(window.selected) }
+    Shortcut { sequence: "Ctrl+M";       enabled: window.teclasLibres && window.selected !== ""
+                                         onActivated: window.mover(window.selected) }
+    Shortcut { sequence: "Ctrl+D";       enabled: window.teclasLibres && window.selected !== ""
+                                         onActivated: window.duplicar(window.selected) }
+    Shortcut { sequence: "Ctrl+N";       enabled: window.teclasLibres
+                                         onActivated: window.nuevoEn(window.carpetaDe(window.selected)) }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: window.teclasLibres
+                                         onActivated: window.nuevaCarpetaEn(window.carpetaDe(window.selected)) }
+    Shortcut { sequence: "Del";          enabled: window.teclasLibres && window.selected !== ""
+                                         onActivated: window.aPapelera(window.selected) }
+    // Cortar y pegar: el archivo cortado va a la carpeta del que esté elegido al pegar.
+    Shortcut { sequence: "Ctrl+X";       enabled: window.teclasLibres && window.selected !== ""
+                                         onActivated: window.cortar(window.selected) }
+    Shortcut { sequence: "Ctrl+V";       enabled: window.teclasLibres && window.cortado !== ""
+                                         onActivated: window.pegarEn(window.carpetaDe(window.selected)) }
+    // Moverse por el mapa sin ratón: al archivo más cercano en esa dirección; Intro lo abre.
+    Shortcut { sequence: "Left";         enabled: window.teclasLibres; onActivated: window.navegar(-1, 0) }
+    Shortcut { sequence: "Right";        enabled: window.teclasLibres; onActivated: window.navegar(1, 0) }
+    Shortcut { sequence: "Up";           enabled: window.teclasLibres; onActivated: window.navegar(0, -1) }
+    Shortcut { sequence: "Down";         enabled: window.teclasLibres; onActivated: window.navegar(0, 1) }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: window.teclasLibres && window.selected !== ""
+                                         onActivated: window.openEditor(window.selected) }
+    Shortcut { sequences: ["Menu", "Shift+F10"]; enabled: window.teclasLibres && window.selected !== ""
+                                         onActivated: window.acciones(window.selected, inspector, 40, 0) }
     // Una tecla por vista en el orden de la barra; el `if` cubre que haya menos vistas que teclas.
     Shortcut { sequences: ["1","2","3","4","5","6","7"]
                onActivated: {
@@ -241,6 +404,9 @@ ApplicationWindow {
                         selectedPath: window.selected
                         onPicked: function(path) { app.graph.select(path); }
                         onActivated: function(path) { window.openEditor(path); }
+                        onMenuRequested: function(path) { window.acciones(path); }
+                        // Intro o Esc en la búsqueda: el teclado vuelve al mapa (flechas, F2, Ctrl+X…).
+                        onSoltarFoco: canvas.forceActiveFocus()
                     }
 
                     RowLayout {
@@ -257,6 +423,18 @@ ApplicationWindow {
                             enabled: app.graph.canGoForward
                             tip: "Adelante  (Alt+→)"
                             onClicked: app.graph.forward()
+                        }
+                        IconButton {
+                            iconName: "plus"
+                            enabled: app.projects.current !== ""
+                            tip: "Nuevo archivo junto al elegido  (Ctrl+N)"
+                            onClicked: window.nuevoEn(window.carpetaDe(window.selected))
+                        }
+                        IconButton {
+                            iconName: "folder"
+                            enabled: app.projects.current !== ""
+                            tip: "Nueva carpeta junto al elegido; «a/b» crea varias  (Ctrl+Mayús+N)"
+                            onClicked: window.nuevaCarpetaEn(window.carpetaDe(window.selected))
                         }
                         IconButton {
                             Layout.fillWidth: true
@@ -370,18 +548,26 @@ ApplicationWindow {
 
                     onHovered: function(path) {
                         window.hovered = path;
-                        inspector.info = path ? app.fileInfo(path) : window.fichaDeLaSeleccion();
+                        if (inspector.renaming) return;
+                        if (path) {
+                            gracia.stop();
+                            inspector.info = app.fileInfo(path);
+                        } else {
+                            gracia.restart();
+                        }
                     }
                     onPicked: function(path) { app.graph.select(path); files.revealSelected(); }
                     onActivated: function(path) { window.openEditor(path); }
                     onCleared: app.graph.clearSelection()
                     onFlash: function(message) { window.flash(message); }
                     onFullscreenToggled: window.graphFullscreen = !window.graphFullscreen
-                    onMenuRequested: function(path, x, y) {
-                        if (!path) return;
-                        contextMenu.path = path;
-                        contextMenu.popup(canvas, Qt.point(x, y));
+                    onMenuRequested: function(path, x, y) { window.acciones(path, canvas, x, y); }
+                    onZoneMenuRequested: function(folder, x, y) {
+                        folderMenu.carpeta = folder;
+                        folderMenu.popup(canvas, Qt.point(x, y));
                     }
+                    // Soltado sobre otra carpeta: se confirma con la lista y el impacto a la vista.
+                    onDropped: function(path, folder) { window.mover(path, folder); }
                 }
 
                 InspectorCard {
@@ -389,21 +575,38 @@ ApplicationWindow {
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: theme.space_3
                     expanded: window.fichaAmpliada
+                    // Mientras se lleva un archivo a otra carpeta, la ficha no estorba.
+                    oculta: canvas.carrying !== ""
+                    cortado: window.cortado
                     onToggleRequested: window.alternarFicha()
-                    // Si tapa el archivo señalado, se pasa a la derecha (junto a los mandos de zoom, sin pisarlos).
+                    onMenuRequested: function(x, y) { window.acciones(info.path, inspector, x, y); }
+                    onRenameConfirmed: function(nombre) { window.confirmarRenombre(nombre); }
+                    onHoveredChanged: if (!hovered && !window.hovered && !renaming) gracia.restart()
+                    // Si tapa el archivo señalado, se pasa a la derecha y se queda allí hasta señalar otro.
                     readonly property rect hueco: canvas.hoveredBox
-                    readonly property bool tapa: hueco.width > 0
-                        && hueco.x < theme.space_3 + width + 8
+                    property bool aLaDerecha: false
+                    onHuecoChanged: if (hueco.width > 0) aLaDerecha = hueco.x < theme.space_3 + width + 8
                         && hueco.y + hueco.height > parent.height - height - theme.space_3 - 8
-                    x: tapa ? parent.width - width - 54 : theme.space_3
+                    x: aLaDerecha ? parent.width - width - 54 : theme.space_3
                     Behavior on x { NumberAnimation { duration: theme.normal; easing.type: Easing.OutCubic } }
                 }
 
-                // El aviso flotante: dice que algo pasó y se va solo, sin botón de aceptar.
+                // Al dejar un archivo, la ficha espera un momento: da tiempo a llegar a ella y pulsarla.
+                Timer {
+                    id: gracia
+                    interval: 550
+                    onTriggered: {
+                        if (window.hovered || inspector.hovered || inspector.renaming) return;
+                        inspector.info = window.fichaDeLaSeleccion();
+                    }
+                }
+
+                // El aviso flotante: abajo, justo encima de la ficha (donde se está mirando); se va solo.
                 Rectangle {
+                    readonly property real sobreFicha: inspector.opacity > 0.5 ? inspector.height + theme.space_3 : 0
                     anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.top: parent.top
-                    anchors.topMargin: window.toast ? theme.space_4 : -40
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: window.toast ? sobreFicha + theme.space_3 + 6 : -40
                     width: toastText.width + 30
                     height: 32
                     radius: 16
@@ -413,13 +616,14 @@ ApplicationWindow {
                     opacity: window.toast ? 1 : 0
                     visible: opacity > 0.01
 
-                    Behavior on anchors.topMargin { NumberAnimation { duration: theme.normal; easing.type: Easing.OutCubic } }
+                    Behavior on anchors.bottomMargin { NumberAnimation { duration: theme.normal; easing.type: Easing.OutCubic } }
                     Behavior on opacity { NumberAnimation { duration: theme.normal } }
 
                     Text {
                         id: toastText
                         anchors.centerIn: parent
-                        text: window.toast
+                        // El último aviso se queda escrito mientras se desvanece: sin él quedaba una pastilla vacía.
+                        text: window.ultimoAviso
                         color: theme.accent
                         font.pixelSize: theme.body
                         font.family: theme.ui
@@ -543,6 +747,8 @@ ApplicationWindow {
                 filesModal.close();
                 window.openEditor(path);
             }
+            onMenuRequested: function(path) { window.acciones(path); }
+            onSoltarFoco: { filesModal.close(); canvas.forceActiveFocus(); }
         }
     }
 
@@ -558,58 +764,171 @@ ApplicationWindow {
 
     ThemePresetsDialog { id: themePresetsDialog }
 
-    // ── menú del botón derecho ──────────────────────────────────────────────
+    // ── las acciones de un archivo: clic en la ficha, botón derecho en el mapa o en la lista ─
     ThemedMenu {
-        id: contextMenu
+        id: fileMenu
         property string path: ""
-        menuWidth: 250
+        readonly property string nombre: path.split("/").pop()
+        menuWidth: 300
 
-        MenuItem {
-            text: "Centrar el grafo aquí"
-            onTriggered: app.graph.activate(contextMenu.path)
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Modificar en CODE (sólo este archivo)"
+            hint: "Ctrl+E"
+            onTriggered: window.abrirSolo(fileMenu.path)
         }
-        MenuItem {
-            text: app.graph.anchor === contextMenu.path
-                  ? "Soltar el ancla" : "Anclar esta conexión"
-            onTriggered: { app.graph.select(contextMenu.path); app.graph.toggleAnchor(); }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Abrir en CODE con el proyecto"
+            hint: "doble clic"
+            onTriggered: window.openEditor(fileMenu.path)
         }
-        MenuSeparator {
-            contentItem: Rectangle { implicitHeight: 1; color: theme.border }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: theme.border } }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Renombrar…"
+            hint: "F2"
+            onTriggered: window.renombrar(fileMenu.path)
         }
-        MenuItem {
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Mover a otra carpeta…"
+            hint: "Ctrl+M"
+            onTriggered: window.mover(fileMenu.path)
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Duplicar"
+            hint: "Ctrl+D"
+            onTriggered: window.duplicar(fileMenu.path)
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Nuevo archivo junto a este…"
+            hint: "Ctrl+N"
+            onTriggered: window.nuevoEn(window.carpetaDe(fileMenu.path))
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Nueva carpeta junto a este…"
+            hint: "Ctrl+Mayús+N"
+            onTriggered: window.nuevaCarpetaEn(window.carpetaDe(fileMenu.path))
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Cortar (para pegarlo en otra carpeta)"
+            hint: "Ctrl+X"
+            onTriggered: window.cortar(fileMenu.path)
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            // Sólo con algo cortado que no esté ya en esta carpeta.
+            visible: window.cortado !== "" && window.carpetaDe(window.cortado) !== window.carpetaDe(fileMenu.path)
+            height: visible ? implicitHeight : 0
+            text: "Pegar «" + window.cortado.split("/").pop() + "» en esta carpeta"
+            hint: "Ctrl+V"
+            onTriggered: window.pegarEn(window.carpetaDe(fileMenu.path))
+        }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: theme.border } }
+        ThemedMenuItem {
+            checkColumn: false
             text: "Copiar la ruta"
-            onTriggered: { app.copyText(contextMenu.path); window.flash("Ruta copiada"); }
+            onTriggered: window.copiarRuta(fileMenu.path, false)
         }
-        MenuItem {
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Copiar la ruta relativa"
+            onTriggered: window.copiarRuta(fileMenu.path, true)
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Abrir en el explorador"
+            onTriggered: app.revealInExplorer(fileMenu.path)
+        }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: theme.border } }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Centrar el grafo aquí"
+            onTriggered: app.graph.activate(fileMenu.path)
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            text: app.graph.anchor === fileMenu.path ? "Soltar el ancla" : "Anclar esta conexión"
+            hint: "Ctrl+P"
+            onTriggered: { app.graph.select(fileMenu.path); app.graph.toggleAnchor(); }
+        }
+        ThemedMenuItem {
+            checkColumn: false
             text: "Copiar el flujo de dependencias"
             onTriggered: {
-                app.graph.select(contextMenu.path);
+                app.graph.select(fileMenu.path);
                 app.reportsPane.copyFlow();
                 window.flash("Flujo copiado");
             }
         }
-        MenuItem {
-            text: "Abrir en el explorador"
-            onTriggered: app.revealInExplorer(contextMenu.path)
-        }
-        MenuSeparator {
-            contentItem: Rectangle { implicitHeight: 1; color: theme.border }
-        }
-        MenuItem {
+        ThemedMenuItem {
+            checkColumn: false
             text: "Ver el impacto de tocarlo"
-            onTriggered: {
-                app.graph.select(contextMenu.path);
-                app.reportsPane.setTab("impacto");
-            }
+            onTriggered: { app.graph.select(fileMenu.path); app.reportsPane.setTab("impacto"); }
         }
-        MenuItem {
+        ThemedMenuItem {
+            checkColumn: false
             text: "Ver qué hay dentro"
+            onTriggered: { app.graph.select(fileMenu.path); app.reportsPane.setTab("dentro"); }
+        }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: theme.border } }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Enviar a la Papelera…"
+            hint: "Supr"
+            onTriggered: window.aPapelera(fileMenu.path)
+        }
+    }
+
+    // ── botón derecho sobre el fondo de una carpeta (Rama, Mapa de peso) ────
+    ThemedMenu {
+        id: folderMenu
+        property string carpeta: ""
+        menuWidth: 280
+
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Nuevo archivo en " + (folderMenu.carpeta === "" ? "la raíz" : folderMenu.carpeta.split("/").pop() + "/") + "…"
+            onTriggered: window.nuevoEn(folderMenu.carpeta)
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Nueva carpeta en " + (folderMenu.carpeta === "" ? "la raíz" : folderMenu.carpeta.split("/").pop() + "/") + "…"
+            onTriggered: window.nuevaCarpetaEn(folderMenu.carpeta)
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            visible: window.cortado !== "" && window.carpetaDe(window.cortado) !== folderMenu.carpeta
+            height: visible ? implicitHeight : 0
+            text: "Pegar «" + window.cortado.split("/").pop() + "» aquí"
+            onTriggered: window.pegarEn(folderMenu.carpeta)
+        }
+        ThemedMenuItem {
+            checkColumn: false
+            text: "Copiar la ruta de la carpeta"
             onTriggered: {
-                app.graph.select(contextMenu.path);
-                app.reportsPane.setTab("dentro");
+                app.copyText(folderMenu.carpeta === "" ? app.filePath(".") : app.filePath(folderMenu.carpeta));
+                window.flash("Ruta copiada");
             }
         }
     }
+
+    MoverPopup {
+        id: moverPopup
+        onMoverPedido: function(path, carpeta) { window.confirmarMover(path, carpeta); }
+        onCrearYMoverPedido: function(path, carpeta) { window.crearYMover(path, carpeta); }
+    }
+    NuevoPopup {
+        id: nuevoPopup
+        onCrearPedido: function(carpeta, nombre, esCarpeta, abrir) { window.crear(carpeta, nombre, esCarpeta, abrir); }
+    }
+    ConfirmarPopup { id: confirmar }
+    TeclasPopup { id: teclasPopup }
 
     // ── sin proyecto: decir qué hacer, no dejar la ventana vacía ────────────
     Rectangle {
@@ -665,17 +984,18 @@ ApplicationWindow {
         target: app.graph
         function onSelectionChanged(path) {
             window.selected = path;
-            inspector.info = window.fichaDeLaSeleccion();
+            if (!inspector.renaming) inspector.info = window.fichaDeLaSeleccion();
         }
         function onModeChanged() {
-            if (!window.hovered) inspector.info = window.fichaDeLaSeleccion();
+            if (!window.hovered && !inspector.renaming) inspector.info = window.fichaDeLaSeleccion();
         }
     }
     Connections {
         target: app.projects
         function onIndexed(name, summary) { window.flash(name + " indexado"); }
         function onSilentlyReindexed(name, summary) {
-            window.flash("Cambios detectados — " + name + " reindexado");
+            // Si el cambio lo hizo uno mismo desde aquí, su aviso ya salió.
+            if (Date.now() > window.cambioPropioHasta) window.flash("Cambios detectados — " + name + " reindexado");
         }
     }
 }

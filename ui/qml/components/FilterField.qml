@@ -10,7 +10,13 @@ Rectangle {
     property string shortcutHint: ""
     //: Más bajo y con letra de lista: el del árbol de CODE.
     property bool compact: false
+    //: Esc borra lo escrito y, vacío, suelta el campo (en vez de llegar a los atajos de la ventana).
+    property bool escLimpia: false
     signal accepted()
+    //: Con `flechas`, ↑ / ↓ con el cursor dentro avisan para mover una selección (−1 / +1).
+    property bool flechas: false
+    signal navegar(int paso)
+    signal soltado()
 
     implicitHeight: compact ? 24 : 32
     radius: compact ? theme.radius_small + 1 : theme.radius
@@ -59,6 +65,20 @@ Rectangle {
         selectedTextColor: theme.ink_inverse
         clip: true
         onAccepted: field.accepted()
+        Keys.onUpPressed: function(event) {
+            if (field.flechas) field.navegar(-1); else event.accepted = false;
+        }
+        Keys.onDownPressed: function(event) {
+            if (field.flechas) field.navegar(1); else event.accepted = false;
+        }
+        Keys.onShortcutOverride: function(event) {
+            if (field.escLimpia && event.key === Qt.Key_Escape) event.accepted = true;
+        }
+        Keys.onEscapePressed: function(event) {
+            if (!field.escLimpia) { event.accepted = false; return; }
+            if (input.text !== "") input.text = "";
+            else { input.focus = false; field.soltado(); }
+        }
 
         Text {
             anchors.fill: parent

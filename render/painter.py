@@ -254,7 +254,7 @@ class ScenePainter:
         rect = QRectF(frame.x, frame.y, frame.width, frame.height)
         fill = frame.fill if frame.fill > 0.0 else 0.05 + 0.03 * frame.depth
         painter.setBrush(self.color(frame.color, fill))
-        painter.setPen(QPen(self.color(frame.color, 0.55), 1.0))
+        painter.setPen(QPen(self.color(frame.color, 0.55), 1.0, Qt.DashLine if frame.dashed else Qt.SolidLine))
         painter.drawRoundedRect(rect, 3, 3)
 
     def _link_style(self, link: Link, emphasis: Emphasis) -> tuple:

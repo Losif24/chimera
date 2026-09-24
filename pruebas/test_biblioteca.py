@@ -76,12 +76,47 @@ class Tocar(Carpeta):
         with self.assertRaises(ValueError):
             archivos.renombrar(self.raiz, "", "otra")
 
+    def test_mover_entre_carpetas_y_a_la_raiz(self):
+        self.assertEqual(archivos.mover(self.raiz, "main.py", "paquete"), "paquete/main.py")
+        self.assertTrue((self.raiz / "paquete" / "main.py").is_file())
+        self.assertEqual(archivos.mover(self.raiz, "paquete/main.py", ""), "main.py")
+        self.assertTrue((self.raiz / "main.py").is_file())
+
+    def test_mover_no_pisa_ni_sale_ni_se_mete_en_si_misma(self):
+        (self.raiz / "paquete" / "Zeta.md").write_text("otro", encoding="utf-8")
+        casos = (("Zeta.md", "paquete"),          # ya existe allí
+                 ("main.py", ""),                  # ya está en esa carpeta
+                 ("main.py", ".."),                # fuera del proyecto
+                 ("paquete", "paquete"),           # dentro de sí misma
+                 ("", "paquete"),                  # la raíz no se mueve
+                 ("main.py", "no_existe"))         # destino que no está
+        for rel, carpeta in casos:
+            with self.assertRaises(ValueError, msg=f"{rel} -> {carpeta}"):
+                archivos.mover(self.raiz, rel, carpeta)
+        self.assertEqual((self.raiz / "Zeta.md").read_text(encoding="utf-8"), ARBOL["Zeta.md"])
+
     def test_crear_archivo_y_carpeta_sin_repetir(self):
         self.assertEqual(archivos.crear(self.raiz, "paquete", "nuevo.py", False), "paquete/nuevo.py")
         self.assertEqual(archivos.crear(self.raiz, "", "datos", True), "datos")
         self.assertTrue((self.raiz / "datos").is_dir())
         with self.assertRaises(ValueError):
             archivos.crear(self.raiz, "", "main.py", False)
+
+    def test_crear_carpetas_anidadas_de_una_vez(self):
+        self.assertEqual(archivos.crear_carpetas(self.raiz, "paquete", "modelos/usuarios"), "paquete/modelos/usuarios")
+        self.assertTrue((self.raiz / "paquete" / "modelos" / "usuarios").is_dir())
+        self.assertEqual(archivos.crear_carpetas(self.raiz, "", "\\datos\\crudos\\"), "datos/crudos")
+        for padre, malo in (("", "paquete"), ("", ""), ("", "a/../b"), ("", "a:b"), ("..", "fuera")):
+            with self.assertRaises(ValueError, msg=f"{padre} + {malo}"):
+                archivos.crear_carpetas(self.raiz, padre, malo)
+        self.assertFalse((self.raiz.parent / "fuera").exists())
+
+    def test_carpetas_vacias_solo_las_hojas_sin_nada(self):
+        for rel in ("vacia", "a/b", ".oculta", "__pycache__/x"):
+            (self.raiz / rel).mkdir(parents=True, exist_ok=True)
+        vacias = archivos.carpetas_vacias(self.raiz, frozenset({"__pycache__"}))
+        self.assertEqual(sorted(vacias), ["a/b", "vacia"])
+        self.assertEqual(len(archivos.carpetas_vacias(self.raiz, frozenset(), tope=1)), 1)
 
     def test_papelera_nunca_la_raiz_ni_lo_que_no_existe(self):
         with mock.patch.object(archivos, "mandar_a_papelera") as papelera:

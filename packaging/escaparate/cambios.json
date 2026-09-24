@@ -122,5 +122,8 @@
     "Muchas conexiones encendidas a la vez (más de 60)\tSe atenúan en proporción: se ve la forma, no una mancha",
     "Tarjetas diminutas: cajitas oscuras con borde, que en Peso parecían burbujas\tPor debajo de 18×9 px se pintan como un bloque macizo del color de su papel",
     "Capas de stdlib: 800 dependencias hacia atrás gruesas lo tapaban todo\tA partir de 60 se dibujan finas; siguen en rojo"
+  ],
+  "1.8.0": [
+    "Cambios en Chimera Analisis"
   ]
 }

@@ -569,7 +569,34 @@ def _home(p: QPainterPath) -> None:
     p.lineTo(14, 20)
 
 
+def _edit(p: QPainterPath) -> None:
+    """Un lápiz: renombrar."""
+    p.moveTo(4.5, 19.5)
+    p.lineTo(5.5, 15)
+    p.lineTo(15.5, 5)
+    p.lineTo(19, 8.5)
+    p.lineTo(9, 18.5)
+    p.closeSubpath()
+    _line(p, 13.5, 7, 17, 10.5)
+
+
+def _move(p: QPainterPath) -> None:
+    """Una carpeta con una flecha que entra: mover a otra carpeta."""
+    p.moveTo(3, 19)
+    p.lineTo(3, 6)
+    p.lineTo(9.5, 6)
+    p.lineTo(11.5, 8.5)
+    p.lineTo(21, 8.5)
+    p.lineTo(21, 19)
+    p.closeSubpath()
+    _line(p, 7.5, 14, 15.5, 14)
+    p.moveTo(12.5, 11)
+    p.lineTo(15.5, 14)
+    p.lineTo(12.5, 17)
+
+
 ICONS: dict[str, Draw] = {
+    "edit": _edit, "move": _move,
     "search": _search, "refresh": _refresh, "folder": _folder, "file": _file,
     "zoom-in": _zoom_in, "zoom-out": _zoom_out, "minus": _minus,
     "plus": _plus, "trash": _trash, "back": _back, "forward": _forward,

@@ -43,7 +43,8 @@ from ..render.layout import LAYOUTS, RESPONSIVE, concept_map, layers, neighbourh
 from ..render.painter import LANG_ICONS, _LANG_ICON_DIR, render_to_image
 from ..render.theme import ROLE_COLORS, SINTAXIS_CODE, THEME, with_alpha
 from ..report import as_markdown, as_text, reports
-from . import git_lineas, reemplazar
+from . import archivos_proyecto as archivos
+from . import git_lineas, ipc, reemplazar
 from .models import FileListModel, role_options
 
 #: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
@@ -297,6 +298,8 @@ class ProjectsBridge(QObject):
         self._status = ""
         self._thread: QThread | None = None
         self._worker: _IndexWorker | None = None
+        #: Se tocó un archivo mientras otro reindexado corría: se repite al terminar.
+        self._otra_vuelta = False
 
         # El reindexado automático sólo vigila el proyecto que se está
         # mirando ahora mismo — los otros dos que `Session` mantiene en
@@ -417,7 +420,8 @@ class ProjectsBridge(QObject):
             else:
                 self._set_status("No queda ningún proyecto indexado.")
 
-    def _start(self, root: Path, name: str | None, *, silent: bool = False) -> None:
+    def _start(self, root: Path, name: str | None, *, silent: bool = False,
+               comprobar: bool = True) -> None:
         if self._busy:
             return
         self._busy = True
@@ -427,7 +431,7 @@ class ProjectsBridge(QObject):
             self._set_status(f"Indexando {root} …")
 
         thread = QThread()
-        worker = _IndexWorker(root, name, check_first=silent)
+        worker = _IndexWorker(root, name, check_first=silent and comprobar)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         if not silent:
@@ -441,6 +445,17 @@ class ProjectsBridge(QObject):
         thread.finished.connect(self._cleanup)
         self._thread, self._worker = thread, worker
         thread.start()
+
+    def pedir_reindexado(self) -> None:
+        """Tras crear, renombrar o mover desde ANÁLISIS: el índice se pone al día ya, sin esperar al vigilante."""
+        project = registry.get(self._session.name)
+        if project is None:
+            return
+        if self._busy:
+            self._otra_vuelta = True
+            return
+        # Sin preguntar antes: renombrar o mover no cambia ni la cuenta ni las fechas que mira el vigilante.
+        self._start(project.root_path, project.name, silent=True, comprobar=False)
 
     @Slot()
     def _watch_tick(self) -> None:
@@ -504,6 +519,9 @@ class ProjectsBridge(QObject):
         self.busyChanged.emit()
         self._thread = None
         self._worker = None
+        if self._otra_vuelta:
+            self._otra_vuelta = False
+            QTimer.singleShot(0, self.pedir_reindexado)
 
 
 # ── el grafo ────────────────────────────────────────────────────────────────
@@ -533,6 +551,7 @@ class GraphBridge(QObject):
         self._position = -1
         self._navigating = False
         self._cache: dict[tuple, object] = {}
+        self._pendiente = ""
 
     # ── enganche con el lienzo ──────────────────────────────────────────────
     @Slot(QObject)
@@ -589,6 +608,14 @@ class GraphBridge(QObject):
             self.anchorChanged.emit("")
         self.rebuild(keep_view=True)
         self.statusChanged.emit()
+        # El archivo recién creado, renombrado o movido desde aquí queda elegido en su ruta nueva.
+        pendiente, self._pendiente = self._pendiente, ""
+        if pendiente and pendiente in view.by_path:
+            self.select(pendiente)
+
+    def pedir_seleccion(self, path: str) -> None:
+        """Elegir `path` en cuanto el índice nuevo lo tenga (tras tocar un archivo desde ANÁLISIS)."""
+        self._pendiente = path
 
     # ── propiedades ─────────────────────────────────────────────────────────
     def _get_mode(self) -> str:
@@ -797,6 +824,8 @@ class GraphBridge(QObject):
         # `capas` lleva su interruptor; un modo desconocido cae en la rama antes que en blanco.
         if self._mode == "capas":
             scene = layers(view, scheme, self._only_backward, size=medida)
+        elif self._mode == "rama":
+            scene = concept_map(view, scheme, vacias=self._vacias(view))
         elif self._mode in RESPONSIVE:
             scene = LAYOUTS[self._mode](view, scheme, size=medida)
         else:
@@ -808,6 +837,16 @@ class GraphBridge(QObject):
                 del self._cache[viejo]
         self._cache[key] = scene
         return scene
+
+    @staticmethod
+    def _vacias(view: ProjectView) -> list[str]:
+        """Las carpetas vacías del proyecto: en la rama salen como bloques donde soltar archivos."""
+        from ..core.scan.walker import SKIP_DIRS
+
+        try:
+            return archivos.carpetas_vacias(view.root, SKIP_DIRS)
+        except OSError:
+            return []
 
     def _export_scene(self):
         """Lo que se copia o se guarda: las vistas a medida, a su tamaño grande con el mismo énfasis."""
@@ -2114,6 +2153,97 @@ class Bridge(QObject):
         abierto, así que lo pide aquí.
         """
         return _lang_icon_url(lang)
+
+    # ── trabajar con los archivos del proyecto desde ANÁLISIS ──────────────
+    def _raiz_proyecto(self) -> Path | None:
+        view = self.session.view
+        return Path(view.root) if view is not None else None
+
+    @Slot(str, result=str)
+    def filePath(self, rel: str) -> str:
+        """La ruta absoluta de un archivo del proyecto abierto."""
+        raiz = self._raiz_proyecto()
+        return str(raiz / rel) if raiz is not None and rel else ""
+
+    @Slot(result="QVariantList")
+    def projectFolders(self) -> list:
+        """Las carpetas del proyecto en disco (la raíz es ""), con la misma poda que el indexador."""
+        from ..core.scan.walker import SKIP_DIRS
+
+        raiz = self._raiz_proyecto()
+        if raiz is None or not raiz.is_dir():
+            return []
+        carpetas = [""]
+        for base, dirs, _ in os.walk(raiz):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+            rel = Path(base).relative_to(raiz).as_posix()
+            if rel != ".":
+                carpetas.append(rel)
+            if len(carpetas) > 5000:
+                break
+        return sorted(carpetas, key=str.casefold)
+
+    @Slot(str, result="QVariantMap")
+    def fileImpact(self, rel: str) -> dict:
+        """Quién importa este archivo: lo que habrá que retocar si cambia de nombre o de sitio."""
+        view = self.session.view
+        if view is None or rel not in view.by_path:
+            return {"usedBy": 0, "names": []}
+        usan = sorted(view.graph.used_by(rel))
+        return {"usedBy": len(usan), "names": [p.rsplit("/", 1)[-1] for p in usan[:6]]}
+
+    def _tocar(self, accion, de: str = "") -> dict:
+        """Hace la operación en disco; si sale bien, avisa a CODE, reindexa y elige el resultado."""
+        raiz = self._raiz_proyecto()
+        if raiz is None:
+            return {"ok": False, "error": "No hay ningún proyecto abierto.", "rel": "", "path": ""}
+        try:
+            nuevo = accion(raiz) or ""
+        except (OSError, ValueError) as error:
+            return {"ok": False, "error": str(error), "rel": "", "path": ""}
+        if de and nuevo and de != nuevo and ipc.is_running("code"):
+            # Las pestañas de CODE con ese archivo siguen abiertas en su ruta nueva.
+            ipc.deliver("code", {"cmd": "rutaMovida", "de": str(raiz / de), "a": str(raiz / nuevo)})
+        if nuevo:
+            self._graph.pedir_seleccion(nuevo)
+        self._projects.pedir_reindexado()
+        return {"ok": True, "error": "", "rel": nuevo, "path": str(raiz / nuevo) if nuevo else ""}
+
+    @Slot(str, str, result="QVariantMap")
+    def renameFile(self, rel: str, nuevo: str) -> dict:
+        return self._tocar(lambda raiz: archivos.renombrar(raiz, rel, nuevo), rel)
+
+    @Slot(str, str, result="QVariantMap")
+    def moveFile(self, rel: str, carpeta: str) -> dict:
+        return self._tocar(lambda raiz: archivos.mover(raiz, rel, carpeta), rel)
+
+    @Slot(str, str, bool, result="QVariantMap")
+    def createEntry(self, carpeta: str, nombre: str, es_carpeta: bool) -> dict:
+        if es_carpeta:
+            return self._tocar(lambda raiz: archivos.crear_carpetas(raiz, carpeta, nombre))
+        return self._tocar(lambda raiz: archivos.crear(raiz, carpeta, nombre, False))
+
+    @Slot(str, str, result="QVariantMap")
+    def createFolderAndMove(self, rel: str, carpeta_nueva: str) -> dict:
+        """«Crear carpeta y mover aquí»: la carpeta (anidada si hace falta) y el archivo dentro, de una vez."""
+        def crear_y_mover(raiz: Path) -> str:
+            destino = archivos.crear_carpetas(raiz, "", carpeta_nueva)
+            return archivos.mover(raiz, rel, destino)
+        return self._tocar(crear_y_mover, rel)
+
+    @Slot(str, result="QVariantMap")
+    def duplicateFile(self, rel: str) -> dict:
+        def duplicar(raiz: Path) -> str:
+            origen = archivos.dentro(raiz, rel)
+            hechos = archivos.copiar_a([origen], origen.parent)
+            return hechos[0].relative_to(raiz.resolve()).as_posix() if hechos else ""
+        return self._tocar(duplicar)
+
+    @Slot(str, result="QVariantMap")
+    def trashFile(self, rel: str) -> dict:
+        ventana = QGuiApplication.focusWindow()
+        hwnd = int(ventana.winId()) if ventana is not None else 0
+        return self._tocar(lambda raiz: archivos.a_papelera(raiz, rel, hwnd) or "")
 
     @Slot(str, result=str)
     def uiPref(self, key: str) -> str:

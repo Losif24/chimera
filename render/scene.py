@@ -108,6 +108,8 @@ class Frame:
     depth: int = 0
     #: Relleno de 0 a 1; cero deja mandar a la profundidad (contornos casi transparentes).
     fill: float = 0.0
+    #: Contorno discontinuo: un hueco que espera algo (la carpeta vacía de la rama).
+    dashed: bool = False
 
 
 @dataclass(slots=True)
@@ -137,6 +139,8 @@ class Scene:
     labels: list[Label] = field(default_factory=list)
     mode: str = ""
     hub: Node | None = None
+    #: Dónde se puede soltar un archivo para moverlo: (carpeta relativa, x0, y0, x1, y1).
+    zones: list[tuple[str, float, float, float, float]] = field(default_factory=list)
 
     _by_path: dict[str, Node] = field(default_factory=dict, repr=False)
     _grid: dict[tuple[int, int], list[Node]] = field(default_factory=dict, repr=False)
@@ -188,6 +192,11 @@ class Scene:
             if distance < best_distance:
                 best, best_distance = node, distance
         return best
+
+    def zone_at(self, x: float, y: float) -> tuple[str, float, float, float, float] | None:
+        """La carpeta más pequeña que contiene el punto (en el mapa de peso van anidadas)."""
+        dentro = [z for z in self.zones if z[1] <= x <= z[3] and z[2] <= y <= z[4]]
+        return min(dentro, key=lambda z: (z[3] - z[1]) * (z[4] - z[2])) if dentro else None
 
     def bounds(self) -> tuple[float, float, float, float]:
         """El rectángulo que lo contiene todo: (x, y, ancho, alto)."""

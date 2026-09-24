@@ -186,6 +186,17 @@ class MapaConceptual(ProyectoTemporal):
         self.assertFalse(enlace.decorative)
         self.assertEqual(enlace.color, THEME.palette.accent)
 
+    def test_una_carpeta_vacia_es_un_bloque_donde_soltar(self):
+        """Recién creada: marco discontinuo con su zona, y sin cambiar el color de las demás."""
+        antes = {n.path: n.color for n in self.escena().nodes}
+        escena = concept_map(self.vista, ColorScheme(self.vista), vacias=["a/modelos/usuarios", "a"])
+        marco = next(f for f in escena.frames if f.label == "a/modelos/usuarios")
+        self.assertTrue(marco.dashed)
+        self.assertGreaterEqual(marco.width, CARD_W)
+        self.assertIn("a/modelos/usuarios", [z[0] for z in escena.zones])
+        self.assertEqual(sum(1 for z in escena.zones if z[0] == "a"), 1)
+        self.assertEqual({n.path: n.color for n in escena.nodes}, antes)
+
 
 class SinRaizClara(ProyectoTemporal):
     """Ningún archivo se llama `main`/`app`/`index`/etc: gana la conjetura.

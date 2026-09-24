@@ -12,6 +12,20 @@ ColumnLayout {
     property string selectedPath: ""
     signal picked(string path)
     signal activated(string path)
+    //: Clic derecho sobre un archivo: sus acciones (las mismas que la ficha del grafo).
+    signal menuRequested(string path)
+    //: Intro o Esc en el buscador: el teclado vuelve al mapa (flechas, Intro, Supr…).
+    signal soltarFoco()
+
+    //: ↑ / ↓ desde el buscador: el anterior o el siguiente de lo que se ve en la lista.
+    function moverSeleccion(paso) {
+        var n = app.files.visibleCount;
+        if (n === 0) return;
+        var i = app.files.indexOf(root.selectedPath);
+        i = i < 0 ? (paso > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + paso));
+        root.picked(app.files.pathAt(i));
+        list.positionViewAtIndex(i, ListView.Contain);
+    }
 
     spacing: theme.space_2
 
@@ -32,10 +46,19 @@ ColumnLayout {
         id: search
         placeholder: "buscar archivo o símbolo…"
         shortcutHint: "/"
+        flechas: true
+        escLimpia: true
         onTextChanged: {
             app.files.setQuery(text);
             symbolHits = text.length >= 2 ? app.findSymbols(text) : [];
         }
+        onNavegar: function(paso) { root.moverSeleccion(paso); }
+        onAccepted: {
+            if (app.files.indexOf(root.selectedPath) < 0 && app.files.visibleCount > 0)
+                root.picked(app.files.pathAt(0));
+            root.soltarFoco();
+        }
+        onSoltado: root.soltarFoco()
     }
 
     Flow {
@@ -219,9 +242,13 @@ ColumnLayout {
                 id: hover
                 anchors.fill: parent
                 hoverEnabled: true
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.picked(model.path)
-                onDoubleClicked: root.activated(model.path)
+                onClicked: function(mouse) {
+                    root.picked(model.path);
+                    if (mouse.button === Qt.RightButton) root.menuRequested(model.path);
+                }
+                onDoubleClicked: function(mouse) { if (mouse.button === Qt.LeftButton) root.activated(model.path); }
             }
 
             ToolTip.visible: hover.containsMouse && model.doc !== ""

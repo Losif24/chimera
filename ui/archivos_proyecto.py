@@ -96,6 +96,27 @@ def renombrar(raiz: str | Path, rel: str, nuevo: str) -> str:
     return _relativa(raiz, destino)
 
 
+def mover(raiz: str | Path, rel: str, rel_carpeta: str) -> str:
+    """Mueve un archivo o carpeta a otra carpeta del proyecto, sin pisar nada ni salir de la raíz."""
+    origen = dentro(raiz, rel)
+    carpeta = dentro(raiz, rel_carpeta)
+    if origen == Path(raiz).resolve():
+        raise ValueError("La carpeta del proyecto no se mueve desde Chimera.")
+    if not origen.exists():
+        raise ValueError("Ya no existe.")
+    if not carpeta.is_dir():
+        raise ValueError("Esa carpeta ya no existe.")
+    if carpeta == origen.parent:
+        raise ValueError("Ya está en esa carpeta.")
+    if origen.is_dir() and carpeta.is_relative_to(origen):
+        raise ValueError(f"No se puede mover «{origen.name}» dentro de sí misma.")
+    destino = carpeta / origen.name
+    if destino.exists():
+        raise ValueError(f"Ya existe «{origen.name}» en {rel_carpeta or 'la raíz'}.")
+    shutil.move(str(origen), str(destino))
+    return _relativa(raiz, destino)
+
+
 def renombrar_raiz(raiz: str | Path, nuevo: str) -> Path:
     """Renombra la carpeta del proyecto EN DISCO (lo que ve el Explorador).
 
@@ -149,6 +170,33 @@ def crear(raiz: str | Path, rel_carpeta: str, nombre: str, carpeta: bool) -> str
     else:
         destino.touch()
     return _relativa(raiz, destino)
+
+
+def crear_carpetas(raiz: str | Path, rel_padre: str, ruta: str) -> str:
+    """Una carpeta nueva, o varias anidadas de una vez («modelos/usuarios»), sin salir de la raíz."""
+    partes = [validar_nombre(p) for p in (ruta or "").replace("\\", "/").split("/") if p.strip()]
+    if not partes:
+        raise ValueError("Escribe el nombre de la carpeta.")
+    destino = dentro(raiz, "/".join([p for p in [(rel_padre or "").strip("/")] if p] + partes))
+    if destino.exists():
+        raise ValueError(f"Ya existe «{_relativa(raiz, destino)}».")
+    destino.mkdir(parents=True)
+    return _relativa(raiz, destino)
+
+
+def carpetas_vacias(raiz: str | Path, saltar: frozenset[str], tope: int = 40) -> list[str]:
+    """Las carpetas sin un solo archivo dentro (las recién creadas para ordenar), relativas a la raíz."""
+    import os
+
+    base = Path(raiz)
+    vacias: list[str] = []
+    for actual, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in saltar and d not in OCULTOS and not d.startswith("."))
+        if Path(actual) != base and not dirs and not files:
+            vacias.append(Path(actual).relative_to(base).as_posix())
+            if len(vacias) >= tope:
+                break
+    return vacias
 
 
 def a_papelera(raiz: str | Path, rel: str, ventana: int = 0) -> None:

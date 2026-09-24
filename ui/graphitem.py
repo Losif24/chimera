@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import (Property, QPointF, QRectF, QSizeF, Qt, QTimer,
                             Signal, Slot, QEasingCurve, QVariantAnimation)
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtQml import QmlElement
 from PySide6.QtQuick import QQuickPaintedItem
 
@@ -47,6 +47,9 @@ MAX_STRETCH = 2.0
 #: Tras cambiar de tamaño, cuánto se espera antes de avisar (las vistas a medida se rehacen).
 RESIZE_SETTLE_MS = 160
 
+#: Mantener pulsado un archivo este tiempo sin moverlo lo «levanta» para soltarlo en otra carpeta.
+HOLD_TO_CARRY_MS = 420
+
 
 @QmlElement
 class GraphItem(QQuickPaintedItem):
@@ -61,6 +64,11 @@ class GraphItem(QQuickPaintedItem):
     insetsChanged = Signal()
     #: El hueco útil ha cambiado y ya está quieto: las vistas a medida se rehacen.
     viewportSettled = Signal()
+    #: Se soltó un archivo levantado sobre otra carpeta: (archivo, carpeta destino).
+    nodeDropped = Signal(str, str)
+    #: Botón derecho sobre el fondo de una carpeta (Rama, Mapa de peso): (carpeta, x, y).
+    zoneMenuRequested = Signal(str, float, float)
+    carryChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -118,13 +126,25 @@ class GraphItem(QQuickPaintedItem):
         self._resize_timer.setInterval(RESIZE_SETTLE_MS)
         self._resize_timer.timeout.connect(self.viewportSettled)
 
+        # Levantar un archivo con una pulsación larga y soltarlo en otra carpeta.
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.setInterval(HOLD_TO_CARRY_MS)
+        self._hold_timer.timeout.connect(self._levantar)
+        self._hold_path = ""
+        self._carry = ""
+        self._carry_pos = QPointF()
+        self._drop: tuple | None = None
+
     # ── la escena ───────────────────────────────────────────────────────────
     def set_scene(self, scene: Scene | None, *, keep_view: bool = False) -> None:
+        self._soltar_sin_mover()
         self._scene = scene
         if scene is not None:
             scene.spotlight(self._anchor or self._selected or None)
         self._invalidate()
-        if not keep_view:
+        # Conservar el encuadre sólo si lo puso el usuario: el automático se rehace con la escena nueva.
+        if not keep_view or not self._user_view:
             self.fit()
         self.update()
 
@@ -152,12 +172,14 @@ class GraphItem(QQuickPaintedItem):
             painter.scale(self._zoom, self._zoom)
             self._painter.paint(painter, scene, self._zoom, clip=self._visible())
             painter.restore()
+            self._pintar_arrastre(painter)
             return
 
         self._blit(painter, self._base_below)
         self._live(painter, "abajo", dimmed)
         self._blit(painter, self._base_above)
         self._live(painter, "arriba", dimmed)
+        self._pintar_arrastre(painter)
 
     def _live(self, painter: QPainter, part: str, dimmed: bool) -> None:
         """Lo encendido, encima del fondo: unas decenas de elementos."""
@@ -382,6 +404,39 @@ class GraphItem(QQuickPaintedItem):
         self._animate_to(self._zoom, QPointF(centre.x() - node.x * self._zoom,
                                              centre.y() - node.y * self._zoom))
 
+    @Slot(str, float, float, result=str)
+    def vecino(self, path: str, dx: float, dy: float) -> str:
+        """El archivo más cercano en la dirección (dx, dy) desde `path`; sin `path`, el del centro de la vista."""
+        if self._scene is None or not self._scene.nodes:
+            return ""
+        origen = self._scene.node(path) if path else None
+        if origen is None:
+            centro = self._usable_rect().center()
+            cx, cy = self.to_scene(centro.x(), centro.y())
+            return min(self._scene.nodes, key=lambda n: (n.x - cx) ** 2 + (n.y - cy) ** 2).path
+        mejor, nota_mejor = "", float("inf")
+        for nodo in self._scene.nodes:
+            vx, vy = nodo.x - origen.x, nodo.y - origen.y
+            avance = vx * dx + vy * dy
+            if nodo is origen or avance <= 1.0:
+                continue
+            # Lo alineado gana: desviarse de lado cuesta el doble que avanzar.
+            nota = avance + 2.2 * abs(vx * dy - vy * dx)
+            if nota < nota_mejor:
+                mejor, nota_mejor = nodo.path, nota
+        return mejor
+
+    @Slot(str)
+    def asegurarVisible(self, path: str) -> None:
+        """Si el archivo quedó fuera del hueco útil, lo trae al centro sin cambiar el zoom."""
+        nodo = self._scene.node(path) if self._scene is not None else None
+        if nodo is None:
+            return
+        caja = QRectF(self._pan.x() + nodo.left * self._zoom, self._pan.y() + nodo.top * self._zoom,
+                      nodo.width * self._zoom, nodo.height * self._zoom)
+        if not self._usable_rect().contains(caja):
+            self.centre_on(path)
+
     @Slot(float)
     def zoom_by(self, factor: float) -> None:
         self._zoom_at(factor, self._usable_rect().center())
@@ -444,6 +499,92 @@ class GraphItem(QQuickPaintedItem):
     def anchor(self) -> str:
         return self._anchor
 
+    # ── levantar un archivo y soltarlo en otra carpeta ──────────────────────
+    def _levantar(self) -> None:
+        """La pulsación larga cumplió su tiempo sin moverse: el archivo va pegado al ratón."""
+        if not self._hold_path or self._scene is None or not self._scene.zones:
+            return
+        self._carry = self._hold_path
+        self._carry_pos = QPointF(self._drag_from)
+        self._drop = None
+        self._dragging = False
+        self.setCursor(Qt.ClosedHandCursor)
+        self.carryChanged.emit()
+        self.update()
+
+    def _soltar_sin_mover(self) -> None:
+        self._hold_timer.stop()
+        self._hold_path = ""
+        if self._carry:
+            self._carry = ""
+            self._drop = None
+            self.setCursor(Qt.ArrowCursor)
+            self.carryChanged.emit()
+            self.update()
+
+    def _destino(self, pos: QPointF) -> tuple | None:
+        """La carpeta bajo el ratón si es otra que la del archivo levantado."""
+        if self._scene is None:
+            return None
+        zona = self._scene.zone_at(*self.to_scene(pos.x(), pos.y()))
+        nodo = self._scene.node(self._carry)
+        origen = nodo.group if nodo is not None else None
+        return zona if zona is not None and zona[0] != origen else None
+
+    def _pintar_arrastre(self, painter: QPainter) -> None:
+        """La carpeta destino resaltada y una ficha fantasma que sigue al ratón."""
+        if not self._carry or self._scene is None:
+            return
+        nodo = self._scene.node(self._carry)
+        if nodo is None:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        blanco, tenue = QColor(THEME.palette.ink), QColor(THEME.palette.ink_faint)
+        fuente = painter.font()
+        fuente.setFamily(THEME.typography.ui)
+        if self._drop is not None:
+            carpeta, x0, y0, x1, y1 = self._drop
+            caja = QRectF(self._pan.x() + x0 * self._zoom, self._pan.y() + y0 * self._zoom,
+                          (x1 - x0) * self._zoom, (y1 - y0) * self._zoom)
+            relleno = QColor(blanco)
+            relleno.setAlphaF(0.07)
+            painter.setBrush(relleno)
+            painter.setPen(QPen(blanco, 1.5, Qt.DashLine))
+            painter.drawRoundedRect(caja, 6, 6)
+        texto = nodo.label
+        destino = ("→ " + ((self._drop[0] or "la raíz") + "/")) if self._drop is not None \
+            else "suéltalo sobre otra carpeta"
+        fuente.setPixelSize(12)
+        fuente.setBold(True)
+        painter.setFont(fuente)
+        ancho = max(170.0, painter.fontMetrics().horizontalAdvance(texto) + 28.0)
+        ficha = QRectF(self._carry_pos.x() + 14, self._carry_pos.y() + 10, ancho, 44)
+        fondo = QColor(THEME.palette.overlay)
+        fondo.setAlphaF(0.95)
+        painter.setBrush(fondo)
+        painter.setPen(QPen(blanco if self._drop is not None else tenue, 1.2))
+        painter.drawRoundedRect(ficha, 6, 6)
+        painter.setPen(QColor(nodo.color))
+        painter.setBrush(QColor(nodo.color))
+        painter.drawRoundedRect(QRectF(ficha.left() + 5, ficha.top() + 7, 3, ficha.height() - 14), 1.5, 1.5)
+        painter.setPen(blanco)
+        painter.drawText(QRectF(ficha.left() + 14, ficha.top() + 5, ancho - 20, 18),
+                         Qt.AlignLeft | Qt.AlignVCenter, texto)
+        fuente.setPixelSize(11)
+        fuente.setBold(False)
+        painter.setFont(fuente)
+        painter.setPen(blanco if self._drop is not None else tenue)
+        painter.drawText(QRectF(ficha.left() + 14, ficha.top() + 22, ancho - 20, 16),
+                         Qt.AlignLeft | Qt.AlignVCenter,
+                         painter.fontMetrics().elidedText(destino, Qt.ElideMiddle, int(ancho - 20)))
+        painter.restore()
+
+    def _get_carrying(self) -> str:
+        return self._carry
+
+    carrying = Property(str, _get_carrying, notify=carryChanged)
+
     # ── ratón ───────────────────────────────────────────────────────────────
     def hoverMoveEvent(self, event) -> None:
         path = self._node_at(event.position().x(), event.position().y())
@@ -468,26 +609,50 @@ class GraphItem(QQuickPaintedItem):
     def mousePressEvent(self, event) -> None:
         position = event.position()
         if event.button() == Qt.RightButton:
+            self._soltar_sin_mover()
             path = self._node_at(position.x(), position.y())
-            self.nodeMenuRequested.emit(path, position.x(), position.y())
+            zona = None if path or self._scene is None else \
+                self._scene.zone_at(*self.to_scene(position.x(), position.y()))
+            if zona is not None:
+                self.zoneMenuRequested.emit(zona[0], position.x(), position.y())
+            else:
+                self.nodeMenuRequested.emit(path, position.x(), position.y())
             event.accept()
             return
         self._dragging = True
         self._moved = 0.0
         self._drag_from = QPointF(position)
         self._pan_from = QPointF(self._pan)
+        # Sobre un archivo, en una vista con carpetas: si no se mueve, al rato se levanta.
+        self._hold_path = self._node_at(position.x(), position.y())
+        if self._hold_path and self._scene is not None and self._scene.zones:
+            self._hold_timer.start()
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:
+        if self._carry:
+            self._carry_pos = QPointF(event.position())
+            self._drop = self._destino(self._carry_pos)
+            self.update()
+            return
         if not self._dragging:
             return
         delta = event.position() - self._drag_from
         self._moved = max(self._moved, abs(delta.x()) + abs(delta.y()))
         if self._moved > 4.0:
             self._user_view = True
+            self._hold_timer.stop()
         self._apply_view(self._zoom, self._pan_from + delta)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._carry:
+            path, destino = self._carry, self._drop
+            self._dragging = False
+            self._soltar_sin_mover()
+            if destino is not None:
+                self.nodeDropped.emit(path, destino[0])
+            return
+        self._hold_timer.stop()
         was_dragging = self._dragging
         self._dragging = False
         if self._moved > 4.0:

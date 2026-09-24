@@ -19,10 +19,16 @@ Item {
     signal activated(string path)
     signal cleared()
     signal menuRequested(string path, real x, real y)
+    signal zoneMenuRequested(string folder, real x, real y)
+    signal dropped(string path, string folder)
     signal flash(string message)
     signal fullscreenToggled()
+    //: El archivo que se lleva pegado al ratón para soltarlo en otra carpeta ("" si ninguno).
+    readonly property string carrying: canvas.carrying
 
     function fit() { canvas.fit(); }
+    function vecino(path, dx, dy) { return canvas.vecino(path, dx, dy); }
+    function asegurarVisible(path) { canvas.asegurarVisible(path); }
     function centreOn(path) { canvas.centre_on(path); }
     function zoomIn() { canvas.zoom_by(1.25); }
     function zoomOut() { canvas.zoom_by(0.8); }
@@ -41,6 +47,8 @@ Item {
         onNodeActivated: function(path) { root.activated(path); }
         onBackgroundClicked: root.cleared()
         onNodeMenuRequested: function(path, x, y) { root.menuRequested(path, x, y); }
+        onZoneMenuRequested: function(folder, x, y) { root.zoneMenuRequested(folder, x, y); }
+        onNodeDropped: function(path, folder) { root.dropped(path, folder); }
 
         Component.onCompleted: app.graph.attach(canvas)
     }
