@@ -1,8 +1,5 @@
-// InspectorCard.qml — la ficha corta del archivo señalado.
-//
-// Un panel con nueve pestañas contesta mucho pero tarde: hay que buscar la
-// pestaña, leerla y volver.  Esta tarjeta contesta lo de siempre —qué es, quién
-// tira de él y de quién tira— sin apartar la vista del grafo.
+// InspectorCard.qml — la ficha corta del archivo señalado, sin apartar la vista del grafo.
+// Compacta por omisión (nombre, papel y cifras); la flecha o la tecla I despliegan descripción y motivo.
 import QtQuick
 import QtQuick.Layouts
 
@@ -10,135 +7,128 @@ Rectangle {
     id: card
 
     property var info: ({})
+    property bool expanded: false
+    signal toggleRequested()
     readonly property bool hasInfo: info && info.path !== undefined
+    readonly property bool hasDetail: hasInfo && (info.doc !== "" || info.proof !== "")
 
-    implicitWidth: 300
-    implicitHeight: column.implicitHeight + 22
+    width: Math.max(236, Math.min(360, column.implicitWidth + 24))
+    height: column.implicitHeight + 16
     radius: theme.radius
-    color: theme.overlay
+    color: Qt.alpha(theme.overlay, 0.96)
     border.width: 1
     border.color: theme.border_strong
     opacity: hasInfo ? 1 : 0
     visible: opacity > 0.01
 
     Behavior on opacity { NumberAnimation { duration: theme.fast } }
+    Behavior on height { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
 
     Rectangle {
         width: 3
-        height: parent.height - 16
+        height: parent.height - 14
         radius: 1.5
-        x: 0
         anchors.verticalCenter: parent.verticalCenter
         color: card.hasInfo ? card.info.roleColor : "transparent"
     }
 
     ColumnLayout {
         id: column
-        anchors.fill: parent
-        anchors.margins: 11
-        anchors.leftMargin: 15
-        spacing: 5
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.leftMargin: 13
+        anchors.rightMargin: 8
+        anchors.topMargin: 8
+        spacing: 3
 
-        Text {
+        // ── renglón 1: logo, nombre, papel, ciclo y la flecha ───────────────
+        RowLayout {
             Layout.fillWidth: true
-            text: card.hasInfo ? card.info.name : ""
-            color: theme.ink
-            font.pixelSize: theme.medium
-            font.family: theme.ui
-            font.weight: Font.DemiBold
-            elide: Text.ElideMiddle
-        }
-        Text {
-            Layout.fillWidth: true
-            text: card.hasInfo ? card.info.folder : ""
-            color: theme.ink_faint
-            font.pixelSize: theme.tiny
-            font.family: theme.mono
-            elide: Text.ElideMiddle
-        }
-
-        Row {
             spacing: 6
-            Layout.topMargin: 2
-            Rectangle {
-                width: roleText.width + 14
-                height: 18
-                radius: 9
-                color: "transparent"
-                border.width: 1
-                border.color: card.hasInfo ? card.info.roleColor : "transparent"
-                Text {
-                    id: roleText
-                    anchors.centerIn: parent
-                    text: card.hasInfo ? card.info.role : ""
-                    color: card.hasInfo ? card.info.roleColor : "transparent"
-                    font.pixelSize: theme.tiny
-                    font.family: theme.ui
-                    font.weight: Font.DemiBold
-                }
+
+            Image {
+                source: card.hasInfo && card.info.langIcon ? card.info.langIcon : ""
+                visible: source != ""
+                sourceSize.width: 28
+                sourceSize.height: 28
+                Layout.preferredWidth: 14
+                Layout.preferredHeight: 14
+                smooth: true
+                mipmap: true
             }
-            Rectangle {
-                width: cycleText.width + 14
-                height: 18
-                radius: 9
-                visible: card.hasInfo && card.info.inCycle
-                color: "transparent"
-                border.width: 1
-                border.color: theme.danger
-                Text {
-                    id: cycleText
+            Text {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 190
+                text: card.hasInfo ? card.info.name : ""
+                color: theme.ink
+                font.pixelSize: theme.medium
+                font.family: theme.ui
+                font.weight: Font.DemiBold
+                elide: Text.ElideMiddle
+            }
+            Chip { texto: card.hasInfo ? card.info.role : ""; tinta: card.hasInfo ? card.info.roleColor : theme.ink_faint }
+            Chip { texto: "en un ciclo"; tinta: theme.danger; visible: card.hasInfo && card.info.inCycle }
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 18
+                visible: card.hasDetail
+                Icon {
                     anchors.centerIn: parent
-                    text: "en un ciclo"
-                    color: theme.danger
-                    font.pixelSize: theme.tiny
-                    font.family: theme.ui
-                    font.weight: Font.DemiBold
+                    name: "chevron-down"
+                    size: 12
+                    tint: flecha.containsMouse ? theme.ink : theme.ink_faint
+                    rotation: card.expanded ? 180 : 0
+                    Behavior on rotation { NumberAnimation { duration: theme.fast } }
+                }
+                MouseArea {
+                    id: flecha
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: card.toggleRequested()
                 }
             }
         }
 
-        // Las tres cifras que se miran siempre, en columnas de ancho fijo para
-        // que no bailen al cambiar de archivo.
-        Row {
-            Layout.topMargin: 4
-            spacing: 0
-            Repeater {
-                model: card.hasInfo ? [
-                    {"n": card.info.usedBy,    "t": "usado por"},
-                    {"n": card.info.dependsOn, "t": "depende de"},
-                    {"n": card.info.lines,     "t": "líneas"}
-                ] : []
-                delegate: Column {
-                    required property var modelData
-                    width: 88
-                    spacing: 1
-                    Text {
-                        text: modelData.n
-                        color: theme.ink
-                        font.pixelSize: 17
-                        font.family: theme.mono
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
-                        text: modelData.t
-                        color: theme.ink_faint
-                        font.pixelSize: theme.tiny
-                        font.family: theme.ui
-                    }
-                }
+        // ── renglón 2: carpeta y las tres cifras en línea ────────────────────
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                Layout.maximumWidth: 110
+                text: card.hasInfo ? card.info.folder : ""
+                visible: text !== ""
+                color: theme.ink_faint
+                font.pixelSize: theme.tiny
+                font.family: theme.mono
+                elide: Text.ElideMiddle
+            }
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.StyledText
+                text: !card.hasInfo ? "" :
+                      "usado por " + card.cifra(card.info.usedBy) + "  ·  depende de "
+                      + card.cifra(card.info.dependsOn) + "  ·  " + card.cifra(card.info.lines) + " líneas"
+                color: theme.ink_faint
+                font.pixelSize: theme.small
+                font.family: theme.ui
             }
         }
 
+        // ── desplegado: la descripción y por qué se clasificó así ──────────
         Rectangle {
             Layout.fillWidth: true
-            Layout.topMargin: 4
+            Layout.topMargin: 3
             Layout.preferredHeight: 1
             color: theme.border
-            visible: card.hasInfo && card.info.doc !== ""
+            visible: card.expanded && card.hasDetail
         }
         Text {
             Layout.fillWidth: true
-            visible: card.hasInfo && card.info.doc !== ""
+            Layout.maximumWidth: 330
+            visible: card.expanded && card.hasInfo && card.info.doc !== ""
             text: card.hasInfo ? card.info.doc : ""
             color: theme.ink_dim
             font.pixelSize: theme.small
@@ -149,6 +139,9 @@ Rectangle {
         }
         Text {
             Layout.fillWidth: true
+            Layout.maximumWidth: 330
+            Layout.bottomMargin: 1
+            visible: card.expanded && card.hasInfo && card.info.proof !== ""
             text: card.hasInfo ? "clasificado así porque " + card.info.proof : ""
             color: theme.ink_faint
             font.pixelSize: theme.tiny
@@ -156,6 +149,31 @@ Rectangle {
             wrapMode: Text.WordWrap
             maximumLineCount: 2
             elide: Text.ElideRight
+        }
+    }
+
+    // La cifra en blanco y en negrita; la palabra que la acompaña, tenue.
+    function cifra(n) {
+        return "<b><font color=\"" + theme.ink + "\">" + n + "</font></b>";
+    }
+
+    component Chip: Rectangle {
+        property string texto: ""
+        property color tinta: theme.ink_faint
+        implicitWidth: chipText.implicitWidth + 12
+        implicitHeight: 16
+        radius: 8
+        color: "transparent"
+        border.width: 1
+        border.color: tinta
+        Text {
+            id: chipText
+            anchors.centerIn: parent
+            text: parent.texto
+            color: parent.tinta
+            font.pixelSize: theme.tiny
+            font.family: theme.ui
+            font.weight: Font.DemiBold
         }
     }
 }

@@ -43,6 +43,11 @@ CARD_TEXT_MAX_PX = 15.0
 CARD_TEXT_MIN_H = 11.0
 CARD_TEXT_MIN_W = 36.0
 
+#: Por debajo de esto (px en pantalla) una tarjeta se pinta como tesela maciza del color de su papel.
+TILE_MIN_W = 18.0
+TILE_MIN_H = 9.0
+TILE_ALPHA = {Emphasis.NORMAL: 0.62, Emphasis.MUTED: 0.16}
+
 #: Radio mínimo de un punto de gráfica en pantalla.
 DOT_MIN_PX = 3.0
 
@@ -51,6 +56,10 @@ ARROW_MIN_ZOOM = 0.35
 
 #: Lo que el foco ilumina: la capa que se repinta en cada fotograma.
 _LIVE = frozenset({Emphasis.FOCUS, Emphasis.UPSTREAM, Emphasis.DOWNSTREAM})
+
+#: Con más aristas encendidas que esto, se atenúan en proporción: novecientas opacas son un muro.
+LIVE_MANY = 60
+LIVE_DAMP_MIN = 0.2
 
 
 def _outside(x0: float, y0: float, x1: float, y1: float,
@@ -89,9 +98,9 @@ class ScenePainter:
         self._fonts: dict[tuple[int, bool], QFont] = {}
         self._metrics: dict[tuple[int, bool], QFontMetricsF] = {}
         self._icons: dict[str, QPixmap | None] = {}
-        self._silhouettes: dict[str, QPixmap | None] = {}
         self._pens: dict[tuple, QPen] = {}
         self._elided: dict[tuple, str] = {}
+        self._damp = 1.0
 
     # ── cachés ──────────────────────────────────────────────────────────────
     def color(self, value: str, alpha: float = 1.0) -> QColor:
@@ -114,22 +123,6 @@ class ScenePainter:
                     pixmap = loaded
             self._icons[lang] = pixmap
         return self._icons[lang]
-
-    def silhouette(self, lang: str) -> QPixmap | None:
-        """El logo del lenguaje en blanco plano, conservando su forma (sin sus colores)."""
-        if lang not in self._silhouettes:
-            icon = self.lang_icon(lang)
-            flat = None
-            if icon is not None:
-                flat = QPixmap(icon.size())
-                flat.fill(Qt.transparent)
-                p = QPainter(flat)
-                p.drawPixmap(0, 0, icon)
-                p.setCompositionMode(QPainter.CompositionMode_SourceIn)
-                p.fillRect(flat.rect(), QColor(THEME.palette.ink))
-                p.end()
-            self._silhouettes[lang] = flat
-        return self._silhouettes[lang]
 
     def pen(self, colour: str, alpha: float, width: float,
             cosmetic: bool = True, cap=Qt.RoundCap) -> QPen:
@@ -184,6 +177,8 @@ class ScenePainter:
         painter.setRenderHint(QPainter.TextAntialiasing, True)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         zoom = max(zoom, 1e-4)
+        vivas = 0 if force is not None else sum(1 for link in scene.links if link.emphasis in _LIVE)
+        self._damp = 1.0 if vivas <= LIVE_MANY else max(LIVE_DAMP_MIN, math.sqrt(LIVE_MANY / vivas))
 
         # El recorte también en Qt: una arista que cruza la ventana se descarta antes de rasterizarla.
         if clip is not None:
@@ -270,6 +265,8 @@ class ScenePainter:
         if link.backward and emphasis is Emphasis.NORMAL:
             style = _STYLES[Emphasis.BACKWARD]
         colour = link.color if emphasis in (Emphasis.NORMAL, Emphasis.MUTED) else style.color
+        if emphasis in _LIVE and self._damp < 1.0:
+            return (colour, style.alpha * self._damp, link.width * 1.1)
         return (colour, style.alpha, link.width * style.width_scale)
 
     def _links(self, painter: QPainter, links: list[tuple[Link, Emphasis]], arrows: bool) -> None:
@@ -344,6 +341,9 @@ class ScenePainter:
         if node.shape is NodeShape.DOT:
             self._dot(painter, node, emphasis, zoom)
             return
+        if node.width * zoom < TILE_MIN_W or node.height * zoom < TILE_MIN_H:
+            self._tile(painter, node, emphasis, zoom)
+            return
         style = _STYLES[emphasis]
         rect = QRectF(node.left, node.top, node.width, node.height)
         live = emphasis is not Emphasis.MUTED
@@ -388,6 +388,21 @@ class ScenePainter:
         painter.drawText(QRectF(rect.left() + pad, rect.top(), available, rect.height()),
                          Qt.AlignVCenter | Qt.AlignLeft, text)
 
+    def _tile(self, painter: QPainter, node: Node, emphasis: Emphasis, zoom: float) -> None:
+        """Una tarjeta que ya no se lee: tesela maciza del color de su papel (o del foco que la enciende)."""
+        style = _STYLES[emphasis]
+        colour = node.color if emphasis in (Emphasis.NORMAL, Emphasis.MUTED) else style.color
+        alpha = TILE_ALPHA.get(emphasis, LIVE_ALPHA)
+        rect = QRectF(node.left, node.top, node.width, node.height)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self.color(colour, alpha))
+        painter.drawRect(rect)
+        if emphasis is Emphasis.FOCUS or node.anchored:
+            aire = 2.0 / zoom
+            painter.setPen(self.pen(THEME.palette.accent, 1.0, 1.5))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(rect.adjusted(-aire, -aire, aire, aire))
+
     def _dot(self, painter: QPainter, node: Node, emphasis: Emphasis, zoom: float) -> None:
         """Un punto de gráfica: redondo, con un aro blanco cuando es el que se mira."""
         style = _STYLES[emphasis]
@@ -415,15 +430,15 @@ class ScenePainter:
         painter.setPen(QPen(self.color(THEME.palette.accent, 0.9), 1.6))
         painter.drawEllipse(centre, radius, radius)
 
-        # El logo del lenguaje como silueta tenue: dice en qué arranca sin competir con el texto.
-        icon = self.silhouette(hub.lang) if hub.lang else None
+        # El logo del lenguaje con sus colores de marca, de fondo: en qué habla es parte de «por dónde se empieza».
+        icon = self.lang_icon(hub.lang) if hub.lang else None
         if icon is not None:
             painter.save()
             clip = QPainterPath()
             clip.addEllipse(centre, radius - 3, radius - 3)
             painter.setClipPath(clip, Qt.IntersectClip)
-            painter.setOpacity(0.14)
-            side = radius * 1.55
+            painter.setOpacity(0.5)
+            side = radius * 1.7
             painter.drawPixmap(QRectF(hub.x - side / 2, hub.y - side / 2, side, side),
                                icon, QRectF(icon.rect()))
             painter.restore()
@@ -431,25 +446,24 @@ class ScenePainter:
         name_size = int(round(min(max(THEME.typography.medium, 11.0 / zoom), radius * 0.4)))
         tiny = int(round(min(max(THEME.typography.tiny, 9.0 / zoom), radius * 0.25)))
         gap = name_size * 0.5 + tiny * 0.95
-
-        painter.setFont(self.font(tiny, True))
-        painter.setPen(self.color(THEME.palette.ink_faint))
-        painter.drawText(QRectF(hub.x - radius, hub.y - gap - tiny, radius * 2, tiny * 2),
-                         Qt.AlignCenter, "ARRANQUE")
+        halo = 1.2 / zoom
 
         name = hub.path.rsplit("/", 1)[-1] if hub.path else hub.label
-        painter.setFont(self.font(name_size, True))
-        painter.setPen(self.color(THEME.palette.ink))
         name = self.metrics(name_size, True).elidedText(name, Qt.ElideMiddle, radius * 1.75)
-        painter.drawText(QRectF(hub.x - radius, hub.y - name_size, radius * 2, name_size * 2),
-                         Qt.AlignCenter, name)
-
+        renglones = [("ARRANQUE", tiny, True, THEME.palette.ink_dim, hub.y - gap - tiny, tiny * 2),
+                     (name, name_size, True, THEME.palette.ink, hub.y - name_size, name_size * 2)]
         if hub.detail:
-            painter.setFont(self.font(tiny))
-            painter.setPen(self.color(THEME.palette.ink_faint))
             detail = self.metrics(tiny).elidedText(hub.detail, Qt.ElideMiddle, radius * 1.8)
-            painter.drawText(QRectF(hub.x - radius, hub.y + gap - tiny, radius * 2, tiny * 2),
-                             Qt.AlignCenter, detail)
+            renglones.append((detail, tiny, False, THEME.palette.ink_dim, hub.y + gap - tiny, tiny * 2))
+        for texto, size, bold, tinta, top, alto in renglones:
+            caja = QRectF(hub.x - radius, top, radius * 2, alto)
+            painter.setFont(self.font(size, bold))
+            # Un halo oscuro alrededor de la letra: se lee encima de cualquier color del logo.
+            painter.setPen(self.color(THEME.palette.canvas, 0.85))
+            for dx, dy in ((-halo, 0.0), (halo, 0.0), (0.0, -halo), (0.0, halo)):
+                painter.drawText(caja.translated(dx, dy), Qt.AlignCenter, texto)
+            painter.setPen(self.color(tinta))
+            painter.drawText(caja, Qt.AlignCenter, texto)
 
     def _label(self, painter: QPainter, label: Label, zoom: float = 1.0) -> None:
         painter.save()

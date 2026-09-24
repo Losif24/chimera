@@ -20,7 +20,8 @@ from ..render.theme import THEME
 QML_IMPORT_NAME = "chimera"
 QML_IMPORT_MAJOR_VERSION = 1
 
-MIN_ZOOM, MAX_ZOOM = 0.06, 6.0
+#: El mínimo deja que hasta un proyecto de miles de archivos quepa entero al encajar.
+MIN_ZOOM, MAX_ZOOM = 0.02, 6.0
 WHEEL_STEP = 1.16
 #: El encuadre automático no amplía más que esto: un vecindario de dos archivos no llena la pantalla.
 FIT_MAX_ZOOM = 1.5
@@ -534,3 +535,13 @@ class GraphItem(QQuickPaintedItem):
         return self._hovered
 
     hovered = Property(str, _get_hovered, notify=nodeHovered)
+
+    def _get_hovered_box(self) -> QRectF:
+        """Dónde está en pantalla el archivo bajo el ratón: la ficha flotante se aparta si lo tapa."""
+        node = self._scene.node(self._hovered) if self._scene is not None and self._hovered else None
+        if node is None:
+            return QRectF()
+        return QRectF(self._pan.x() + node.left * self._zoom, self._pan.y() + node.top * self._zoom,
+                      node.width * self._zoom, node.height * self._zoom)
+
+    hoveredBox = Property(QRectF, _get_hovered_box, notify=nodeHovered)

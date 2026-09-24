@@ -52,6 +52,8 @@ ORBIT_GAP = 10.0           # entre tarjetas dentro del bloque de una carpeta
 ORBIT_BLOCK_GAP = 60.0     # entre el bloque de una carpeta y el siguiente
 ORBIT_HUB_GAP = 90.0       # aire mínimo entre el nudo y el bloque más cercano
 HUB_RADIUS = 62.0          # el nudo del arranque, en el centro
+#: Hasta cuántas carpetas caben en un solo anillo; más, en anillos concéntricos.
+RING_MAX_BLOCKS = 8
 
 
 def concept_map(view: ProjectView, painter: ColorScheme) -> Scene:
@@ -78,22 +80,12 @@ def concept_map(view: ProjectView, painter: ColorScheme) -> Scene:
         rows = math.ceil(len(members) / cols)
         width = cols * CARD_W + (cols - 1) * ORBIT_GAP
         height = rows * CARD_H + (rows - 1) * ORBIT_GAP
-        bubble = math.hypot(width, height) / 2 + ORBIT_BLOCK_GAP / 2
+        # El círculo del bloque incluye su título arriba o abajo, para que ningún vecino lo pise.
+        bubble = math.hypot(width, height + 106.0) / 2 + ORBIT_BLOCK_GAP / 6
         blocks.append((name, members, cols, width, height, bubble))
 
-    # Bloques tratados como círculos en el anillo; el primero centrado arriba para que el mapa quede simétrico.
-    ring = sum(bubble * 2 for *_, bubble in blocks) / (2 * math.pi)
-    angle = -math.pi / 2 - (blocks[0][5] * 2 / ring) / 2 if blocks else 0.0
-    for name, members, cols, width, height, bubble in blocks:
-        span = (bubble * 2) / ring
-        centre_angle = angle + span / 2
-        angle += span
-        c, s = math.cos(centre_angle), math.sin(centre_angle)
-        # Cada bloque tan cerca del nudo como permite su propio lado, no el del más grande.
-        reach = abs(c) * width / 2 + abs(s) * height / 2
-        radius = max(ring, HUB_RADIUS + ORBIT_HUB_GAP + reach)
-        cx, cy = c * radius, s * radius
-
+    sitios = _en_anillo(blocks) if len(blocks) <= RING_MAX_BLOCKS else _en_anillos(blocks)
+    for (name, members, cols, width, height, bubble), (cx, cy) in zip(blocks, sitios):
         colour = painter.group(name, order)
         left, top = cx - width / 2, cy - height / 2
         # El título se aleja del centro: arriba en la mitad de arriba, abajo en la de abajo.
@@ -162,7 +154,51 @@ def concept_map(view: ProjectView, painter: ColorScheme) -> Scene:
                                    view.is_backward(other, root_path), 0.0,
                                    inset=HUB_RADIUS + 4))
 
-    return scene.index()
+    return _adelgazar_atras(scene).index()
+
+
+def _en_anillo(blocks: list[tuple]) -> list[tuple[float, float]]:
+    """Pocos bloques: un anillo, el primero centrado arriba, cada uno tan cerca del nudo como permite su lado."""
+    ring = sum(b[5] * 2 for b in blocks) / (2 * math.pi)
+    angle = -math.pi / 2 - (blocks[0][5] * 2 / ring) / 2 if blocks else 0.0
+    sitios = []
+    for _, _, _, width, height, bubble in blocks:
+        span = (bubble * 2) / ring
+        centre_angle = angle + span / 2
+        angle += span
+        c, s = math.cos(centre_angle), math.sin(centre_angle)
+        reach = abs(c) * width / 2 + abs(s) * height / 2
+        radius = max(ring, HUB_RADIUS + ORBIT_HUB_GAP + reach)
+        sitios.append((c * radius, s * radius))
+    return sitios
+
+
+def _en_anillos(blocks: list[tuple]) -> list[tuple[float, float]]:
+    """Muchos bloques: anillos concéntricos, los grandes dentro; un solo anillo dejaba el centro vacío y el mapa sin caber."""
+    orden = sorted(range(len(blocks)), key=lambda i: (-blocks[i][5], blocks[i][0]))
+    sitios: list[tuple[float, float]] = [(0.0, 0.0)] * len(blocks)
+    borde = HUB_RADIUS + ORBIT_HUB_GAP * 0.6
+    i = 0
+    while i < len(orden):
+        grande = blocks[orden[i]][5]
+        radio = borde + grande
+        # Un 8 % de holgura: la cuerda entre dos vecinos es algo más corta que el arco que se les reparte.
+        capacidad = 2 * math.pi * radio * 0.92
+        anillo: list[int] = []
+        usado = 0.0
+        while i < len(orden) and (not anillo or usado + 2 * blocks[orden[i]][5] <= capacidad):
+            anillo.append(orden[i])
+            usado += 2 * blocks[orden[i]][5]
+            i += 1
+        extra = max(0.0, 2 * math.pi * radio - usado) / len(anillo)
+        angulo = -math.pi / 2 - (2 * blocks[anillo[0]][5] + extra) / radio / 2
+        for j in anillo:
+            paso = (2 * blocks[j][5] + extra) / radio
+            centro = angulo + paso / 2
+            angulo += paso
+            sitios[j] = (math.cos(centro) * radio, math.sin(centro) * radio)
+        borde = radio + grande
+    return sitios
 
 
 def _tinta_por_cantidad(n: int) -> str:
@@ -338,7 +374,20 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
         if a is None or b is None:
             continue
         scene.add_link(_card_link(a, b, backward))
-    return scene.index()
+    return _adelgazar_atras(scene).index()
+
+
+#: A partir de cuántas dependencias hacia atrás se afinan: cientos a 2,5 px son una mancha roja.
+ATRAS_MUCHAS = 60
+
+
+def _adelgazar_atras(scene: Scene) -> Scene:
+    """Con muchas dependencias hacia atrás, a trazo fino: siguen en rojo y se distinguen una a una."""
+    atras = [link for link in scene.links if link.backward]
+    if len(atras) > ATRAS_MUCHAS:
+        for link in atras:
+            link.width = 0.8
+    return scene
 
 
 def _card_link(a: Node, b: Node, backward: bool) -> Link:
@@ -366,10 +415,36 @@ ROW_GAP = 12.0
 MAX_ROWS = 16
 #: Separación vertical de los renglones de rótulo: dos a esta distancia no se tocan ni al tamaño máximo.
 LINE = 32.0
+#: Entre renglones de un mismo párrafo del título.
+PARA_LINE_V = 20.0
+
+
+#: Topes de tarjetas por columna que se prueban cuando el vecindario se maqueta a medida.
+_TOPES_VECINOS = (16, 24, 32, 48, 64, 96, 128, 192)
+
+
+def _tope_vecinos(arriba: list[list[str]], abajo: list[list[str]],
+                  size: tuple[float, float] | None) -> tuple[int, float]:
+    """Tarjetas por columna (16 de siempre, más si hay cientos de vecinos) y el zoom al que se verá."""
+    if size is None:
+        return MAX_ROWS, 1.0
+    mejor, plan = -1.0, (MAX_ROWS, 1.0)
+    for tope in _TOPES_VECINOS:
+        columnas = sum(math.ceil(len(anillo) / tope) for anillo in arriba + abajo)
+        ancho = CARD_W + columnas * (CARD_W + COL_GAP) + COL_GAP
+        filas = max([min(len(anillo), tope) for anillo in arriba + abajo] or [1])
+        zoom = 1.0
+        # Dos pasadas: los rótulos crecen cuanto más lejos se vea, y eso quita un poco de sitio.
+        for _ in range(2):
+            alto = filas * (CARD_H + ROW_GAP) + LINE * 6 * max(1.0, 1.0 / zoom)
+            zoom = min(size[0] / ancho, size[1] / alto)
+        if zoom > mejor * 1.02:
+            mejor, plan = zoom, (tope, zoom)
+    return plan
 
 
 def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
-                  hops: int = 1) -> Scene:
+                  hops: int = 1, size: tuple[float, float] | None = None) -> Scene:
     """Un archivo en el centro: a la izquierda quien tira de él, a la derecha lo que necesita."""
     scene = Scene(mode="vecindario")
     if not centre or centre not in view.by_path:
@@ -377,7 +452,7 @@ def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
         scene.hub = Node(
             path=entry.path if entry else "", label=view.name, x=0.0, y=0.0,
             color=THEME.palette.accent, shape=NodeShape.HUB, radius=58.0,
-            detail=files_text(len(view.files)))
+            lang=entry.lang if entry else "", detail=files_text(len(view.files)))
         _title(scene, "VECINDARIO",
                "Elige un archivo —en la lista de la izquierda o pulsándolo en "
                "cualquier otra vista— y aquí sale con lo que tiene alrededor.",
@@ -397,8 +472,11 @@ def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
         detail=f"{row.lines} líneas · {row.layer}"))
     node.emphasis = Emphasis.FOCUS
 
-    columnas += _side(scene, view, painter, arriba, ocupados, -1, Emphasis.UPSTREAM)
-    columnas += _side(scene, view, painter, abajo, ocupados, +1, Emphasis.DOWNSTREAM)
+    tope, zoom = _tope_vecinos(arriba, abajo, size)
+    # Cuánto más grandes van los rótulos para leerse a ~11 px al zoom previsto.
+    k = max(1.0, 1.0 / zoom)
+    columnas += _side(scene, view, painter, arriba, ocupados, -1, Emphasis.UPSTREAM, tope)
+    columnas += _side(scene, view, painter, abajo, ocupados, +1, Emphasis.DOWNSTREAM, tope)
 
     presentes = {n.path for n in scene.nodes}
     # Ordenado: el orden de un conjunto cambia entre ejecuciones y las aristas se pintan en orden.
@@ -418,16 +496,23 @@ def neighbourhood(view: ProjectView, painter: ColorScheme, centre: str | None,
             scene.add_link(link)
 
     techo = min(n.y for n in scene.nodes) - CARD_H / 2
-    _headings(scene, columnas, bool(arriba), bool(abajo), techo)
+    _headings(scene, columnas, bool(arriba), bool(abajo), techo, k)
     rompen = sum(len(anillo) for anillo in arriba)
     necesita = sum(len(anillo) for anillo in abajo)
+    # Sobre la masa de tarjetas y no sobre el archivo: con todo a un lado, sobresaldría al vacío.
+    centro_x = (min(n.left for n in scene.nodes) + max(n.left + n.width for n in scene.nodes)) / 2
     _title(
         scene, f"VECINDARIO DE {row.name.upper()}",
         f"{files_text(rompen)} se entera{'n' if rompen != 1 else ''} si lo tocas · "
         f"necesita {necesita} para funcionar" + ("" if hops == 1 else f" · a {hops} saltos"),
         "la pregunta de esta vista es «¿qué toco si cambio esto?»",
-        bottom=techo - 18.0 - LINE * 2.3)
-    return scene.index()
+        bottom=techo - (18.0 + LINE * 2.3) * k, k=k, x=centro_x)
+    return _adelgazar_atras(scene).index()
+
+
+def _ancho_escalado(texto: str, size: float, bold: bool, k: float) -> float:
+    """El ancho de un rótulo agrandado `k` veces; la estimación de siempre ya lleva holgura, así que se recorta."""
+    return text_width(texto, size, bold) * (k * 0.78 if k > 1.0 else 1.0)
 
 
 def _wrap(texto: str, size: float, width: float) -> list[str]:
@@ -447,41 +532,55 @@ def _wrap(texto: str, size: float, width: float) -> list[str]:
     return renglones
 
 
-def _title(scene: Scene, titulo: str, subtitulo: str, pie: str, bottom: float) -> None:
-    """Título, subtítulo y pie centrados sobre el archivo del medio, apilados hacia arriba desde `bottom`."""
-    lineas: list[tuple[str, str, int, bool]] = [(titulo, THEME.palette.ink, THEME.typography.medium, True)]
-    lineas += [(t, THEME.palette.ink_dim, THEME.typography.small, False)
-               for t in _wrap(subtitulo, THEME.typography.small, 620.0)]
+def _title(scene: Scene, titulo: str, subtitulo: str, pie: str, bottom: float,
+           k: float = 1.0, x: float = 0.0) -> None:
+    """Título, subtítulo y pie centrados en `x`, apilados hacia arriba desde `bottom`.
+
+    `k` agranda letra, ancho y renglones cuando el dibujo se va a ver de lejos (y los parte más cortos)."""
+    corte = 620.0 if k <= 1.0 else 280.0
+    parrafos = [[(titulo, THEME.palette.ink, THEME.typography.medium, True)],
+                [(t, THEME.palette.ink_dim, THEME.typography.small, False)
+                 for t in _wrap(subtitulo, THEME.typography.small, corte)]]
     if pie:
-        lineas.append((pie, THEME.palette.ink_faint, THEME.typography.tiny, False))
-    y = bottom - LINE * (len(lineas) - 1)
-    for texto, color, size, bold in lineas:
-        scene.labels.append(Label(
-            text=texto, x=0.0, y=y, color=color, size=size, bold=bold, align="center",
-            max_width=text_width(texto, size, bold), grow=True))
-        y += LINE
+        parrafos.append([(t, THEME.palette.ink_faint, THEME.typography.tiny, False)
+                         for t in _wrap(pie, THEME.typography.tiny, corte if k > 1.0 else 2000.0)])
+    # De abajo arriba: renglones de un párrafo a interlineado, párrafos a un renglón entero.
+    y = bottom
+    for p, parrafo in enumerate(reversed(parrafos)):
+        if p:
+            y -= (LINE - PARA_LINE_V) * k
+        for texto, color, size, bold in reversed(parrafo):
+            scene.labels.append(Label(
+                text=texto, x=x, y=y, color=color, size=size, bold=bold, align="center",
+                max_width=_ancho_escalado(texto, size, bold, k), grow=True,
+                max_size=size * k if k > 1.0 else 0.0))
+            y -= PARA_LINE_V * k
 
 
 def _headings(scene: Scene, columnas: list[tuple[str, float, int]],
-              hay_arriba: bool, hay_abajo: bool, techo: float) -> None:
+              hay_arriba: bool, hay_abajo: bool, techo: float, k: float = 1.0) -> None:
     """Qué lado es cuál y a qué distancia; los dos rótulos crecen hacia fuera y no se encuentran."""
+    size = THEME.typography.small
+    techo_k = size * k if k > 1.0 else 0.0
     for texto, x, ancho in columnas:
         scene.labels.append(Label(
-            text=texto, x=x, y=techo - 18.0, color=THEME.palette.ink_faint,
-            size=THEME.typography.small, align="center", max_width=ancho))
-    fila = techo - 18.0 - LINE * 1.15
+            text=texto, x=x, y=techo - 18.0 * k, color=THEME.palette.ink_faint,
+            size=size, align="center", max_width=max(ancho, _ancho_escalado(texto, size, False, k)),
+            max_size=techo_k))
+    fila = techo - (18.0 + LINE * 1.15) * k
     borde = CARD_W / 2 + COL_GAP * 0.3
-    size = THEME.typography.small
     if hay_arriba:
         texto = "SE ROMPEN SI LO TOCAS  →"
         scene.labels.append(Label(
             text=texto, x=-borde, y=fila, color=THEME.palette.positive, size=size,
-            bold=True, align="right", max_width=text_width(texto, size, True), grow=True))
+            bold=True, align="right", max_width=_ancho_escalado(texto, size, True, k), grow=True,
+            max_size=techo_k))
     if hay_abajo:
         texto = "←  LO QUE NECESITA PARA FUNCIONAR"
         scene.labels.append(Label(
             text=texto, x=borde, y=fila, color=THEME.palette.info, size=size,
-            bold=True, align="left", max_width=text_width(texto, size, True), grow=True))
+            bold=True, align="left", max_width=_ancho_escalado(texto, size, True, k), grow=True,
+            max_size=techo_k))
 
 
 def _rings(step, centre: str, hops: int) -> list[list[str]]:
@@ -505,7 +604,7 @@ def _rings(step, centre: str, hops: int) -> list[list[str]]:
 
 def _side(scene: Scene, view: ProjectView, painter: ColorScheme,
           rings: list[list[str]], taken: set[str], direction: int,
-          emphasis: Emphasis) -> list[tuple[str, float, int]]:
+          emphasis: Emphasis, tope: int = MAX_ROWS) -> list[tuple[str, float, int]]:
     """Un lado entero: una columna por salto, apilando hacia fuera sin pisarse nunca."""
     puestas: list[tuple[str, float, int]] = []
     offset = CARD_W / 2 + COL_GAP
@@ -516,7 +615,7 @@ def _side(scene: Scene, view: ProjectView, painter: ColorScheme,
         taken.update(group)
         # Los de la misma carpeta, juntos: cuenta de dónde viene el acoplamiento.
         group.sort(key=lambda p: (view.by_path[p].folder, view.by_path[p].name))
-        columns = _chunks(group, MAX_ROWS)
+        columns = _chunks(group, tope)
         for index, column in enumerate(columns):
             x = direction * (offset + index * (CARD_W + COL_GAP) + CARD_W / 2)
             top = -((len(column) - 1) * (CARD_H + ROW_GAP)) / 2
@@ -682,4 +781,4 @@ LAYOUTS = {
 }
 
 #: Las que se maquetan a la medida del lienzo (reciben `size=(ancho, alto)` en píxeles).
-RESPONSIVE = frozenset({"capas", "peso", "calor", "reparto", "lineas"})
+RESPONSIVE = frozenset({"capas", "vecindario", "peso", "calor", "reparto", "lineas"})

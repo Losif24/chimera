@@ -27,6 +27,18 @@ ApplicationWindow {
     property string toast: ""
     //: El grafo solo, sin paneles laterales (F11): no cambia el dibujo, sólo el sitio que le queda.
     property bool graphFullscreen: false
+    //: La ficha flotante con descripción y motivo (tecla I); se recuerda entre sesiones.
+    property bool fichaAmpliada: app.uiPref("fichaAmpliada") === "1"
+
+    function alternarFicha() {
+        window.fichaAmpliada = !window.fichaAmpliada;
+        app.setUiPref("fichaAmpliada", window.fichaAmpliada ? "1" : "0");
+    }
+
+    // La ficha del archivo elegido; en Vecindario no, porque su título ya lo dice y taparía el dibujo.
+    function fichaDeLaSeleccion() {
+        return window.selected && app.graph.mode !== "vecindario" ? app.fileInfo(window.selected) : ({});
+    }
 
     function flash(message) {
         window.toast = message;
@@ -131,6 +143,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Left";     onActivated: app.graph.back() }
     Shortcut { sequence: "Alt+Right";    onActivated: app.graph.forward() }
     Shortcut { sequence: "Ctrl+P";       onActivated: app.graph.toggleAnchor() }
+    Shortcut { sequence: "I";            onActivated: window.alternarFicha() }
     // Una tecla por vista en el orden de la barra; el `if` cubre que haya menos vistas que teclas.
     Shortcut { sequences: ["1","2","3","4","5","6","7"]
                onActivated: {
@@ -357,8 +370,7 @@ ApplicationWindow {
 
                     onHovered: function(path) {
                         window.hovered = path;
-                        inspector.info = path ? app.fileInfo(path)
-                                              : (window.selected ? app.fileInfo(window.selected) : ({}));
+                        inspector.info = path ? app.fileInfo(path) : window.fichaDeLaSeleccion();
                     }
                     onPicked: function(path) { app.graph.select(path); files.revealSelected(); }
                     onActivated: function(path) { window.openEditor(path); }
@@ -374,9 +386,17 @@ ApplicationWindow {
 
                 InspectorCard {
                     id: inspector
-                    anchors.left: parent.left
                     anchors.bottom: parent.bottom
-                    anchors.margins: theme.space_3
+                    anchors.bottomMargin: theme.space_3
+                    expanded: window.fichaAmpliada
+                    onToggleRequested: window.alternarFicha()
+                    // Si tapa el archivo señalado, se pasa a la derecha (junto a los mandos de zoom, sin pisarlos).
+                    readonly property rect hueco: canvas.hoveredBox
+                    readonly property bool tapa: hueco.width > 0
+                        && hueco.x < theme.space_3 + width + 8
+                        && hueco.y + hueco.height > parent.height - height - theme.space_3 - 8
+                    x: tapa ? parent.width - width - 54 : theme.space_3
+                    Behavior on x { NumberAnimation { duration: theme.normal; easing.type: Easing.OutCubic } }
                 }
 
                 // El aviso flotante: dice que algo pasó y se va solo, sin botón de aceptar.
@@ -645,7 +665,10 @@ ApplicationWindow {
         target: app.graph
         function onSelectionChanged(path) {
             window.selected = path;
-            inspector.info = path ? app.fileInfo(path) : ({});
+            inspector.info = window.fichaDeLaSeleccion();
+        }
+        function onModeChanged() {
+            if (!window.hovered) inspector.info = window.fichaDeLaSeleccion();
         }
     }
     Connections {

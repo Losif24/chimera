@@ -784,7 +784,10 @@ class GraphBridge(QObject):
         Las vistas a medida se maquetan al hueco del lienzo; al exportar, a su tamaño grande de siempre."""
         scheme = ColorScheme(view, self._by_role)
         if self._mode == "vecindario":
-            return neighbourhood(view, scheme, self._selected, self._hops)
+            medida = None if exportar else self._medida()
+            scene = neighbourhood(view, scheme, self._selected, self._hops, size=medida)
+            scene._medida = medida
+            return scene
 
         medida = None if exportar or self._mode not in RESPONSIVE else self._medida()
         key = (self._mode, self._by_role, self._only_backward, view.name, medida)
@@ -1168,6 +1171,18 @@ _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 #: sobrescribir por accidente—; es la fila cero, siempre disponible,
 #: siempre la primera de la lista.
 DEFAULT_PRESET_NAME = "Chimera (de fábrica)"
+
+
+#: Preferencias pequeñas de la ventana de ANÁLISIS (p. ej. la ficha desplegada), en su propio archivo.
+_ANALISIS_PREFS_FILE = registry.HOME / "analisis_prefs.json"
+
+
+def _load_analisis_prefs() -> dict:
+    try:
+        data = json.loads(_ANALISIS_PREFS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _default_preset_colors() -> dict[str, str]:
@@ -2100,6 +2115,24 @@ class Bridge(QObject):
         """
         return _lang_icon_url(lang)
 
+    @Slot(str, result=str)
+    def uiPref(self, key: str) -> str:
+        return str(_load_analisis_prefs().get(key, ""))
+
+    @Slot(str, str)
+    def setUiPref(self, key: str, value: str) -> None:
+        prefs = _load_analisis_prefs()
+        if prefs.get(key) == value:
+            return
+        prefs[key] = value
+        try:
+            _ANALISIS_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = _ANALISIS_PREFS_FILE.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(prefs, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, _ANALISIS_PREFS_FILE)
+        except OSError:
+            pass
+
     @Slot(str, result="QVariantMap")
     def fileInfo(self, path: str) -> dict:
         """La ficha corta de un archivo, para la tarjeta flotante."""
@@ -2114,6 +2147,7 @@ class Bridge(QObject):
             "role": row.role.value,
             "roleColor": ROLE_COLORS.get(row.role, "#5E5E66"),
             "lang": row.lang,
+            "langIcon": _lang_icon_url(row.lang),
             "proof": row.proof,
             "lines": row.lines,
             "doc": row.doc[:220],

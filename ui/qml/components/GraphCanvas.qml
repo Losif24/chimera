@@ -11,6 +11,8 @@ Item {
 
     //: Si los paneles laterales están ocultos; los mueve Main.qml.
     property bool fullscreen: false
+    //: Dónde está el archivo bajo el ratón, en coordenadas de este lienzo.
+    readonly property rect hoveredBox: canvas.hoveredBox
 
     signal hovered(string path)
     signal picked(string path)

@@ -114,5 +114,13 @@
     "Una arista hacia una tarjeta de arriba o de abajo dejaba la punta escondida debajo de la tarjeta.",
     "Capas",
     "Se mejoró la capacidad de lectura por capas"
+  ],
+  "1.7.3": [
+    "Logo del lenguaje blanco: vuelve con sus colores de marca, y el texto encima lleva un halo oscuro para leerse",
+    "Rama con muchas carpetas: el anillo no cabía y el dibujo salía recortado, Con más de 8 carpetas, anillos concéntricos con las grandes dentro. El zoom mínimo baja a 0,02 para que todo quepa",
+    "Vecindario de un archivo muy conectado: tiras de 58 columnas y un muro de 928 líneas azules\tColumnas altas según el hueco disponible",
+    "Muchas conexiones encendidas a la vez (más de 60)\tSe atenúan en proporción: se ve la forma, no una mancha",
+    "Tarjetas diminutas: cajitas oscuras con borde, que en Peso parecían burbujas\tPor debajo de 18×9 px se pintan como un bloque macizo del color de su papel",
+    "Capas de stdlib: 800 dependencias hacia atrás gruesas lo tapaban todo\tA partir de 60 se dibujan finas; siguen en rojo"
   ]
 }
