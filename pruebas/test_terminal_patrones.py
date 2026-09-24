@@ -73,6 +73,20 @@ class Patrones(unittest.TestCase):
         self.assertEqual(ts.take_session(str(self.root))["lines"], ["PS> dir", "archivo.txt"])
         self.assertEqual(ts.take_session(str(self.root)), {})
 
+    def test_dos_terminales_de_la_misma_carpeta_guardan_las_dos(self):
+        ts.save_sessions([{"folder": str(self.root), "lines": ["PS> git status"]},
+                          {"folder": str(self.root), "lines": ["PS> npm run dev"]},
+                          {"folder": str(self.root), "lines": ["   "]}])
+        self.assertEqual(ts.take_session(str(self.root))["lines"], ["PS> git status"])
+        self.assertEqual(ts.take_session(str(self.root))["lines"], ["PS> npm run dev"])
+        self.assertEqual(ts.take_session(str(self.root)), {})
+
+    def test_lee_la_sesion_guardada_por_la_version_anterior(self):
+        viejo = {ts._key(str(self.root)): {"when": time.time(), "lines": ["PS> dir"]}}
+        ts._SESSIONS_FILE.write_text(json.dumps(viejo), encoding="utf-8")
+        self.assertEqual(ts.take_session(str(self.root))["lines"], ["PS> dir"])
+        self.assertEqual(ts.take_session(str(self.root)), {})
+
 
 if __name__ == "__main__":
     unittest.main()

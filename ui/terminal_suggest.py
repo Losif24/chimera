@@ -428,11 +428,26 @@ _SESSION_DAYS = 14
 
 def save_session(folder: str, lines: list) -> None:
     """Lo que había en la terminal al cerrar CODE, para reponerlo al volver."""
-    lines = [str(l) for l in lines][-_SESSION_LINES:]
-    if not folder or not any(l.strip() for l in lines):
+    save_sessions([{"folder": folder, "lines": lines}])
+
+
+def save_sessions(items: list) -> None:
+    """Todas las terminales al cerrar CODE, en una escritura y en orden: guardadas una a una
+    por carpeta, la segunda del mismo proyecto pisaba a la primera y ésta se perdía."""
+    nuevas: dict[str, list] = {}
+    for item in items:
+        folder = str(item.get("folder") or "")
+        lines = [str(l) for l in item.get("lines") or []][-_SESSION_LINES:]
+        if folder and any(l.strip() for l in lines):
+            nuevas.setdefault(_key(folder), []).append({"when": time.time(), "lines": lines})
+    if not nuevas:
         return
     data = _read_json(_SESSIONS_FILE)
-    data[_key(folder)] = {"when": time.time(), "lines": lines}
+    data.update(nuevas)
+    _write_sessions(data)
+
+
+def _write_sessions(data: dict) -> None:
     try:
         _SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = _SESSIONS_FILE.with_suffix(".json.tmp")
@@ -443,19 +458,18 @@ def save_session(folder: str, lines: list) -> None:
 
 
 def take_session(folder: str) -> dict:
-    """La sesión guardada de esa carpeta, UNA vez: la segunda terminal nace limpia."""
+    """La siguiente sesión guardada de esa carpeta, UNA vez: cuando se acaban, nacen limpias."""
     if not folder:
         return {}
     data = _read_json(_SESSIONS_FILE)
     saved = data.pop(_key(folder), None)
+    if isinstance(saved, list):              # una por terminal; la de antes guardaba sólo una
+        if len(saved) > 1:
+            data[_key(folder)] = saved[1:]
+        saved = saved[0] if saved else None
     if saved is None:
         return {}
-    try:
-        tmp = _SESSIONS_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, _SESSIONS_FILE)
-    except OSError:
-        pass
+    _write_sessions(data)
     if not isinstance(saved, dict) or time.time() - float(saved.get("when", 0)) > _SESSION_DAYS * 86400:
         return {}
     when = time.strftime("%d/%m %H:%M", time.localtime(float(saved["when"])))

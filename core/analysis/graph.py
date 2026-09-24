@@ -61,12 +61,10 @@ class Cycle:
     #: puede estar unido por más de una vía a la vez —incluye Y usa símbolos
     #: de él—, de ahí el conjunto.
     kinds: tuple[frozenset[EdgeKind], ...] = ()
-    #: ¿El grupo cierra un ciclo usando SÓLO `#include`?  En una PAREJA un
-    #: solo `#include` de vuelta ya pesa como el peor caso (ver `category`),
-    #: así que esto sólo hace falta comprobarlo de verdad a partir de tres:
-    #: que el enredo tenga una arista `#include` en algún sitio no dice que
-    #: el `#include` por sí solo cierre el ciclo —puede que sólo cierre
-    #: mezclado con símbolos, y entonces el compilador no ve nada.
+    #: ¿El grupo cierra un ciclo usando SÓLO `#include`?  Que el enredo tenga
+    #: una arista `#include` en algún sitio no dice que el `#include` por sí
+    #: solo cierre el ciclo —puede que sólo cierre mezclado con símbolos, y
+    #: entonces el compilador no ve nada—.  Vale igual para una pareja.
     structural: bool = True
 
     @property
@@ -247,12 +245,10 @@ class DependencyGraph:
                 (a, b) for a in group for b in self.out.get(a, ())
                 if b in members))
             kinds = tuple(self.edge_kinds.get(e, frozenset()) for e in edges)
-            # A partir de tres, «hay un #include en el grupo» no basta: hace
-            # falta que ese `#include` cierre él solo un ciclo dentro del
-            # grupo.  Con dos, se queda como estaba —ver el comentario de
-            # `Cycle.structural`.
-            structural = (len(members) == 2
-                         or bool(members & self._include_cyclic_nodes))
+            # «Hay un #include en el grupo» no basta, tampoco en una pareja: la
+            # cabecera que declara por adelantado una clase del .cpp que la
+            # incluye compila (LiveDataPanel en TradingTuff salía «se rompe al compilar»).
+            structural = bool(members & self._include_cyclic_nodes)
             cycles.append(Cycle(members=tuple(sorted(group)), edges=edges,
                                 kinds=kinds, structural=structural))
         cycles.sort(key=lambda c: (-c.size, c.members))

@@ -12,6 +12,7 @@ from chimera.core import langs  # noqa: E402
 from chimera.core.scan.source import SourceText  # noqa: E402
 from chimera.render.theme import THEME  # noqa: E402
 from chimera.report.blocks import Document, Fields, Note, Paragraph, Table  # noqa: E402
+from chimera.report.cuaderno import MAX_CELDA, MAX_COLUMNA, CuadernoRenderer  # noqa: E402
 from chimera.report.html import HtmlRenderer  # noqa: E402
 
 _app = QGuiApplication.instance() or QGuiApplication([])
@@ -102,6 +103,137 @@ class Densidad(unittest.TestCase):
             self.assertEqual(escala_guardada(), "1")
         with mock.patch.object(bridge, "_load_analisis_prefs", return_value={"escala": "0.9"}):
             self.assertEqual(escala_guardada(), "0.9")
+
+
+class Cuaderno(unittest.TestCase):
+    """Como un .ipynb: Markdown, la celda con el comando real y las salidas numeradas como DataFrames."""
+
+    def pintar(self, comando="!ch resumen -p Cartas", ancho=420):
+        return CuadernoRenderer(para_qml(THEME.as_dict()), ancho, comando).render(documento())
+
+    def test_la_celda_de_codigo_es_el_comando_y_las_salidas_van_numeradas(self):
+        html = self.pintar()
+        self.assertIn(">!ch</span>", html)
+        self.assertIn(">resumen</span>", html)
+        for prompt in ("[1]:", "[2]:"):
+            self.assertIn(prompt, html)
+
+    def test_sin_comando_no_se_inventa_codigo(self):
+        html = self.pintar(comando="")
+        self.assertNotIn(">!ch</span>", html)
+        self.assertNotIn("[1]:", html.split("Qué es esto")[0])
+
+    def test_las_cifras_del_subtitulo_son_la_fila_de_un_dataframe(self):
+        html = self.pintar()
+        self.assertIn(">Cartas</th>", html)              # el proyecto, de índice
+        self.assertIn(">2.815</td>", html)
+
+    def test_las_tablas_llevan_indice_filas_alternas_y_pie(self):
+        html = self.pintar()
+        self.assertIn(">0</th>", html)
+        self.assertIn("1 fila × 3 columnas", html)
+        self.assertIn(f"background-color:{THEME.palette.raised}", html)
+
+    def test_cada_celda_mide_el_panel_y_en_uno_ancho_va_centrada(self):
+        self.assertIn('width="386" align="center"', self.pintar(ancho=420))
+        self.assertIn(f'width="{MAX_COLUMNA}" align="center"', self.pintar(ancho=1400))
+
+    def test_sin_panel_lo_largo_se_recorta_como_en_pandas(self):
+        doc = Document(title="x")
+        doc.section("s").add(Table(["a"], [["y" * 200]]))
+        html = CuadernoRenderer(para_qml(THEME.as_dict()), 0, "").render(doc)
+        self.assertIn("y" * (MAX_CELDA - 1) + "…", html)
+        self.assertNotIn("y" * MAX_CELDA, html)
+
+    def test_si_no_cabe_el_texto_baja_de_renglon_con_ancho_repartido(self):
+        doc = Document(title="x")
+        frase = "una descripción larga de lo que hace este archivo por dentro " * 2
+        doc.section("s").add(Table(["archivo", "líneas", "qué es"], [["TPOSweeper.hpp", "412", frase]],
+                                   align=["left", "right", "left"]))
+        html = CuadernoRenderer(para_qml(THEME.as_dict()), 420, "").render(doc)
+        self.assertIn('<table width="334"', html)                     # la tabla mide la celda
+        self.assertIn(">TPOSweeper.hpp</td>", html)                   # el nombre, entero
+        self.assertIn("white-space:nowrap;background-color", html)    # nombres y cifras sin partir
+        self.assertIn(frase.strip()[:40], html)
+
+
+#: Lo que exige nbformat 4.5 a un cuaderno y a sus celdas (subconjunto del esquema oficial).
+_NBFORMAT = {
+    "type": "object", "required": ["cells", "metadata", "nbformat", "nbformat_minor"],
+    "additionalProperties": False,
+    "properties": {
+        "nbformat": {"const": 4}, "nbformat_minor": {"const": 5},
+        "metadata": {"type": "object", "properties": {
+            "kernelspec": {"type": "object", "required": ["name", "display_name"]},
+            "language_info": {"type": "object", "required": ["name"]}}},
+        "cells": {"type": "array", "items": {"oneOf": [
+            {"type": "object", "additionalProperties": False,
+             "required": ["cell_type", "id", "metadata", "source"],
+             "properties": {"cell_type": {"const": "markdown"}, "id": {"$ref": "#/$defs/id"},
+                            "metadata": {"type": "object"}, "source": {"$ref": "#/$defs/texto"},
+                            "attachments": {"type": "object"}}},
+            {"type": "object", "additionalProperties": False,
+             "required": ["cell_type", "id", "metadata", "source", "outputs", "execution_count"],
+             "properties": {"cell_type": {"const": "code"}, "id": {"$ref": "#/$defs/id"},
+                            "metadata": {"type": "object"}, "source": {"$ref": "#/$defs/texto"},
+                            "outputs": {"type": "array"}, "execution_count": {"type": ["integer", "null"]}}}]}}},
+    "$defs": {"id": {"type": "string", "pattern": "^[a-zA-Z0-9-_]+$", "minLength": 1, "maxLength": 64},
+              "texto": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}},
+}
+
+
+class Ipynb(unittest.TestCase):
+    """El informe como cuaderno de Jupyter: válido, con el comando real y sin salidas inventadas."""
+
+    def cuaderno(self, comando="!ch resumen -p Cartas"):
+        from chimera.report.ipynb import como_ipynb
+        return como_ipynb(documento(), comando, "Cartas", "resumen")
+
+    def test_es_un_nbformat_45_valido_y_sus_ids_no_se_repiten(self):
+        import jsonschema
+        nb = self.cuaderno()
+        jsonschema.validate(nb, _NBFORMAT)
+        ids = [c["id"] for c in nb["cells"]]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_la_unica_celda_de_codigo_es_el_comando_y_esta_sin_ejecutar(self):
+        codigo = [c for c in self.cuaderno()["cells"] if c["cell_type"] == "code"]
+        self.assertEqual([c["source"] for c in codigo], [["!ch resumen -p Cartas"]])
+        self.assertEqual((codigo[0]["outputs"], codigo[0]["execution_count"]), ([], None))
+        self.assertFalse([c for c in self.cuaderno("")["cells"] if c["cell_type"] == "code"])
+
+    def test_portada_con_las_cifras_en_tabla_y_un_apartado_por_celda(self):
+        nb = self.cuaderno()
+        portada = "".join(nb["cells"][0]["source"])
+        self.assertIn("# Cartas", portada)
+        self.assertIn("| **Cartas** | 13 | 2.815 | 3 |", portada)
+        self.assertIn("hora de Bogotá", portada)
+        apartados = ["".join(c["source"]) for c in nb["cells"] if c["id"].startswith("apartado")]
+        self.assertEqual(len(apartados), 1)
+        self.assertTrue(apartados[0].startswith("## Qué es esto"))
+        self.assertIn("| app/cards.py | 400 | lógica |", apartados[0])
+
+    def test_markdown_no_se_come_los_guiones_bajos_ni_las_etiquetas(self):
+        from chimera.report.markdown import escapar
+        self.assertEqual(escapar("__init__.py <enum>"), "\\_\\_init\\_\\_.py &lt;enum&gt;")
+        self.assertEqual(escapar("por `__init__` y a_b"), "por `__init__` y a\\_b")
+
+    def test_nombre_de_archivo_sin_lo_que_windows_no_admite(self):
+        from chimera.report.ipynb import nombre_archivo
+        self.assertEqual(nombre_archivo("Trading tuff", "archivo", "Chart:Widget"),
+                         "Trading_tuff_archivo_Chart_Widget.ipynb")
+
+
+class Comandos(unittest.TestCase):
+    def test_cada_informe_con_comando_existe_en_la_linea_de_ordenes(self):
+        from chimera.cli import commands  # noqa: F401  (registra los comandos)
+        from chimera.cli.command import REGISTRY
+        for nombre in bridge.COMANDOS_CH.values():
+            self.assertIn(nombre, REGISTRY.commands, nombre)
+
+    def test_un_argumento_con_espacios_va_entre_comillas(self):
+        self.assertEqual(bridge._arg("Trading tuff"), '"Trading tuff"')
+        self.assertEqual(bridge._arg("chimera"), "chimera")
 
 
 if __name__ == "__main__":

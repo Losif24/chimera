@@ -96,6 +96,15 @@ class ProjectView:
                       for dst in targets)
 
     @cached_property
+    def symbol_users(self) -> dict[str, dict[str, frozenset[str]]]:
+        """{archivo: {símbolo: archivos que lo usan}}: lo que el editor enseña junto a cada declaración."""
+        out: dict[str, dict[str, set[str]]] = {}
+        for e in self.repo.edges((EdgeKind.SYMBOL,)):
+            if e.resolved and e.src != e.dst:
+                out.setdefault(e.dst, {}).setdefault(e.detail, set()).add(e.src)
+        return {dst: {name: frozenset(srcs) for name, srcs in por.items()} for dst, por in out.items()}
+
+    @cached_property
     def mentioned(self) -> frozenset[str]:
         return frozenset(e.dst for e in self.repo.edges((EdgeKind.NAME,)))
 

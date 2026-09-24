@@ -50,7 +50,9 @@ Item {
     }
 
     function newTerminal(folder, shell) {
-        terminalsModel.append({ number: root._nextNumber, folder: folder || "", exited: false,
+        // Carpeta y raíz fijadas al crearla: atadas a `root.cwd`, al cambiar de proyecto la
+        // terminal que seguía en el anterior se apuntaba historial, recientes y sesión en el nuevo.
+        terminalsModel.append({ number: root._nextNumber, folder: folder || root.cwd, raiz: root.cwd, exited: false,
                                 shell: shell || "", shellName: "", programJson: "", label: "", runKey: "" });
         root._nextNumber++;
         root.currentIndex = terminalsModel.count - 1;
@@ -62,7 +64,7 @@ Item {
     function runProgram(key, argv, cwd, label) {
         var indice = root._indexOfKey(key);
         if (indice < 0) {
-            terminalsModel.append({ number: root._nextNumber, folder: cwd || "", exited: false, shell: "",
+            terminalsModel.append({ number: root._nextNumber, folder: cwd || root.cwd, raiz: root.cwd, exited: false, shell: "",
                                     shellName: "", programJson: JSON.stringify(argv), label: label, runKey: key });
             root._nextNumber++;
             root.currentIndex = terminalsModel.count - 1;
@@ -127,22 +129,51 @@ Item {
     //: Mata todas las shells: al cerrar la ventana del editor no pueden
     //: quedarse procesos huérfanos corriendo de fondo.
     function closeAll() {
+        var sesiones = [];
         for (var i = 0; i < terminalsModel.count; i++) {
             var panel = panels.itemAt(i);
             if (!panel) continue;
             // Lo que había en pantalla vuelve la próxima vez que se abra esa carpeta.
-            if (panel.started && !panel.isProgram) app.saveTerminalSession(panel.cwd, panel.sessionLines());
+            if (panel.started && !panel.isProgram) sesiones.push({folder: panel.cwd, lines: panel.sessionLines()});
             panel.stop();
         }
+        if (sesiones.length > 0) app.saveTerminalSessions(sesiones);
         terminalsModel.clear();
         root.currentIndex = -1;
         root._nextNumber = 1;
     }
 
-    function _label(folder, number, shellName) {
-        if (!folder) return (shellName || "Terminal") + " " + number;
+    function _label(folder, number, shellName, raiz) {
+        // En la raíz de su proyecto, «PowerShell 7 1»: dos del mismo proyecto no se llaman igual.
+        if (!folder || root._clave(folder) === root._clave(raiz)) return (shellName || "Terminal") + " " + number;
         var parts = folder.replace(/[\\/]+$/, "").split(/[\\/]/);
         return parts[parts.length - 1] || folder;
+    }
+    function _clave(ruta) { return (ruta || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); }
+    //: El proyecto de una terminal si no es el activo ("" si lo es): se enseña junto a su nombre.
+    function _otroProyecto(raiz) {
+        if (!raiz || root._clave(raiz) === root._clave(root.cwd)) return "";
+        var lista = app.projects.details;
+        for (var i = 0; i < lista.length; i++)
+            if (root._clave(lista[i].root) === root._clave(raiz)) return lista[i].name;
+        var partes = root._clave(raiz).split("/");
+        return partes[partes.length - 1];
+    }
+
+    //: En una terminal de `folder` (la raíz del proyecto activo, normalmente): la de delante
+    //: podía ser de otro proyecto, y «git status» miraba el repositorio equivocado.
+    function runCommandIn(command, folder) {
+        for (var i = 0; i < terminalsModel.count; i++) {
+            var t = terminalsModel.get(i);
+            if (!t.runKey && !t.exited && root._clave(t.raiz || t.folder) === root._clave(folder)
+                    && root._clave(t.folder) === root._clave(folder)) {
+                root.currentIndex = i;
+                root._withCurrent(function(panel) { panel.runCommand(command); panel.focusInput(); });
+                return;
+            }
+        }
+        root.newTerminal(folder);
+        root._withCurrent(function(panel) { panel.runCommand(command); panel.focusInput(); });
     }
 
     // Una ruta de la salida (relativa a la carpeta de la terminal si no es
@@ -230,7 +261,8 @@ Item {
                         }
                         Text {
                             id: tabText
-                            text: (model.label || root._label(model.folder, model.number, model.shellName))
+                            text: (model.label || root._label(model.folder, model.number, model.shellName, model.raiz))
+                                  + (root._otroProyecto(model.raiz) ? "  · " + root._otroProyecto(model.raiz) : "")
                                   + (model.exited ? (model.runKey ? "  · terminó" : "  · terminada") : "")
                             elide: Text.ElideMiddle
                             width: Math.min(implicitWidth, tabRow.width - 18)
@@ -385,7 +417,7 @@ Item {
                     height: body.height
                     visible: root.split || index === root.currentIndex
                     cwd: model.folder || root.cwd
-                    projectRoot: root.cwd
+                    projectRoot: model.raiz || root.cwd
                     editorDir: root.editorDir
                     shell: model.shell || ""
                     program: model.programJson ? JSON.parse(model.programJson) : []

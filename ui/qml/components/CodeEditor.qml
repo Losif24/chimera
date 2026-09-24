@@ -126,6 +126,9 @@ ApplicationWindow {
     readonly property var _activeTabData: (root.currentIndex >= 0 && root.currentIndex < openTabsModel.count)
         ? openTabsModel.get(root.currentIndex) : null
     readonly property string path: root._activeTabData ? root._activeTabData.path : ""
+    //: La de la pestaña activa en disco: lo que se pregunta al índice (el de SU proyecto).
+    readonly property string rutaDisco: { root.path; return root.currentIndex >= 0 && root.currentIndex < openTabsModel.count
+                                                            ? root._rutaDePestana(root.currentIndex) : ""; }
     //: Los saltos de línea del archivo que se ve — para el pie, y para que
     //: guardar los devuelva tal y como estaban.
     readonly property string newline:
@@ -171,6 +174,9 @@ ApplicationWindow {
     // su carpeta al lado, como VS Code.
     function _tabHint(index) {
         if (index < 0 || index >= openTabsModel.count) return "";
+        // De otro proyecto (se cambió de proyecto con ella abierta): su nombre, para no confundirla.
+        var otro = root._proyectoDePestana(index);
+        if (otro) return otro;
         var parts = openTabsModel.get(index).path.split("/");
         var name = parts[parts.length - 1];
         for (var i = 0; i < openTabsModel.count; i++) {
@@ -530,6 +536,27 @@ ApplicationWindow {
     readonly property bool _terminoConError: depuracion.estado === "terminado" && !!root._errorFinal.tipo
 
     function _clave(ruta) { return (ruta || "").replace(/\\/g, "/").toLowerCase(); }
+    //: El proyecto de la pestaña `index` si no es el activo; "" si lo es (o es una carpeta suelta).
+    function _proyectoDePestana(index) {
+        var raiz = (openTabsModel.get(index).fileRoot || "").replace(/[\\/]+$/, "");
+        if (!raiz || root._clave(raiz) === root._clave(root._currentFileRoot().replace(/[\\/]+$/, ""))) return "";
+        var lista = app.projects.details;
+        for (var i = 0; i < lista.length; i++)
+            if (root._clave(lista[i].root.replace(/[\\/]+$/, "")) === root._clave(raiz)) return lista[i].name;
+        return raiz.split(/[\\/]/).pop();
+    }
+    //: Cierra las pestañas de otros proyectos (pregunta una vez si hay cambios sin guardar).
+    function closeOtherProjectTabs() {
+        var lista = [];
+        for (var i = 0; i < openTabsModel.count; i++)
+            if (root._proyectoDePestana(i)) lista.push(i);
+        if (lista.length > 0) root.closeTabs(lista);
+    }
+    readonly property bool _hayDeOtrosProyectos: {
+        openTabsModel.count; app.projects.current;
+        for (var i = 0; i < openTabsModel.count; i++) if (root._proyectoDePestana(i)) return true;
+        return false;
+    }
     function puntosDe(ruta) {
         var e = root.puntos[root._clave(ruta)];
         return e ? e.lineas : [];
@@ -591,9 +618,10 @@ ApplicationWindow {
         root._varsCambiadas = {};
         depuracion.ponerPuntos(root._puntosParaDepurar());
         // La raíz de la carpeta abierta, si el archivo está dentro: sus imports valen desde ahí.
+        // Si no (una pestaña de otro proyecto), la de SU proyecto registrado.
         var base = root._openFolderPath();
         var dentro = base && root._clave(ruta).indexOf(root._clave(base) + "/") === 0;
-        depuracion.ejecutar(ruta, modo, dentro ? base : "");
+        depuracion.ejecutar(ruta, modo, dentro ? base : app.raizProyectoDe(ruta));
     }
     //: `pip install` de lo que falta, con el mismo Python, y luego se ejecuta solo.
     function instalarLibrerias() {
@@ -676,7 +704,7 @@ ApplicationWindow {
     }
 
     // ── símbolos del archivo: esquema, ruta y cuál contiene al cursor ────
-    readonly property var _simbolos: root.path ? app.fileSymbols(root.path) : []
+    readonly property var _simbolos: root.rutaDisco ? app.fileSymbols(root.rutaDisco) : []
     //: [{name, kind, line}] de fuera adentro: dónde está el cursor.
     readonly property var _rutaSimbolos: {
         var pane = root._activePane();
@@ -698,10 +726,17 @@ ApplicationWindow {
         var cabeceras = pane.enclosingLines(linea);
         for (i = 0; i < cabeceras.length; i++) {
             var cab = cabeceras[i], mejor = null;
+            // Las palabras de la cabecera, una vez: una RegExp por símbolo (cientos) en cada
+            // cambio de línea se notaba al bajar con las flechas.
+            var palabras = {};
+            (cab.text.match(/[A-Za-z0-9_]+/g) || []).forEach(function(p) { palabras[p] = true; });
             for (var j = 0; j < lista.length; j++) {
                 var corto = root.partesDeSimbolo(lista[j]).nombre;
-                if (!corto || !new RegExp("(^|[^A-Za-z0-9_])" + corto.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-                                          + "($|[^A-Za-z0-9_])").test(cab.text)) continue;
+                if (!corto) continue;
+                var esta = /^[A-Za-z0-9_]+$/.test(corto) ? palabras[corto] === true
+                         : new RegExp("(^|[^A-Za-z0-9_])" + corto.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+                                      + "($|[^A-Za-z0-9_])").test(cab.text);
+                if (!esta) continue;
                 if (!mejor || Math.abs(lista[j].line - cab.line) < Math.abs(mejor.line - cab.line)) mejor = lista[j];
             }
             if (mejor) salida.push({name: root.partesDeSimbolo(mejor).nombre, kind: mejor.kind,
@@ -853,6 +888,7 @@ ApplicationWindow {
             // lo compara contra "true" en minúscula al releerlo.
             autosave: root.autosaveEnabled ? "true" : "false",
             terminalProfile: root.terminalProfile ? "true" : "false",
+            usos: root.mostrarUsos ? "true" : "false",
         });
     }
 
@@ -1077,6 +1113,21 @@ ApplicationWindow {
         root._saveColors();
     }
 
+    // «usado en N archivos» junto a cada declaración (ver `EditorPane.lentes`). Encendido de fábrica.
+    property bool mostrarUsos: root._savedColors.usos !== "false"
+    function toggleUsos() {
+        root.mostrarUsos = !root.mostrarUsos;
+        root._saveColors();
+    }
+    //: Sube con cada reindexado: lo que sale del índice (quién depende del archivo) se vuelve a pedir.
+    property int _reindexados: 0
+    Connections {
+        target: app.projects
+        function onSilentlyReindexed() { root._reindexados++; }
+        function onIndexed() { root._reindexados++; }
+        function onOpened() { root._reindexados++; }
+    }
+
     // El árbol siempre da rutas de CARPETA relativas a su propia raíz —
     // incluso en modo standalone, donde los ARCHIVOS sí llegan absolutos
     // (ver `Bridge.browseFolder`, que pone `path` absoluto pero `folder`
@@ -1139,18 +1190,22 @@ ApplicationWindow {
     // En la terminal activa: con varias abiertas, la que se tocó la última.
     function runQuickCommand(command) {
         root.terminalOpen = true;
-        terminalDock.runCommand(command);
+        terminalDock.runCommandIn(command, terminalDock.cwd);
     }
 
-    // La misma ruta relativa en dos proyectos (dos `README.md`) son dos
-    // archivos: cuenta también la raíz con la que se abrió cada pestaña.
+    //: Por la ruta en DISCO: la misma ruta relativa en dos proyectos son dos archivos, y un
+    //: archivo de otro proyecto (de F12 o de un renombrado) no abre una segunda pestaña.
     function _tabIndexFor(filePath) {
-        var fileRoot = root._currentFileRoot();
-        for (var i = 0; i < openTabsModel.count; i++) {
-            var tab = openTabsModel.get(i);
-            if (tab.path === filePath && (tab.fileRoot || "") === fileRoot) return i;
-        }
+        var buscada = root._rutaEnDisco(filePath).toLowerCase();
+        for (var i = 0; i < openTabsModel.count; i++)
+            if (root._rutaDePestana(i).toLowerCase() === buscada) return i;
         return -1;
+    }
+    function _rutaEnDisco(filePath) {
+        var p = filePath.replace(/\\/g, "/");
+        if (/^([A-Za-z]:\/|\/)/.test(p)) return p;
+        var raiz = root._currentFileRoot().replace(/\\/g, "/");
+        return raiz ? raiz + "/" + p : p;
     }
 
     function _currentFileRoot() { return root.standalone ? "" : root._projectRoot(); }
@@ -2029,6 +2084,12 @@ ApplicationWindow {
                             checked: root.referencesOpen && root.referencesMode === "problems"
                             onTriggered: root.toggleProblems()
                         }
+                        MenuAction {
+                            text: "Quién usa cada declaración"
+                            checkable: true
+                            checked: root.mostrarUsos
+                            onTriggered: root.toggleUsos()
+                        }
                         MenuLine {}
                         MenuAction { text: "Acercar"; hint: root.textoAtajo("vista.acercar"); onTriggered: root.zoomIn() }
                         MenuAction { text: "Alejar"; hint: root.textoAtajo("vista.alejar"); onTriggered: root.zoomOut() }
@@ -2730,6 +2791,11 @@ ApplicationWindow {
                         onTriggered: root.closeSavedTabs()
                     }
                     MenuAction {
+                        text: "Cerrar las de otros proyectos"
+                        enabled: root._hayDeOtrosProyectos
+                        onTriggered: root.closeOtherProjectTabs()
+                    }
+                    MenuAction {
                         text: "Cerrar todas"
                         hint: root.textoAtajo("pestana.cerrarTodas")
                         onTriggered: root.closeAllTabs()
@@ -3079,11 +3145,89 @@ ApplicationWindow {
                     visible: root.path !== ""
                     color: theme.background
 
+                    // Quién depende de este archivo (del índice): cuánto se arriesga al tocarlo,
+                    // sin salir del editor. Un clic los lista; cada uno se abre aquí.
+                    Item {
+                        id: dependientes
+                        readonly property var datos: { root._reindexados; return root.rutaDisco ? app.dependientesDe(root.rutaDisco) : ({}); }
+                        readonly property int cuantos: datos.usedBy ? datos.usedBy.length : -1
+                        //: En una ruta estrecha, «5 dependen»: la frase entera va en el tooltip.
+                        readonly property bool corta: parent.width < 560
+                        readonly property string frase: (cuantos === 0 ? "nadie depende de este archivo"
+                                                         : cuantos === 1 ? "1 archivo depende de este"
+                                                         : cuantos + " archivos dependen de este")
+                                                        + (datos.inCycle ? "  ·  en un ciclo" : "")
+                        visible: cuantos >= 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: theme.space_3
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: filaDependientes.implicitWidth
+                        height: filaDependientes.implicitHeight
+                        Row {
+                            id: filaDependientes
+                            spacing: 5
+                            Icon {
+                                name: "graph"
+                                size: 10
+                                tint: dependientesMouse.containsMouse ? theme.ink : theme.ink_faint
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: !dependientes.corta ? dependientes.frase
+                                      : dependientes.cuantos === 1 ? "1 depende" : dependientes.cuantos + " dependen"
+                                color: dependientesMouse.containsMouse ? theme.ink : theme.ink_faint
+                                font.pixelSize: theme.small
+                                font.family: theme.ui
+                                font.underline: dependientesMouse.containsMouse && dependientes.cuantos > 0
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                        // Fuera de la fila: dentro, su ancho dependía del de la fila y la maquetación no paraba.
+                        MouseArea {
+                            id: dependientesMouse
+                            anchors.fill: parent
+                            anchors.margins: -4
+                            hoverEnabled: true
+                            cursorShape: dependientes.cuantos > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: if (dependientes.cuantos > 0) dependientesMenu.popup(dependientes, 0, dependientes.height + 4)
+                            ToolTip.visible: containsMouse
+                            ToolTip.delay: 500
+                            ToolTip.text: dependientes.frase + (dependientes.cuantos > 0 ? "\nClic: la lista, para abrir cualquiera" : "")
+                        }
+                        ThemedMenu {
+                            id: dependientesMenu
+                            menuWidth: 340
+                            itemHeight: 26
+                            Repeater {
+                                model: dependientes.datos.usedBy ? dependientes.datos.usedBy.slice(0, 30) : []
+                                delegate: ThemedMenuItem {
+                                    required property var modelData
+                                    checkColumn: false
+                                    text: modelData.name
+                                    hint: modelData.folder === "(raíz)" ? "" : modelData.folder
+                                    onTriggered: root.openFile(modelData.path)
+                                }
+                            }
+                            ThemedMenuItem {
+                                checkColumn: false
+                                enabled: false
+                                visible: dependientes.cuantos > 30
+                                height: visible ? implicitHeight : 0
+                                text: "… y " + (dependientes.cuantos - 30) + " más"
+                            }
+                            MenuLine {}
+                            MenuAction {
+                                text: "Ver el impacto en ANÁLISIS"
+                                onTriggered: root.openInAnalysis()
+                            }
+                        }
+                    }
+
                     Row {
                         id: rutaFila
                         anchors.left: parent.left
                         anchors.leftMargin: theme.space_3
-                        anchors.right: parent.right
+                        anchors.right: dependientes.visible ? dependientes.left : parent.right
                         anchors.rightMargin: theme.space_3
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 5
@@ -3628,6 +3772,7 @@ ApplicationWindow {
                                     decoratorColorValue: root.decoratorColorValue
                                     isActive: index === root.currentIndex
                                     autosaveEnabled: root.autosaveEnabled
+                                    lentesVisibles: root.mostrarUsos
                                     onAutosaveRequested: {
                                         // Guarda ESTA pestaña, sea o no la
                                         // activa —ver el porqué en la propia
@@ -5007,7 +5152,9 @@ ApplicationWindow {
                         for (var i = 0; i < result.files.length; i++) {
                             root._reloadIfOpen(result.files[i]);
                         }
-                        app.projects.reindex();
+                        // El proyecto del archivo, que puede no ser el activo.
+                        if (!result.project || result.project === app.projects.current) app.projects.reindex();
+                        else app.projects.pedir_reindexado(result.project);
                     }
                 }
             }

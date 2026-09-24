@@ -36,7 +36,7 @@ IMAGENES = ("banner.png", *(f"{nombre}.png" for nombre, _ in publicar.CAPTURAS))
 #: (icono de skillicons, nombre) de lo que entiende el indexador (`core/langs`).
 LENGUAJES = (("cpp", "C/C++"), ("py", "Python"), ("cs", "C#"), ("js", "JavaScript"), ("ts", "TypeScript"),
              ("java", "Java"), ("kotlin", "Kotlin"), ("go", "Go"), ("rust", "Rust"), ("swift", "Swift"),
-             ("dart", "Dart"), ("php", "PHP"), ("ruby", "Ruby"))
+             ("dart", "Dart"), ("php", "PHP"), ("ruby", "Ruby"), ("qt", "QML"))
 
 
 def readme() -> str:
@@ -90,7 +90,7 @@ def readme() -> str:
         "",
         "## Lenguajes compatibles",
         "",
-        f'<p align="center"><img src="https://skillicons.dev/icons?i={iconos}&perline=13" alt="lenguajes"></p>',
+        f'<p align="center"><img src="https://skillicons.dev/icons?i={iconos}&perline={len(LENGUAJES)}" alt="lenguajes"></p>',
         '<p align="center"><sub>' + " · ".join(n for _, n in LENGUAJES) + "</sub></p>",
         "",
         "## Tecnologías",

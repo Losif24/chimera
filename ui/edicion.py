@@ -18,8 +18,10 @@ deshace la pulsación entera y no un cursor cada vez.
 """
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
 
+import shiboken6
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QTextCursor, QTextDocument
 from PySide6.QtQml import QmlElement
@@ -28,6 +30,9 @@ QML_IMPORT_NAME = "chimera"
 QML_IMPORT_MAJOR_VERSION = 1
 
 TAB = 4
+#: Lo que cuenta como palabra para las sugerencias (lo mismo que buscaba el editor).
+_PALABRA = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+_LETRA_PALABRA = re.compile(r"[A-Za-z0-9_]")
 
 
 def sangria(texto: str) -> int | None:
@@ -45,7 +50,19 @@ def sangria(texto: str) -> int | None:
 
 def _u16(texto: str) -> int:
     """Largo en unidades de QTextDocument (UTF-16), no en caracteres de Python."""
-    return len(texto.encode("utf-16-le")) // 2
+    return len(texto) if texto.isascii() else len(texto.encode("utf-16-le")) // 2
+
+
+def _indice(texto: str, u16: int) -> int:
+    """El índice de Python de la posición `u16` (UTF-16) dentro de `texto`."""
+    if texto.isascii():
+        return u16
+    n = 0
+    for i, c in enumerate(texto):
+        if n >= u16:
+            return i
+        n += 2 if ord(c) > 0xFFFF else 1
+    return len(texto)
 
 
 @QmlElement
@@ -59,11 +76,13 @@ class EditorTools(QObject):
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
         self._qdoc = None
-        self._doc: QTextDocument | None = None
+        self._documento: QTextDocument | None = None
         self._visibles: list[int] | None = None
         self._sucio = True
         self._hay_ocultos = False
         self._bloques = 0
+        self._palabras: list[str] = []
+        self._ediciones = 0
 
     # ── el documento ────────────────────────────────────────────────────────
     def _set_text_document(self, qdoc) -> None:
@@ -72,21 +91,32 @@ class EditorTools(QObject):
 
     textDocument = Property(QObject, fset=_set_text_document)
 
+    @property
+    def _doc(self) -> QTextDocument | None:
+        """El documento, o None si Qt ya lo borró: al cerrar una pestaña, un temporizador o un
+        enlace de QML aún podía llamar aquí y soltaba «Internal C++ object already deleted»."""
+        doc = self._documento
+        if doc is not None and not shiboken6.isValid(doc):
+            self._documento = doc = None
+        return doc
+
     def usar_documento(self, doc: QTextDocument | None) -> None:
         if self._doc is not None:
             try:
                 self._doc.contentsChange.disconnect(self._cambio)
             except (RuntimeError, TypeError):
                 pass
-        self._doc = doc
+        self._documento = doc
         self._hay_ocultos = False
         self._sucio = True
         self._bloques = doc.blockCount() if doc is not None else 0
         if doc is not None:
             doc.contentsChange.connect(self._cambio)
 
-    def _cambio(self, posicion=0, *_):
+    def _cambio(self, posicion=0, quitados=0, puestos=0):
         self._sucio = True
+        if quitados or puestos:
+            self._ediciones += 1
         if self._doc is None:
             return
         total = self._doc.blockCount()
@@ -561,6 +591,123 @@ class EditorTools(QObject):
             cursor.insertText(viejo)
         cursor.endEditBlock()
         return inicio
+
+    # ── leer un bloque, no el documento ─────────────────────────────────────
+    # Un enlace de QML que lee `editor.text` se evalúa en plena pulsación, y ahí
+    # convertir el documento entero costaba ~150 ms por tecla en un .hpp de 4.500
+    # líneas. Columna, llaves y «¿cambió de verdad?» se contestan con un bloque.
+    @Slot(result=int)
+    def ediciones(self) -> int:
+        """Cuántas veces ha cambiado el texto de verdad. Seleccionar desde código o recolorear
+        también emiten `textChanged` (y hasta suben la revisión), pero no `contentsChange`."""
+        return self._ediciones
+
+    def _letra(self, posicion: int) -> str:
+        if self._doc is None or not 0 <= posicion < self._limite():
+            return ""
+        bloque = self._doc.findBlock(posicion)
+        texto = bloque.text()
+        i = _indice(texto, posicion - bloque.position())
+        return texto[i] if i < len(texto) else "\n"
+
+    @Slot(int, int, result=str)
+    def texto(self, inicio: int, fin: int) -> str:
+        """El texto de [inicio, fin) sin convertir el documento entero (con sus saltos de línea)."""
+        if self._doc is None or fin <= inicio:
+            return ""
+        bloque, trozos = self._doc.findBlock(inicio), []
+        while bloque.isValid() and bloque.position() < fin:
+            linea = bloque.text() + ("\n" if bloque.next().isValid() else "")
+            base = bloque.position()
+            trozos.append(linea[_indice(linea, max(0, inicio - base)):_indice(linea, fin - base)])
+            bloque = bloque.next()
+        return "".join(trozos)
+
+    def _borde_palabra(self, posicion: int, paso: int) -> int:
+        """Hasta dónde llega la palabra desde `posicion`, hacia atrás (-1) o hacia delante (1)."""
+        if self._doc is None:
+            return posicion
+        bloque = self._doc.findBlock(posicion)
+        linea, base = bloque.text(), bloque.position()
+        i = _indice(linea, posicion - base)
+        if paso < 0:
+            while i > 0 and _LETRA_PALABRA.match(linea[i - 1]):
+                i -= 1
+        else:
+            while i < len(linea) and _LETRA_PALABRA.match(linea[i]):
+                i += 1
+        return base + _u16(linea[:i])
+
+    @Slot(int, result=int)
+    def wordStart(self, posicion: int) -> int:
+        return self._borde_palabra(posicion, -1)
+
+    @Slot(int, result=int)
+    def wordEnd(self, posicion: int) -> int:
+        return self._borde_palabra(posicion, 1)
+
+    @Slot()
+    def refrescarPalabras(self) -> None:
+        """Las palabras del archivo, para las sugerencias: al abrir y al dejar de escribir, no en cada tecla."""
+        texto = self._doc.toPlainText() if self._doc is not None else ""
+        self._palabras = list(dict.fromkeys(_PALABRA.findall(texto)))
+
+    @Slot(str, int, result="QVariantList")
+    def palabras(self, prefijo: str, tope: int) -> list:
+        """Las palabras del archivo que empiezan por `prefijo` (sin distinguir mayúsculas), en orden."""
+        prefijo, salida = prefijo.lower(), []
+        for palabra in self._palabras:
+            baja = palabra.lower()
+            if baja.startswith(prefijo) and baja != prefijo:
+                salida.append(palabra)
+                if len(salida) >= tope:
+                    break
+        return salida
+
+    @Slot(int, result=int)
+    def columnOf(self, posicion: int) -> int:
+        """La columna (desde 1) de `posicion`, en unidades del editor."""
+        if self._doc is None:
+            return 1
+        return posicion - self._doc.findBlock(posicion).position() + 1
+
+    @Slot(int, str, result=int)
+    def bracketNear(self, posicion: int, llaves: str) -> int:
+        """`posicion`, o la de antes, si ahí hay una de `llaves`; -1 si no."""
+        for p in (posicion, posicion - 1):
+            letra = self._letra(p)
+            if letra and letra in llaves:
+                return p
+        return -1
+
+    @Slot(int, str, str, result=int)
+    def matchBracket(self, posicion: int, abren: str, cierran: str) -> int:
+        """Dónde está la pareja de la llave de `posicion` (contando las anidadas), o -1."""
+        letra = self._letra(posicion)
+        if letra and letra in abren:
+            pareja, paso = cierran[abren.index(letra)], 1
+        elif letra and letra in cierran:
+            pareja, paso = abren[cierran.index(letra)], -1
+        else:
+            return -1
+        bloque = self._doc.findBlock(posicion)
+        texto = bloque.text()
+        i = _indice(texto, posicion - bloque.position()) + paso
+        profundidad = 1
+        while True:
+            if letra in texto or pareja in texto:       # los bloques sin ninguna, de un salto
+                for k in (range(i, len(texto)) if paso > 0 else range(i, -1, -1)):
+                    if texto[k] == letra:
+                        profundidad += 1
+                    elif texto[k] == pareja:
+                        profundidad -= 1
+                        if profundidad == 0:
+                            return bloque.position() + _u16(texto[:k])
+            bloque = bloque.next() if paso > 0 else bloque.previous()
+            if not bloque.isValid():
+                return -1
+            texto = bloque.text()
+            i = 0 if paso > 0 else len(texto) - 1
 
     @Slot(str, bool, result="QVariantList")
     def occurrences(self, texto: str, mayusculas: bool) -> list:

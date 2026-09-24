@@ -357,11 +357,13 @@ def _symbol_edges(facts: list[FileFacts],
     """
     from .langs import of as language_of
     owners: dict[str, set[str]] = {}
+    kind_of: dict[str, str] = {}
     for f in facts:
-        for name, _kind in f.defines:
+        for name, kind in f.defines:
             if "::" in name or "." in name or len(name) < MIN_SYMBOL_LEN:
                 continue
             owners.setdefault(name, set()).add(f.path)
+            kind_of[name] = kind
     owner = {name: next(iter(paths))
              for name, paths in owners.items() if len(paths) == 1}
 
@@ -375,6 +377,7 @@ def _symbol_edges(facts: list[FileFacts],
             mine.add(name.rsplit("::", 1)[-1].rsplit(".", 1)[-1])
         spec = language_of(f.ext)
         gated = spec is not None and spec.explicit_imports
+        scope = spec.symbol_kinds if spec is not None else frozenset()
         allowed = reachable.get(f.path, frozenset())
         # El vocabulario es un conjunto, y recorrer un conjunto sigue el
         # orden de sus huellas: cambia entre ejecuciones del intérprete.
@@ -386,6 +389,11 @@ def _symbol_edges(facts: list[FileFacts],
             if target is None or target == f.path or ident in mine:
                 continue
             if gated and target not in allowed:
+                continue
+            if scope and kind_of.get(ident) not in scope:
+                continue
+            # Un `namespace col` de un .cpp casaba con cada variable `col` del proyecto (54 flechas falsas).
+            if kind_of.get(ident) == "namespace" and ident not in f.qualifiers:
                 continue
             out.append(Edge(f.path, target, EdgeKind.SYMBOL, ident))
     return out

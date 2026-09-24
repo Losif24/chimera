@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -177,6 +178,8 @@ class Project:
         """
         if not self.indexed or not self.root_ok:
             return False
+        if self.escaner_viejo():
+            return True
         from ..scan.walker import walk
         try:
             paths = walk(self.root_path)
@@ -194,6 +197,20 @@ class Project:
         except OSError:
             return False
         return newest > self.indexed
+
+
+    def escaner_viejo(self) -> bool:
+        """Si el índice lo escribió otro escáner (una versión anterior): sus veredictos ya no son los de hoy."""
+        from .cache import signature
+        try:
+            con = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+            try:
+                fila = con.execute("SELECT value FROM meta WHERE key = 'scanner_signature'").fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return False
+        return fila is None or fila[0] != signature()
 
 
 def slug(root: Path) -> str:

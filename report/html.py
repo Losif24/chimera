@@ -43,8 +43,10 @@ class HtmlRenderer:
             self._out.append(f'<p style="margin:4px 0 0 0;color:{t["ink_faint"]}">'
                              f'{self._texto(texto)}</p>')
             return
-        # Unos 110 puntos por ficha: en un panel estrecho van en dos filas antes que partir «DECLARA-CIONES».
-        por_fila = len(cifras) if not self.ancho else max(2, min(len(cifras), int((self.ancho - 32) // 110)))
+        # Unos 110 puntos por ficha, y filas parejas: cuatro que no caben van 2 + 2, nunca 3 + 1.
+        caben = len(cifras) if not self.ancho else max(2, min(len(cifras), int((self.ancho - 32) // 110)))
+        filas_n = -(-len(cifras) // caben)
+        por_fila = -(-len(cifras) // filas_n)
         celdas = [
             f'<td style="padding:8px 14px 8px 12px;border:1px solid {t["border_strong"]}">'
             f'<span style="font-size:{t["large"] + 1}px;font-weight:600;color:{t["ink"]}">'

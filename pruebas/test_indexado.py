@@ -143,6 +143,140 @@ class ProyectoPython(ProyectoTemporal):
     def test_no_hay_ciclos_donde_no_los_hay(self):
         self.assertEqual(self.vista.graph.cycles, [])
 
+    # ── lo que enseña el editor junto a cada declaración ────────────────────
+    def test_quien_usa_cada_simbolo_de_un_archivo(self):
+        usos = self.vista.symbol_users["app/modelo.py"]
+        self.assertEqual(usos["Partida"], {"app/almacen.py", "app/interfaz/ventana.py"})
+
+    def test_las_declaraciones_salen_del_texto_sin_guardar(self):
+        """El editor pregunta con lo que hay escrito: tres líneas más arriba, la clase baja tres."""
+        from chimera.core.scan.scanner import symbols_of_text
+        texto = self.archivos["app/modelo.py"]
+        antes = {s.name: s.line for s in symbols_of_text(texto, ".py")}
+        despues = {s.name: s.line for s in symbols_of_text("\n\n\n" + texto, ".py")}
+        self.assertEqual(despues["Partida"], antes["Partida"] + 3)
+
+
+class PruebasYTipos(ProyectoTemporal):
+    """Lo que no corre al cargar no es un arranque ni cierra un círculo."""
+
+    archivos = {
+        "main.py": (
+            "from app.plano import dibujar\n"
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    dibujar()\n"),
+        "app/__init__.py": "",
+        "app/plano.py": (
+            "from .lienzo import Lienzo\n"
+            "\n"
+            "def dibujar():\n"
+            "    Lienzo().pintar()\n"),
+        "app/lienzo.py": (
+            "from __future__ import annotations\n"
+            "from typing import TYPE_CHECKING\n"
+            "\n"
+            "if TYPE_CHECKING:\n"
+            "    from .plano import dibujar\n"
+            "else:\n"
+            "    import json\n"
+            "\n"
+            "class Lienzo:\n"
+            "    def pintar(self, quien: dibujar | None = None):\n"
+            "        return json.dumps({})\n"),
+        "tests/test_lienzo.py": (
+            "import unittest\n"
+            "from app.lienzo import Lienzo\n"
+            "\n"
+            "class Prueba(unittest.TestCase):\n"
+            "    def test_pinta(self):\n"
+            "        Lienzo().pintar()\n"
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    unittest.main()\n"),
+    }
+
+    def test_el_import_de_type_checking_no_es_una_dependencia_al_cargar(self):
+        self.assertNotIn("app/plano.py", self.destinos("app/lienzo.py"))
+        self.assertIn("json", self.externos("app/lienzo.py"))
+
+    def test_sin_el_import_de_tipos_no_hay_circulo(self):
+        self.assertEqual(self.vista.graph.cycles, [])
+
+    def test_un_main_que_lanza_pruebas_no_es_el_arranque(self):
+        self.assertIsNot(self.repo.file("tests/test_lienzo.py").role, Role.ENTRY)
+        self.assertEqual(self.vista.entry.path, "main.py")
+
+    def test_las_pruebas_no_son_archivos_sueltos(self):
+        self.assertNotIn("tests/test_lienzo.py", self.vista.orphans)
+
+    def test_el_init_de_un_paquete_no_es_un_archivo_suelto(self):
+        """Corre en cuanto se importa `app.plano`, aunque nadie lo nombre."""
+        self.assertNotIn("app/__init__.py", self.vista.orphans)
+
+
+class ProyectoQml(ProyectoTemporal):
+    """Una interfaz en QML: el archivo es el tipo, y Python la carga por su nombre."""
+
+    archivos = {
+        "main.py": (
+            "from pathlib import Path\n"
+            "\n"
+            'VISTA = Path(__file__).parent / "ui" / "Main.qml"\n'
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    print(VISTA)\n"),
+        "logica.py": "def calcular_total():\n    return 1\n",
+        "ui/Main.qml": (
+            "import QtQuick\n"
+            'import "util.js" as Util\n'
+            "\n"
+            "Item {\n"
+            "    Boton {\n"
+            "        onPulsado: Util.sumar(1, 2)\n"
+            "    }\n"
+            "}\n"),
+        "ui/Boton.qml": (
+            "// Un botón que avisa al pulsarlo.\n"
+            "import QtQuick\n"
+            "\n"
+            "Rectangle {\n"
+            "    signal pulsado()\n"
+            "    function recargar() {}\n"
+            "}\n"),
+        "ui/Otra.qml": (
+            "import QtQuick\n"
+            "\n"
+            "Item {\n"
+            "    function hacer() { recargar(); calcular_total(); }\n"
+            "}\n"),
+        "ui/util.js": "function sumar(a, b) { return a + b; }\n",
+    }
+
+    def test_qml_es_un_lenguaje_del_proyecto(self):
+        self.assertIn("QML", self.informe.languages)
+
+    def test_python_depende_de_la_vista_que_carga(self):
+        self.assertIn("ui/Main.qml", self.destinos("main.py"))
+
+    def test_el_import_de_un_js_es_una_dependencia(self):
+        self.assertIn("ui/util.js", self.destinos("ui/Main.qml"))
+
+    def test_usar_un_tipo_es_depender_de_su_archivo(self):
+        self.assertIn("ui/Boton.qml", self.destinos("ui/Main.qml", EdgeKind.SYMBOL))
+
+    def test_una_funcion_de_otra_vista_no_es_una_dependencia(self):
+        """Llamar a `recargar()` no dice nada de `Boton.qml`, ni `calcular_total()` de Python."""
+        self.assertEqual(self.destinos("ui/Otra.qml", EdgeKind.SYMBOL), set())
+
+    def test_el_archivo_define_su_tipo_y_sus_senales(self):
+        simbolos = {s.name: s.kind for s in self.repo.symbols("ui/Boton.qml")}
+        self.assertEqual(simbolos.get("Boton"), "componente")
+        self.assertEqual(simbolos.get("pulsado"), "señal")
+
+    def test_qml_es_interfaz(self):
+        self.assertIs(self.repo.file("ui/Boton.qml").role, Role.GRAPHIC)
+
 
 class ProyectoCpp(ProyectoTemporal):
     """El camino de C++ entero: includes, símbolos y el `.vcxproj` que nombra."""
@@ -172,6 +306,12 @@ class ProyectoCpp(ProyectoTemporal):
             "public:\n"
             "    void arrancar();\n"
             "};\n"),
+        # Un namespace de un .cpp se llama como una variable cualquiera de otro archivo.
+        "App/Nucleo/Colores.cpp": "namespace col {\nint bajo() { return 1; }\n}\n",
+        "App/Nucleo/Tinta.hpp": "#pragma once\nnamespace tinta {\ninline int negro() { return 0; }\n}\n",
+        "App/UI/Pinta.cpp": (
+            '#include "../Nucleo/Tinta.hpp"\n'
+            "int pinta(int col) { return col + tinta::negro(); }\n"),
         "App/App.vcxproj": (
             "<Project>\n"
             '  <ClCompile Include="Main.cpp" />\n'
@@ -194,6 +334,12 @@ class ProyectoCpp(ProyectoTemporal):
         simbolos = {e.dst for e in self.aristas(EdgeKind.SYMBOL)
                     if e.src == "App/Main.cpp"}
         self.assertIn("App/UI/Ventana.hpp", simbolos)
+
+    def test_un_namespace_cuenta_solo_si_se_usa_con_dos_puntos(self):
+        """`tinta::negro()` depende de Tinta.hpp; la variable `col` no depende de `namespace col`."""
+        simbolos = self.destinos("App/UI/Pinta.cpp", EdgeKind.SYMBOL)
+        self.assertIn("App/Nucleo/Tinta.hpp", simbolos)
+        self.assertNotIn("App/Nucleo/Colores.cpp", simbolos)
 
     def test_el_archivo_de_registro_nombra_archivos(self):
         nombra = {e.dst for e in self.aristas(EdgeKind.NAME)

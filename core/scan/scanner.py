@@ -46,6 +46,8 @@ BUILD_NAMES = frozenset({
 })
 
 _IDENT = re.compile(r'\b([A-Za-z_]\w{2,})\b')
+#: `col::bajo(x)`: el nombre usado como espacio de nombres, no una variable que se llame igual.
+_QUALIFIED = re.compile(r'\b([A-Za-z_]\w*)\s*::')
 
 # Palabras que aparecen en todas partes y no dicen nada del acoplamiento.
 NOISE = frozenset({
@@ -116,7 +118,8 @@ def scan(path: Path, root: Path) -> FileFacts | None:
     src = SourceText(raw=text, spec=spec)
     facts.lang = spec.name
     facts.doc = src.file_doc()
-    facts.imports = tuple(dict.fromkeys(_import_names(text, spec)))
+    facts.imports = tuple(dict.fromkeys(_import_names(
+        _sin_bloques_de_tipos(text) if spec.name == "Python" else text, spec)))
 
     code = src.code
     # Q_OBJECT se busca en el CÓDIGO, no en el texto: varias cabeceras explican
@@ -126,8 +129,12 @@ def scan(path: Path, root: Path) -> FileFacts | None:
     facts.q_object = "Q_OBJECT" in code
 
     facts.symbols = tuple(_symbols(src, spec))
+    if spec.file_is_type and facts.stem[:1].isupper():
+        # `Boton.qml` define el tipo `Boton` aunque no lo escriba dentro.
+        facts.symbols = (Symbol(facts.stem, "componente", 1, facts.doc),) + facts.symbols
     facts.bases = _bases(code, spec, facts.symbols)
     facts.idents = frozenset(w for w in _IDENT.findall(code) if w not in NOISE)
+    facts.qualifiers = frozenset(_QUALIFIED.findall(code)) if "::" in code else frozenset()
 
     # El papel se decide sobre el TEXTO original: una URL o un CREATE TABLE son
     # pruebas, y el código pelado ya las ha blanqueado.  El vocabulario, en
@@ -136,6 +143,35 @@ def scan(path: Path, root: Path) -> FileFacts | None:
     verdict = roles.classify(text, kind, facts.ext, facts.bases, facts.idents)
     facts.role, facts.proof = verdict.role, verdict.proof_text
     return facts
+
+
+#: `if TYPE_CHECKING:` sólo lo lee el comprobador de tipos: sus imports no se ejecutan,
+#: así que no cierran un círculo al cargar (charts ⇄ layout salía como «puede romperse»).
+_TYPE_CHECKING = re.compile(r'^([ \t]*)if\s+(?:typing\.)?TYPE_CHECKING\s*:(.*)$')
+
+
+def _sin_bloques_de_tipos(text: str) -> str:
+    """El texto con los renglones de `if TYPE_CHECKING:` en blanco, para buscar sólo los imports que corren."""
+    if "TYPE_CHECKING" not in text:
+        return text
+    fuera: list[str] = []
+    dentro = -1                     # sangría del `if` mientras se está dentro de su bloque
+    for linea in text.split("\n"):
+        sangria = len(linea) - len(linea.lstrip(" \t"))
+        if dentro >= 0:
+            if not linea.strip() or sangria > dentro:
+                fuera.append("")
+                continue
+            dentro = -1             # un `else:` a la misma altura sí corre
+        m = _TYPE_CHECKING.match(linea)
+        if m:
+            resto = m.group(2).strip()
+            if not resto or resto.startswith("#"):
+                dentro = len(m.group(1))
+            fuera.append("")
+            continue
+        fuera.append(linea)
+    return "\n".join(fuera)
 
 
 def _import_names(text: str, spec) -> list[str]:
@@ -167,6 +203,12 @@ def _import_names(text: str, spec) -> list[str]:
                 else:
                     out.append(head + spec.module_sep + piece)
     return out
+
+
+def symbols_of_text(text: str, ext: str) -> list[Symbol]:
+    """Las declaraciones de un texto que no está en disco (el del editor, a medio escribir)."""
+    spec = langs.of(ext)
+    return _symbols(SourceText(raw=text, spec=spec), spec) if spec is not None else []
 
 
 def _symbols(src: SourceText, spec) -> list[Symbol]:

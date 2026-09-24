@@ -109,9 +109,12 @@ def overview_report(view: ProjectView) -> Document:
           ZONE_DESC.get(zone, "")]
          for zone in ZONE_ORDER if (group := zones.get(zone))],
         align=["left", "right", "right", "left"]))
-    papeles.add(Bullets([
-        f"{role.value} — {count} archivo{'s' if count != 1 else ''}"
-        for role, count in sorted(o.roles.items(), key=lambda kv: -kv[1])]))
+    # El detalle por papel, con su zona al lado: suelto, «gráfico 67» bajo «gráfica 77» parecía un error.
+    papeles.add(Table(
+        ["papel", "zona", "archivos"],
+        [[role.value, role.zone, num(count)]
+         for role, count in sorted(o.roles.items(), key=lambda kv: (-kv[1], kv[0].value))],
+        align=["left", "left", "right"]))
 
     avisos = doc.section("Lo que conviene mirar")
     _add_warnings(avisos, view)
@@ -126,9 +129,16 @@ def _add_warnings(section, view: ProjectView) -> None:
         biggest = view.graph.cycles[0]
         grupos = "1 grupo" if o.cycles == 1 else f"{o.cycles} grupos"
         cuantos = "" if o.cycles == 1 else f", {o.cyclic_files} archivos en total. El mayor tiene {biggest.size}"
-        section.add(Note(
-            f"{grupos} de archivos enredados entre sí{cuantos}: ninguno de ellos se puede "
-            f"entender ni compilar sin los demás.", tone="danger" if biggest.size > 2 else "warning"))
+        # Rojo sólo si el `#include`/`import` cierra el círculo él solo: si no, compila y carga.
+        rotos = [c for c in view.graph.cycles if c.category == "circular de #include"]
+        if rotos:
+            verbo = "compilar" if palabra_enlace(view, rotos[0].members) == "#include" else "cargar"
+            texto = f"ninguno de ellos se puede entender ni {verbo} sin los demás."
+        else:
+            texto = (f"se usan unos a otros por dentro, sin un `{palabra_enlace(view, biggest.members)}` "
+                     "de vuelta: pesa en el diseño, no rompe nada.")
+        section.add(Note(f"{grupos} de archivos enredados entre sí{cuantos}: {texto}",
+                         tone="danger" if rotos else "warning"))
     if view.architecture.violations:
         any_warning = True
         n = len(view.architecture.violations)

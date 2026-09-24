@@ -76,6 +76,13 @@ class LanguageSpec:
     #: de símbolos gana al de includes, porque ve acoplamiento que no aparece en
     #: ninguna línea `#include`.
     explicit_imports: bool = True
+    #: El archivo es un tipo con su nombre: en QML `Boton.qml` se usa como
+    #: `Boton { }` sin que nada dentro lo declare.
+    file_is_type: bool = False
+    #: Qué clase de símbolo cuenta en el rastro (vacío = todos).  Desde QML sólo
+    #: los tipos: una función de nombre único de otra vista casaba y enredaba 29
+    #: archivos en un círculo que no existe (y un `copy` casaba con Python).
+    symbol_kinds: frozenset[str] = frozenset()
 
     @cached_property
     def mask(self) -> Pattern:

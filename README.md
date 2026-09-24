@@ -18,7 +18,7 @@
   </tr>
 </table>
 
-<p align="center"><sub>Lenguajes compatibles</sub><br><img src="https://skillicons.dev/icons?i=cpp,py,cs,js,ts,java,kotlin,go,rust,swift,dart,php,ruby&perline=13" alt="C/C++, Python, C#, JavaScript, TypeScript, Java, Kotlin, Go, Rust, Swift, Dart, PHP y Ruby"></p>
+<p align="center"><sub>Lenguajes compatibles</sub><br><img src="https://skillicons.dev/icons?i=cpp,py,cs,js,ts,java,kotlin,go,rust,swift,dart,php,ruby,qt&perline=14" alt="C/C++, Python, C#, JavaScript, TypeScript, Java, Kotlin, Go, Rust, Swift, Dart, PHP, Ruby y QML"></p>
 <p align="center"><sub>Desarrollado con</sub><br><img src="https://skillicons.dev/icons?i=py,qt,windows" alt="Python, Qt/QML y Windows"></p>
 
 # Chimera
@@ -28,7 +28,7 @@ El mapa que un proyecto se dibuja a sí mismo.
 Le señalas una carpeta y lee el código: qué hay dentro, qué hace cada archivo,
 quién depende de quién y qué rituales se ha puesto el proyecto sin escribirlos
 en ningún sitio. Funciona sobre **cualquier proyecto** —C/C++, Python, C#,
-JavaScript/TypeScript, Java/Kotlin, Go, Rust, Swift, Dart, PHP, Ruby— y guarda
+JavaScript/TypeScript, Java/Kotlin, Go, Rust, Swift, Dart, PHP, Ruby, QML— y guarda
 un índice por proyecto: se cambia entre ellos con un desplegable.
 
 Sin dependencias externas salvo **PySide6**, y ésa sólo para la ventana y para

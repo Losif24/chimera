@@ -36,6 +36,7 @@ from ..core.build import BuildReport, build
 from ..core.langs import of as language_of
 from ..core.model import EdgeKind, Role
 from ..core.scan.scanner import scan as scan_file
+from ..core.scan.scanner import symbols_of_text
 from ..core.scan.walker import walk
 from ..core.store import Repository, registry
 from ..render import ColorScheme
@@ -44,7 +45,9 @@ from ..render.painter import (CLIPBOARD_BUDGET, CLIPBOARD_MAX_SIDE, LANG_ICONS, 
                               render_to_image)
 from ..render.theme import ROLE_COLORS, SINTAXIS_CODE, THEME, with_alpha
 from ..report import as_markdown, as_text, reports
+from ..report.cuaderno import CuadernoRenderer
 from ..report.html import HtmlRenderer
+from ..report.ipynb import como_ipynb, nombre_archivo, texto_ipynb
 from . import archivos_proyecto as archivos
 from . import git_lineas, ipc, reemplazar
 from .models import FileListModel, role_options
@@ -145,6 +148,12 @@ TABS = [
     {"id": "readme", "label": "README", "icon": "book"},
 ]
 
+#: El comando de `ch` que da cada informe en la terminal: la celda de código del cuaderno.
+COMANDOS_CH = {"resumen": "resumen", "archivo": "ver", "dentro": "dentro", "impacto": "impacto",
+               "flujo": "flujo", "borrar": "borrar", "convenciones": "conv", "riesgo": "riesgo",
+               "ciclos": "ciclos", "capas": "capas", "estructura": "estructura", "readme": "readme"}
+FORMATOS = ("cuaderno", "documento")
+
 NEEDS_FILE = frozenset({"archivo", "dentro", "impacto", "flujo", "crear",
                         "borrar"})
 
@@ -240,6 +249,44 @@ class Session(QObject):
         self._trim()
         self.changed.emit()
         return True
+
+    def vista_de(self, ruta: str) -> tuple[ProjectView, str, bool] | None:
+        """(índice, ruta dentro de él, ¿es el activo?) para un archivo del editor.
+
+        Una pestaña de otro proyecto (se cambió de proyecto con ella abierta) preguntaba al
+        índice del ACTIVO con su ruta relativa: F12 y referencias salían vacíos, y renombrar
+        podía tocar archivos del proyecto equivocado si las rutas coincidían."""
+        actual = self.view
+        if not ruta:
+            return None
+        if not Path(ruta).is_absolute():
+            return (actual, ruta.replace("\\", "/"), True) if actual is not None else None
+        normal = ruta.replace("\\", "/")
+        if actual is not None:
+            raiz = str(actual.root).replace("\\", "/").rstrip("/") + "/"
+            if normal.lower().startswith(raiz.lower()):
+                return actual, normal[len(raiz):], True
+        hallado = registry.project_for_path(Path(ruta))
+        if hallado is None:
+            return None
+        proyecto, rel = hallado
+        if proyecto.name == self._name and actual is not None:
+            return actual, rel, True
+        otra = self._de_fondo(proyecto)
+        return (otra, rel, False) if otra is not None else None
+
+    def _de_fondo(self, proyecto: registry.Project) -> ProjectView | None:
+        """El índice de otro proyecto, abierto sin cambiar el activo."""
+        if proyecto.name not in self._open:
+            if not proyecto.indexed_ok:
+                return None
+            repo = Repository(proyecto.db_path)
+            self._open[proyecto.name] = (repo, ProjectView(repo, proyecto.name, proyecto.root_path))
+            # Justo detrás del activo: si sobran, se suelta antes uno viejo que éste.
+            self._order.insert(max(0, len(self._order) - 1), proyecto.name)
+            self._trim()
+        entry = self._open.get(proyecto.name)
+        return entry[1] if entry else None
 
     def drop(self, name: str) -> None:
         """Suelta un proyecto concreto: su índice acaba de dejar de valer.
@@ -448,9 +495,10 @@ class ProjectsBridge(QObject):
         self._thread, self._worker = thread, worker
         thread.start()
 
-    def pedir_reindexado(self) -> None:
-        """Tras crear, renombrar o mover desde ANÁLISIS: el índice se pone al día ya, sin esperar al vigilante."""
-        project = registry.get(self._session.name)
+    @Slot(str)
+    def pedir_reindexado(self, nombre: str = "") -> None:
+        """Tras crear, renombrar o mover: el índice (del activo o de `nombre`) se pone al día ya."""
+        project = registry.get(nombre or self._session.name)
         if project is None:
             return
         if self._busy:
@@ -936,8 +984,11 @@ class ReportsBridge(QObject):
         self._columns = 96
         self._cache: dict[tuple[str, str, int], str] = {}
         self._cache_html: dict[tuple[str, str], str] = {}
-        #: Ancho del panel en puntos, en saltos de 40: las fichas de cifras se reparten según él.
+        #: Ancho del panel en puntos, en saltos de 8: fichas de cifras y celdas del cuaderno se miden con él.
         self._ancho = 0
+        #: «cuaderno» (como un .ipynb) o «documento»; se recuerda entre sesiones.
+        formato = str(_load_analisis_prefs().get("informe", "cuaderno"))
+        self._formato = formato if formato in FORMATOS else "cuaderno"
         #: Los colores con que se pinta el HTML: los de la ventana, preset incluido.
         self._tema: dict | None = None
         graph.selectionChanged.connect(self._invalidate_file_tabs)
@@ -972,9 +1023,53 @@ class ReportsBridge(QObject):
         self.tabChanged.emit()
         self.textChanged.emit()
 
+    formatoChanged = Signal()
+
+    def _get_formato(self) -> str:
+        return self._formato
+
+    formato = Property(str, _get_formato, notify=formatoChanged)
+
+    @Slot(str)
+    def setFormato(self, formato: str) -> None:
+        if formato not in FORMATOS or formato == self._formato:
+            return
+        self._formato = formato
+        _guardar_pref("informe", formato)
+        self._cache_html.clear()
+        self.formatoChanged.emit()
+        self.textChanged.emit()
+
+    def _comando(self, tab: str, path: str) -> str:
+        """`!ch <informe> [archivo] -p <proyecto>`, lo que se escribiría en una celda de Jupyter."""
+        nombre = COMANDOS_CH.get(tab)
+        if tab == "crear":
+            row = self._session.view.by_path.get(path) if self._session.view else None
+            nombre = f"crear {_arg(row.layer)} {row.ext}" + (" qobject" if row.q_object else "") if row else None
+        if not nombre:
+            return ""
+        archivo = f" {_arg(path)}" if tab in NEEDS_FILE and tab != "crear" and path else ""
+        return f"!ch {nombre}{archivo} -p {_arg(self._session.name)}"
+
+    @Slot(str, result=str)
+    def saveNotebook(self, folder: str) -> str:
+        """El informe abierto como cuaderno .ipynb en esa carpeta; devuelve la ruta ("" si no se pudo)."""
+        view, path, tab = self._session.view, self._graph.selected, self._tab
+        carpeta = _local_path(folder)
+        if view is None or carpeta is None or (tab in NEEDS_FILE and not path):
+            return ""
+        archivo = Path(path).stem if tab in NEEDS_FILE and path else ""
+        destino = carpeta / nombre_archivo(self._session.name, tab, archivo)
+        cuaderno = como_ipynb(self._build(view, tab, path), self._comando(tab, path), self._session.name, tab)
+        try:
+            destino.write_text(texto_ipynb(cuaderno), encoding="utf-8")
+        except OSError:
+            return ""
+        return str(destino)
+
     @Slot(float)
     def setAncho(self, ancho: float) -> None:
-        paso = int(ancho // 40) * 40
+        paso = int(ancho // 8) * 8
         if paso != self._ancho:
             self._ancho = paso
             self._cache_html.clear()
@@ -1038,7 +1133,10 @@ class ReportsBridge(QObject):
         key = (tab, path if tab in NEEDS_FILE else "")
         cached = self._cache_html.get(key)
         if cached is None:
-            cached = self._cache_html[key] = HtmlRenderer(tema, self._ancho).render(self._build(view, tab, path))
+            documento = self._build(view, tab, path)
+            pintor = (CuadernoRenderer(tema, self._ancho, self._comando(tab, path)) if self._formato == "cuaderno"
+                      else HtmlRenderer(tema, self._ancho))
+            cached = self._cache_html[key] = pintor.render(documento)
         return cached
 
     def _build(self, view: ProjectView, tab: str, path: str):
@@ -1135,6 +1233,8 @@ _EDITOR_PREFS_DEFAULTS: dict[str, str] = {
     "autosave": "false",
     #: Cargar el perfil de PowerShell en las terminales nuevas.
     "terminalProfile": "true",
+    #: «usado en N archivos» junto a cada declaración del editor.
+    "usos": "true",
 }
 
 
@@ -1619,6 +1719,13 @@ class Bridge(QObject):
         path = _local_path(url)
         return str(path) if path is not None else ""
 
+    @Slot(str, result=str)
+    def raizProyectoDe(self, path: str) -> str:
+        """La raíz del proyecto registrado que contiene `path` ("" si ninguno): desde ahí valen
+        sus imports al ejecutar (con otro proyecto activo se usaba la carpeta del archivo)."""
+        hallado = registry.project_for_path(Path(path)) if path else None
+        return str(hallado[0].root_path).replace("\\", "/") if hallado else ""
+
     @Slot(str, result=bool)
     def folderExists(self, path: str) -> bool:
         """Si sigue siendo una carpeta de verdad —para la pestaña ANÁLISIS/
@@ -1848,10 +1955,11 @@ class Bridge(QObject):
         from . import terminal_suggest
         terminal_suggest.forget(root, command)
 
-    @Slot(str, "QVariantList")
-    def saveTerminalSession(self, folder: str, lines: list) -> None:
+    @Slot("QVariantList")
+    def saveTerminalSessions(self, items: list) -> None:
+        """[{folder, lines}] de todas las terminales al cerrar (ver `terminal_suggest.save_sessions`)."""
         from . import terminal_suggest
-        terminal_suggest.save_session(folder, lines)
+        terminal_suggest.save_sessions(items)
 
     @Slot(str, result="QVariantMap")
     def takeTerminalSession(self, folder: str) -> dict:
@@ -2079,9 +2187,9 @@ class Bridge(QObject):
             return self._markdown_headings(path)
         if lenguaje == "Shell":
             return self._shell_functions(path)
-        view = self.session.view
-        if view is not None and path:
-            indexed = view.repo.symbols(path)
+        view, rel, _fuera = self._en_indice(path)
+        if view is not None and rel:
+            indexed = view.repo.symbols(rel)
             if indexed:
                 return [{"name": s.name, "kind": s.kind, "line": s.line,
                          "sig": s.sig} for s in indexed]
@@ -2181,11 +2289,11 @@ class Bridge(QObject):
         con lo que ya vive en `path` primero si hay más de una posibilidad.
         Puede salir más de una: dos clases sin relación con un método del
         mismo nombre son dos definiciones reales, no algo que adivinar."""
-        view = self.session.view
+        view, rel, fuera = self._en_indice(path)
         if view is None or not word:
             return []
-        return [{"path": p, "name": s.name, "kind": s.kind, "line": s.line,
-                 "sig": s.sig} for p, s in view.definitions_of(word, path)]
+        return [{"path": fuera(p), "name": s.name, "kind": s.kind, "line": s.line,
+                 "sig": s.sig} for p, s in view.definitions_of(word, rel)]
 
     @Slot(str, str, result="QVariantList")
     def referencesOf(self, path: str, word: str) -> list:
@@ -2193,35 +2301,35 @@ class Bridge(QObject):
         del mismo conjunto de archivos que ya considera seguro `donde`.
         `path` es desde dónde se pregunta: decide a cuál definidor
         referirse si `word` se define en más de un sitio sin relación."""
-        view = self.session.view
+        view, rel, fuera = self._en_indice(path)
         if view is None or not word:
             return []
-        return [{"path": r.path, "line": r.line, "text": r.text,
+        return [{"path": fuera(r.path), "line": r.line, "text": r.text,
                  "isDefinition": r.is_definition}
-                for r in view.find_references(word, path)]
+                for r in view.find_references(word, rel)]
 
     @Slot(str, str, str, result="QVariantMap")
     def renamePreview(self, path: str, name: str, newName: str) -> dict:
         """Lo que cambiaría al renombrar, sin tocar ningún archivo todavía."""
-        view = self.session.view
+        view, rel, fuera = self._en_indice(path)
         if view is None:
             return {"ok": False, "error": "Sin proyecto abierto.",
                     "warning": "", "total": 0, "files": []}
-        plan = view.rename_plan(name, newName, path)
+        plan = view.rename_plan(name, newName, rel)
         return {"ok": plan.ok, "error": plan.error, "warning": plan.warning,
-                "total": plan.total,
-                "files": [{"path": f.path, "count": f.count} for f in plan.files]}
+                "total": plan.total, "project": view.name,
+                "files": [{"path": fuera(f.path), "count": f.count} for f in plan.files]}
 
     @Slot(str, str, str, result="QVariantMap")
     def applyRename(self, path: str, name: str, newName: str) -> dict:
         """Escribe el renombrado de verdad. Se recalcula el plan aquí mismo
         —no se fía del último que vio QML— por si algo cambió entre medias."""
-        view = self.session.view
+        view, rel, fuera = self._en_indice(path)
         if view is None:
             return {"ok": False, "error": "Sin proyecto abierto.", "files": []}
-        result = view.apply_rename(name, newName, path)
-        return {"ok": result.ok, "error": result.error,
-                "files": list(result.changed_paths)}
+        result = view.apply_rename(name, newName, rel)
+        return {"ok": result.ok, "error": result.error, "project": view.name,
+                "files": [fuera(p) for p in result.changed_paths]}
 
     @Slot(str, result="QVariantList")
     def keywordsForLanguage(self, language: str) -> list:
@@ -2380,17 +2488,7 @@ class Bridge(QObject):
 
     @Slot(str, str)
     def setUiPref(self, key: str, value: str) -> None:
-        prefs = _load_analisis_prefs()
-        if prefs.get(key) == value:
-            return
-        prefs[key] = value
-        try:
-            _ANALISIS_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            tmp = _ANALISIS_PREFS_FILE.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(prefs, indent=2, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, _ANALISIS_PREFS_FILE)
-        except OSError:
-            pass
+        _guardar_pref(key, value)
 
     @Slot(str, result="QVariantMap")
     def fileInfo(self, path: str) -> dict:
@@ -2415,6 +2513,54 @@ class Bridge(QObject):
             "depth": view.depths.get(path, -1),
             "inCycle": path in view.graph.cyclic_nodes,
         }
+
+    def _en_indice(self, path: str):
+        """(índice, ruta relativa, cómo devolver rutas) del proyecto de `path` (`Session.vista_de`).
+
+        Las rutas de otro proyecto vuelven enteras: relativas, CODE las abriría en el activo."""
+        hallado = self.session.vista_de(path)
+        if hallado is None:
+            return None, "", lambda p: p
+        vista, rel, propia = hallado
+        if propia:
+            return vista, rel, lambda p: p
+        raiz = str(vista.root).replace("\\", "/").rstrip("/")
+        return vista, rel, lambda p: f"{raiz}/{p}" if p else p
+
+    @Slot(str, result="QVariantMap")
+    def dependientesDe(self, path: str) -> dict:
+        """Quién depende de este archivo, para la ruta del editor: se sabe antes de tocarlo."""
+        view, rel, fuera = self._en_indice(path)
+        if view is None or rel not in view.by_path:
+            return {}
+        filas = [view.by_path[p] for p in view.graph.used_by(rel) if p in view.by_path]
+        filas.sort(key=lambda f: (f.folder, f.name.lower()))
+        return {"usedBy": [{"path": fuera(f.path), "name": f.name, "folder": f.folder} for f in filas],
+                "dependsOn": len(view.graph.depends_on(rel)),
+                "inCycle": rel in view.graph.cyclic_nodes}
+
+    @Slot(str, str, result="QVariantList")
+    def lentesDe(self, path: str, texto: str) -> list:
+        """Cada declaración que otros archivos usan, con su línea en el texto DE AHORA
+        (el índice guarda la del disco, que se mueve en cuanto se escribe encima)."""
+        view, rel, _fuera = self._en_indice(path)
+        usos = view.symbol_users.get(rel) if view is not None and rel else None
+        if not usos:
+            return []
+        lineas = texto.split("\n")
+        out, vistos = [], set()
+        for simbolo in symbols_of_text(texto, Path(path).suffix):
+            quienes = usos.get(simbolo.name)
+            if not quienes or simbolo.name in vistos or not 0 < simbolo.line <= len(lineas):
+                continue
+            vistos.add(simbolo.name)            # el mismo nombre dos veces (clase y alias): una lente
+            linea = lineas[simbolo.line - 1].rstrip()
+            tabs = len(linea) - len(linea.lstrip("\t"))
+            nombres = sorted(view.by_path[p].name if p in view.by_path else p for p in quienes)
+            out.append({"line": simbolo.line, "name": simbolo.name, "col": max(0, linea.find(simbolo.name)),
+                        "tabs": tabs, "chars": len(linea) - tabs, "count": len(quienes),
+                        "files": nombres[:12]})
+        return out
 
     @Slot(result="QVariantList")
     def cyclesData(self) -> list:
@@ -2487,11 +2633,11 @@ class Bridge(QObject):
         """Violaciones de capas y ciclos que salen de `path`, con su línea
         —el margen del editor, para no tener que abrir Capas/Ciclos aparte
         a mirar si lo que se acaba de escribir rompe algo—."""
-        view = self.session.view
-        if view is None or not path:
+        view, rel, _fuera = self._en_indice(path)
+        if view is None or not rel:
             return []
         return [{"line": d.line, "kinds": list(d.kinds), "message": d.message}
-                for d in view.file_diagnostics(path)]
+                for d in view.file_diagnostics(rel)]
 
     @Slot(str, result="QVariantList")
     def projectDiagnostics(self) -> list:
@@ -2508,12 +2654,12 @@ class Bridge(QObject):
         """Usos PROBABLES de un método fuera de su archivo — una
         conjetura, nunca un hecho: ver `references.possible_method_uses`.
         Nunca se ofrece para renombrar, sólo para leer."""
-        view = self.session.view
-        if view is None or not classPath or not methodName:
+        view, rel, fuera = self._en_indice(classPath)
+        if view is None or not rel or not methodName:
             return []
-        return [{"path": r.path, "line": r.line, "text": r.text,
+        return [{"path": fuera(r.path), "line": r.line, "text": r.text,
                  "isDefinition": r.is_definition}
-                for r in view.possible_method_uses(classPath, methodName)]
+                for r in view.possible_method_uses(rel, methodName)]
 
     @Slot(str, bool, result="QVariantMap")
     def searchText(self, query: str, caseSensitive: bool) -> dict:
@@ -2692,6 +2838,26 @@ def _local_path(url: str) -> Path | None:
     if url.startswith("file:"):
         return Path(QUrl(url).toLocalFile())
     return Path(url)
+
+
+def _arg(texto: str) -> str:
+    """Un argumento de la línea de órdenes, entre comillas si lleva espacios."""
+    return f'"{texto}"' if any(c.isspace() for c in texto) else texto
+
+
+def _guardar_pref(clave: str, valor: str) -> None:
+    """Una preferencia de ANÁLISIS al archivo, sin romperlo si se corta a medias."""
+    prefs = _load_analisis_prefs()
+    if prefs.get(clave) == valor:
+        return
+    prefs[clave] = valor
+    try:
+        _ANALISIS_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _ANALISIS_PREFS_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(prefs, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _ANALISIS_PREFS_FILE)
+    except OSError:
+        pass
 
 
 def _vacio_html(tema: dict, titulo: str, pista: str) -> str:

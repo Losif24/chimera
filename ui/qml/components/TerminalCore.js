@@ -283,6 +283,7 @@ Emulator.prototype._pushScrollback = function (row) {
     while (last >= 0 && row[last].c === " " && row[last].b === "" && row[last].a === 0) last--;
     var compact = row.slice(0, last + 1);
     compact.wrapped = row.wrapped;
+    compact.span = row.length;           // lo que ocupaba: al recolocar, sus blancos del final cuentan
     this.scrollback.push(compact);
     if (this.scrollback.length > this.maxScrollback) {
         this.scrollback.shift();
@@ -514,9 +515,12 @@ Emulator.prototype._osc = function (body) {
 };
 
 // ── tamaño ──────────────────────────────────────────────────────────────────
-Emulator.prototype.resize = function (cols, rows) {
+//: `marks` ([{line, col}], línea absoluta con `trimmed`) se recolocan con el texto al cambiar el ancho.
+Emulator.prototype.resize = function (cols, rows, marks) {
     cols = Math.max(2, cols); rows = Math.max(2, rows);
     if (cols === this.cols && rows === this.rows) return;
+    // La pantalla alternativa (vim, less) la repinta su programa: ahí basta con recortar.
+    if (cols !== this.cols && !this.altActive) this._reflow(cols, marks || []);
     var screens = this.altActive ? [this.screen, this.primary] : [this.screen];
     for (var si = 0; si < screens.length; si++) {
         var scr = screens[si];
@@ -542,6 +546,145 @@ Emulator.prototype.resize = function (cols, rows) {
     this.top = 0; this.bottom = rows - 1;
     this.cx = Math.min(this.cx, cols - 1);
     this.cy = Math.min(this.cy, rows - 1);
+    this.wrapPending = false;
+};
+
+function _blank(cell) { return cell.c === " " && cell.b === "" && cell.a === 0; }
+
+// Las celdas de una línea lógica en filas de `cols`; un carácter ancho no se parte, pasa entero.
+function _split(cells, cols) {
+    var rows = [], starts = [], i = 0;
+    do {
+        var end = Math.min(cells.length, i + cols);
+        if (end < cells.length && end > i + 1 && cells[end - 1].w === 2) end--;
+        rows.push(cells.slice(i, end));
+        starts.push(i);
+        i = end;
+    } while (i < cells.length);
+    return { rows: rows, starts: starts };
+}
+
+//: Recoloca las líneas partidas por el ajuste al ancho nuevo, como conhost con su búfer. Cortar las
+//: filas perdía para siempre lo que no cabía, y el cursor quedaba en otra fila que la de ConPTY:
+//: lo siguiente se escribía encima de lo que no tocaba. Historial y pantalla van por separado
+//: (ConPTY sólo tiene la pantalla), y en ella sólo hasta la última fila escrita o la del cursor.
+Emulator.prototype._reflow = function (cols, marks) {
+    var oldCols = this.cols, sb = this.scrollback, scr = this.screen, self = this;
+    var watch = [];
+    for (var m = 0; m < marks.length; m++) {
+        var idx = marks[m].line - this.trimmed;
+        if (idx >= 0) watch.push({ i: idx, col: marks[m].col, mark: marks[m] });
+        else marks[m].line = -1;
+    }
+    var cursor = { i: sb.length + this.cy, col: this.cx + (this.wrapPending ? 1 : 0), cursor: true };
+    watch.push(cursor);
+    var out = [];
+
+    // La línea lógica de las filas viejas `first`..`last` (índices del conjunto historial+pantalla).
+    function place(first, last, cells, starts, wrappedEnd) {
+        var parts = _split(cells, cols), base = out.length, need = parts.rows.length;
+        var where = [];
+        for (var w = 0; w < watch.length; w++) {
+            var it = watch[w];
+            if (it.i < first || it.i > last) continue;
+            var off = starts[it.i - first] + it.col, k = parts.starts.length - 1;
+            while (k > 0 && parts.starts[k] > off) k--;
+            var col = off - parts.starts[k];
+            var pos = { row: k + Math.floor(col / cols), col: col % cols };
+            need = Math.max(need, pos.row + 1);
+            where.push([it, pos]);
+        }
+        // El cursor pasado el texto (tras el espacio del prompt) puede caer en una fila más.
+        while (parts.rows.length < need) parts.rows.push([]);
+        for (var p = 0; p < parts.rows.length; p++) {
+            parts.rows[p].wrapped = p < parts.rows.length - 1 ? true : wrappedEnd;
+            out.push(parts.rows[p]);
+        }
+        for (var q = 0; q < where.length; q++) {
+            where[q][0].outRow = base + where[q][1].row;
+            where[q][0].outCol = where[q][1].col;
+        }
+    }
+
+    function watched(i) {
+        for (var w = 0; w < watch.length; w++) if (watch[w].i === i) return true;
+        return false;
+    }
+
+    function range(rows, offset, count, compacted) {
+        var r = 0;
+        while (r < count) {
+            if (compacted && !rows[r].wrapped && rows[r].length <= cols && !watched(offset + r)) {
+                out.push(rows[r]);           // cabe tal cual: la mayor parte del historial no se toca
+                r++;
+                continue;
+            }
+            var first = r, cells = [], starts = [];
+            for (;;) {
+                var row = rows[r];
+                starts.push(cells.length);
+                var wrapped = row.wrapped && r < count - 1;
+                var n = row.length;
+                if (!wrapped && !row.wrapped) while (n > 0 && _blank(row[n - 1])) n--;
+                for (var c = 0; c < n; c++) cells.push(row[c]);
+                // En el historial las filas van sin los blancos del final: una partida recupera los
+                // que ocupaba (`span`), no hasta el ancho: la cortada en la frontera es más corta.
+                if (row.wrapped && compacted) {
+                    var span = row.span === undefined ? oldCols : row.span;
+                    for (var b = n; b < span; b++) cells.push(self._blankCell(""));
+                }
+                r++;
+                if (!wrapped) break;
+            }
+            place(offset + first, offset + r - 1, cells, starts, !!rows[r - 1].wrapped);
+        }
+    }
+
+    range(sb, 0, sb.length, true);
+    var sbOut = out.length;
+    var lastRow = this.cy;
+    for (var s = scr.length - 1; s > lastRow; s--) {
+        var used = false;
+        for (var c2 = 0; c2 < scr[s].length && !used; c2++) used = !_blank(scr[s][c2]);
+        if (used) { lastRow = s; break; }
+    }
+    range(scr, sb.length, lastRow + 1, false);
+
+    // Lo que no cabe en la pantalla sube al historial, como hace conhost.
+    var screenRows = out.length - sbOut, over = Math.max(0, screenRows - this.rows);
+    var newSb = [];
+    for (var a = 0; a < sbOut + over; a++) {
+        var src = out[a], last = src.length - 1;
+        while (last >= 0 && _blank(src[last])) last--;
+        var compact = last === src.length - 1 ? src : src.slice(0, last + 1);
+        compact.wrapped = src.wrapped;
+        if (compact !== src || src.span === undefined) compact.span = src.length;
+        newSb.push(compact);
+    }
+    var newScreen = [];
+    for (var z = sbOut + over; z < out.length; z++) {
+        var full = out[z];
+        while (full.length < cols) full.push(this._blankCell(""));
+        newScreen.push(full);
+    }
+    this.cols = cols;                        // `_blankRow` usa el ancho nuevo
+    while (newScreen.length < this.rows) newScreen.push(this._blankRow(""));
+    var drop = Math.max(0, newSb.length - this.maxScrollback);
+    if (drop) { newSb.splice(0, drop); this.trimmed += drop; }
+
+    for (var v = 0; v < watch.length; v++) {
+        var it2 = watch[v];
+        if (it2.cursor) continue;
+        if (it2.outRow === undefined) { it2.mark.line = -1; continue; }
+        var at = it2.outRow - drop;
+        it2.mark.line = at >= 0 ? this.trimmed + at : -1;
+        it2.mark.col = it2.outCol;
+    }
+    this.scrollback = newSb;
+    this.screen = this.primary = newScreen;
+    this.cy = Math.max(0, Math.min(this.rows - 1, (cursor.outRow === undefined ? this.cy : cursor.outRow - sbOut - over)));
+    this.cx = cursor.outRow === undefined ? Math.min(this.cx, cols - 1) : cursor.outCol;
+    this.cols = cols;
     this.wrapPending = false;
 };
 

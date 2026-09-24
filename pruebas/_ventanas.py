@@ -22,7 +22,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, QPoint, QPointF, Qt, QtMsgType, qInstallMessageHandler
+from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QPoint, QPointF, Qt, QtMsgType, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlExpression
 from PySide6.QtTest import QTest
@@ -215,6 +215,17 @@ def carga() -> None:
     js(v, f"codeEditor.openFile('{demo}/notas.md')")
     esperar(400)
     check("CODE: abre Markdown en otra pestaña", js(v, "codeEditor.currentIndex") == 1)
+    js(v, f"codeEditor.openFile('{demo}/paquete/util.py')")
+    esperar(1500, lambda: js(v, "codeEditor._activePane().lentes.length") == 1)
+    check("CODE: «usado en 1 archivo» junto a la función que usa main.py",
+          js(v, "JSON.stringify(codeEditor._activePane().lentes.map(function(l) { return [l.name, l.line, l.count]; }))")
+          == '[["doble",1,1]]', js(v, "JSON.stringify(codeEditor._activePane().lentes)"))
+    check("CODE: la ruta dice quién depende del archivo",
+          js(v, "app.dependientesDe(codeEditor.path).usedBy.map(function(f) { return f.path; }).join()") == "main.py")
+    js(v, "codeEditor.toggleUsos()")
+    esperar(100)
+    check("CODE: Ver › Quién usa cada declaración las apaga", js(v, "codeEditor._activePane().lentes.length") == 0)
+    js(v, "codeEditor.toggleUsos()")
     check("CODE: la terminal con Ctrl+Mayús+Ñ", "Ctrl+Shift+Ñ" in str(js(v, "codeEditor.atajo('terminal.alternar').join(',')")))
     v.root.requestActivate()
     esperar(300)
@@ -654,6 +665,62 @@ def editor_avanzado() -> None:
         esperar(100)
         check("doble clic sigue eligiendo la palabra", pe("editor.selectedText") == "sumar", pe("editor.selectedText"))
 
+    # ── buscar no ensucia; las sugerencias sólo salen al escribir ──
+    pe("dirty = false; findQuery = 'valor'; openFind(); findNext()")
+    esperar(100)
+    check("buscar: elige la coincidencia sin dejar el archivo «sin guardar»",
+          pe("editor.selectedText") == "valor" and pe("dirty") is False, f"{pe('editor.selectedText')} / {pe('dirty')}")
+    pe("closeFind(); jumpTo(8); editor.forceActiveFocus()")
+    QTest.keyClick(v.root, Qt.Key.Key_End)
+    esperar(100)
+    check("sugerencias: Fin tras «valor» no abre la lista", pe("completionPopup.visible") is False)
+    QTest.keyClick(v.root, Qt.Key.Key_Down)
+    esperar(100)
+    check("sugerencias: ↓ baja de línea", pe("currentLine") == 9, pe("currentLine"))
+    teclear(v.root, "se")
+    esperar(100)
+    check("sugerencias: escribir sí la abre", pe("completionPopup.visible") is True)
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    for _ in range(4):
+        if pe("editor.text") == MOTOR:
+            break
+        pe("editor.undo()")
+    check("sugerencias: el texto vuelve a estar como estaba", pe("editor.text") == MOTOR)
+
+    # ── un archivo grande no puede hacer lento teclear ──
+    # Dos trampas que ya pasaron: el ancho atado a `implicitWidth` y cargar escribiendo con un
+    # cursor dejaban el TextEdit repintando el archivo entero (≥500 ms por letra en 12.000 líneas).
+    grande = repo / "grande.py"
+    grande.write_text("".join(f"def funcion_{n}(valor):\n    # comentario {n}\n    return valor * {n} + 'x'\n\n"
+                              for n in range(3000)), encoding="utf-8")
+    js(v, f"codeEditor.openFile('{grande.as_posix()}')")
+    esperar(1500)
+    grande_panel = js(v, "codeEditor._activePane()")
+    grande_ed = next((h for h in grande_panel.findChildren(QObject)
+                      if h.metaObject().className().startswith("QQuickTextEdit")
+                      and h.property("readOnly") is False and h.property("height") > 1000), None)
+    if grande_ed is not None:
+        grande_ed.setProperty("cursorPosition", len(grande_ed.property("text")) // 2)
+        grande_ed.forceActiveFocus()
+        esperar(300)
+        tiempos = []
+        for letra in "abcdef":
+            inicio = time.perf_counter()
+            QTest.keyClick(v.root, letra)
+            QCoreApplication.processEvents()
+            v.root.grabWindow()
+            tiempos.append(time.perf_counter() - inicio)
+        mediana = sorted(tiempos)[len(tiempos) // 2] * 1000
+        check("archivo de 12.000 líneas: una tecla con su fotograma en menos de 150 ms", mediana < 150,
+              f"{mediana:.0f} ms")
+    check("archivo grande: se encuentra su editor", grande_ed is not None)
+    js(v, "codeEditor._activePane().undo(); codeEditor._activePane().dirty = false")
+    js(v, "codeEditor.closeTab(codeEditor.currentIndex)")
+    esperar(300)
+    grande.unlink()                     # que no aparezca en las búsquedas de más abajo
+    js(v, f"codeEditor.openFile('{repo.as_posix()}/motor.py')")
+    esperar(300)
+
     # ── git ──
     if hay_git:
         pe("editor.cursorPosition = 0; editor.insert(0, 'import os\\n')")
@@ -820,7 +887,6 @@ def editor_avanzado() -> None:
                          QPoint(int(centro.x()), int(centro.y())))
         esperar(300)
     # Un menú es un Popup (no un Item): se busca entre los objetos de la ventana.
-    from PySide6.QtCore import QObject
     menus = [o for o in v.root.findChildren(QObject)
              if o.property("indice") is not None and o.property("opened") is not None and o.property("menuWidth") is not None]
     check("pestañas: clic derecho abre su menú sin cambiar de pestaña",

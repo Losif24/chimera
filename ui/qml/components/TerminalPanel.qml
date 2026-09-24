@@ -166,7 +166,13 @@ Item {
             if (root._fitCols === root.cols && root._fitRows === root.rowsCount) return;
             root.cols = root._fitCols;
             root.rowsCount = root._fitRows;
-            root.emu.resize(root.cols, root.rowsCount);
+            // Al cambiar el ancho las líneas se recolocan: el inicio de lo tecleado va con ellas,
+            // y una selección por números de línea ya no señalaría lo mismo.
+            var inicio = root._inputLine >= 0 ? {line: root._inputLine, col: root._inputCol} : null;
+            root.emu.resize(root.cols, root.rowsCount, inicio ? [inicio] : []);
+            if (inicio) { root._inputLine = inicio.line; root._inputCol = inicio.col; }
+            root._clearSelection();
+            root.scrollOffset = Math.min(root.scrollOffset, root._maxScroll());
             if (root.started) session.resize(root.cols, root.rowsCount);
             root._repaint();
         }

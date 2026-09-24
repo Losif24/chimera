@@ -128,6 +128,7 @@ class FileFacts:
     idents: frozenset[str] = frozenset()
     mentions: frozenset[str] = frozenset()   # nombres de archivo que cita
     bases: tuple[str, ...] = ()
+    qualifiers: frozenset[str] = frozenset()  # lo que el código escribe delante de `::`
 
     @property
     def defines(self) -> tuple[tuple[str, str], ...]:

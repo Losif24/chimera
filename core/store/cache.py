@@ -28,12 +28,14 @@ un proyecto.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import pickle
 import sqlite3
 import zlib
 from pathlib import Path
 
+from ... import __version__
 from ..model import FileFacts
 
 DDL = """
@@ -57,17 +59,21 @@ _SOURCES = (
 _LEVEL = 1
 
 
+@functools.lru_cache(maxsize=1)
 def signature() -> str:
-    """La huella del escáner: cambia en cuanto cambia cómo se lee el código."""
+    """La huella del escáner: cambia en cuanto cambia cómo se lee el código.
+
+    Una vez por proceso: el código que corre es el que se cargó al arrancar, y el
+    vigilante la pregunta cada quince segundos."""
     core = Path(__file__).resolve().parent.parent
     digest = hashlib.blake2b(digest_size=12)
     for name in _SOURCES:
         try:
             digest.update((core / name).read_bytes())
         except OSError:
-            # Sin los fuentes a mano —un ejecutable congelado— no se puede
-            # calcular la huella, y una caché que no se puede validar no se usa.
-            return ""
+            # En el .exe no viajan los fuentes: vale la versión, que congela su escáner.
+            # Con "" la caché no se usaba nunca y cada reindexado leía el proyecto entero.
+            return f"version-{__version__}"
     return digest.hexdigest()
 
 

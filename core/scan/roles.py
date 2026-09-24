@@ -33,6 +33,10 @@ _MAIN = re.compile(
     r'\bint\s+(?:WINAPI\s+)?w?main\s*\(|if\s+__name__\s*==\s*[\'"]__main__[\'"]'
     r'|\bdef\s+main\s*\(|\bfn\s+main\s*\(|\bfunc\s+main\s*\(')
 _MAIN_PROBE = ("main",)
+#: Un `main` que sólo lanza las pruebas no es el arranque del programa: cada test_*.py contaba como «entrada».
+_TEST_RUNNER = re.compile(r'\b(?:unittest|pytest)\.main\s*\(|\bdoctest\.testmod\s*\('
+                          r'|\bInitGoogleTest\s*\(|\bCatch::Session\s*\(')
+_TEST_PROBE = ("unittest", "pytest", "doctest", "initgoogletest", "catch::session")
 
 _STRUCT_ONLY = re.compile(r'\b(struct|enum)\s+\w+')
 _FUNC_BODY = re.compile(r'\)\s*(const\s*)?(noexcept\s*)?\{')
@@ -258,7 +262,12 @@ def classify(text: str, kind: Kind, ext: str, bases: tuple[str, ...] = (),
 
     lowered = text.lower()
 
-    if any(p in lowered for p in _MAIN_PROBE) and _MAIN.search(text):
+    if ext == ".qml":
+        # QML es el lenguaje de la interfaz: hasta su lógica es lógica de pantalla.
+        return Verdict(Role.GRAPHIC, ("declara interfaz en QML",), {Role.GRAPHIC: 10})
+
+    if any(p in lowered for p in _MAIN_PROBE) and _MAIN.search(text) \
+            and not (any(p in lowered for p in _TEST_PROBE) and _TEST_RUNNER.search(text)):
         return Verdict(Role.ENTRY,
                        ("define punto de entrada main(): es el arranque del programa",),
                        {Role.ENTRY: 10})

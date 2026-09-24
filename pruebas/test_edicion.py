@@ -218,6 +218,51 @@ class Cursores(Base):
         self.assertEqual(self.doc.findBlock(destino).blockNumber(), 9)
 
 
+class LeerSinElDocumento(Base):
+    """Lo que el editor pregunta en cada tecla, contestado leyendo un bloque (no `editor.text`)."""
+
+    def posicion(self, trozo: str, extra: int = 0) -> int:
+        return self.texto().index(trozo) + extra
+
+    def test_columna(self):
+        self.assertEqual(self.tools.columnOf(self.posicion("self.velas = []")), 9)
+
+    def test_llave_y_su_pareja(self):
+        abre = self.posicion("__init__(") + len("__init__")
+        self.assertEqual(self.tools.bracketNear(abre + 1, "([{)]}"), abre)
+        self.assertEqual(self.tools.matchBracket(abre, "([{", ")]}"), abre + 5)
+        cierra = self.posicion("[]") + 1
+        self.assertEqual(self.tools.matchBracket(cierra, "([{", ")]}"), cierra - 1)
+
+    def test_trozo_y_palabra(self):
+        p = self.posicion("senales", 3)
+        inicio, fin = self.tools.wordStart(p), self.tools.wordEnd(p)
+        self.assertEqual(self.tools.texto(inicio, fin), "senales")
+        self.assertEqual(self.tools.texto(0, 13), "class Motor:\n")
+
+    def test_emoji_cuenta_como_dos(self):
+        """Las posiciones del editor son UTF-16: tras un emoji, todo va dos por delante."""
+        self.doc.setPlainText("x = '😀(a)'\n")
+        abre = 7                                    # x = '😀 → 4 + 1 + 2
+        self.assertEqual(self.tools.texto(abre, abre + 1), "(")
+        self.assertEqual(self.tools.matchBracket(abre, "([{", ")]}"), abre + 2)
+
+    def test_palabras_para_sugerir(self):
+        self.tools.refrescarPalabras()
+        self.assertEqual(self.tools.palabras("vel", 8), ["velas", "vela"])
+        self.assertEqual(self.tools.palabras("senales", 8), [])          # la misma no se sugiere
+
+    def test_seleccionar_no_es_editar(self):
+        """El editor pregunta esto en `textChanged`, que Qt emite también al seleccionar."""
+        antes = self.tools.ediciones()
+        cursor = QTextCursor(self.doc)
+        cursor.setPosition(3)
+        cursor.setPosition(8, QTextCursor.MoveMode.KeepAnchor)
+        self.assertEqual(self.tools.ediciones(), antes)
+        cursor.insertText("x")
+        self.assertGreater(self.tools.ediciones(), antes)
+
+
 class RevertirGit(unittest.TestCase):
     """`revertChange` con las marcas reales de `git_lineas.comparar`."""
 

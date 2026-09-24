@@ -27,7 +27,7 @@ from PySide6.QtGui import (QGuiApplication, QTextDocument,  # noqa: E402
 
 _app = QGuiApplication.instance() or QGuiApplication([])
 
-from chimera.render.theme import ARCOIRIS_CODE, RAINBOW    # noqa: E402
+from chimera.render.theme import ARCOIRIS_CODE, RAINBOW, tema_code  # noqa: E402
 from chimera.ui.highlighter import CodeHighlighter         # noqa: E402
 
 CODIGO = "\n".join([
@@ -177,6 +177,28 @@ class Arcoiris(unittest.TestCase):
         for i in range(doc.blockCount()):
             for rango in doc.findBlockByNumber(i).layout().formats():
                 self.assertFalse(_tiene_fondo(rango.format))
+
+
+
+class CromoCode(unittest.TestCase):
+    """CODE es Chimera, no VS Code: lo activo va en blanco (bloque invertido) y los grises sin tinte."""
+
+    @staticmethod
+    def _rgb(hexa: str) -> tuple[int, int, int]:
+        return int(hexa[1:3], 16), int(hexa[3:5], 16), int(hexa[5:7], 16)
+
+    def test_lo_activo_es_blanco_con_tinta_oscura_encima(self):
+        tema = tema_code()
+        self.assertEqual((tema["accent"], tema["accent_alt"]), ("#FFFFFF", "#FFFFFF"))
+        self.assertIs(tema["invert"], True)
+        self.assertLess(max(self._rgb(tema["ink_inverse"])), 60)
+
+    def test_el_cromo_es_gris_sin_azul(self):
+        tema = tema_code()
+        for clave in ("canvas", "background", "surface", "raised", "overlay", "border", "border_strong",
+                      "ink", "ink_dim", "ink_faint", "accent_soft", "selection"):
+            r, g, b = self._rgb(tema[clave])
+            self.assertLessEqual(max(r, g, b) - min(r, g, b), 2, f"{clave} = {tema[clave]}")
 
 
 class Shell(unittest.TestCase):

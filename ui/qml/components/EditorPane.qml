@@ -124,11 +124,7 @@ Item {
         pane._foldRevision;
         return pane._hidden > 0 ? tools.lineOfRow(pane.currentRow) : pane.currentRow;
     }
-    readonly property int currentColumn: {
-        var pos = Math.min(editor.cursorPosition, editor.text.length);
-        var lastBreak = editor.text.lastIndexOf("\n", pos - 1);
-        return pos - lastBreak;
-    }
+    readonly property int currentColumn: { editor.length; return tools.columnOf(editor.cursorPosition); }
 
     signal zoomInRequested()
     signal zoomOutRequested()
@@ -207,15 +203,30 @@ Item {
     // se pide al abrir/guardar (ver más abajo)— y `_offsetOfLine` sólo
     // indexa la tabla ya hecha.
     property var _lineOffsets: [0]
+    //: El ancho de la línea más larga, medido aquí y no con `editor.implicitWidth`: atar el
+    //: ancho a eso hace que el TextEdit re-maquete el archivo ENTERO en cada tecla
+    //: (270 ms por letra en un .cpp de 6.500 líneas; así, 4 ms). La letra es fija: columnas × ancho.
+    property real _anchoLineas: 0
+    readonly property real _paradaTab: 80            // la de QTextOption, que el TextEdit no cambia
     function _recomputeLineOffsets() {
         var lines = editor.text.split("\n");
         var offsets = [0];
-        var acc = 0;
+        var acc = 0, cw = ceroMetrics.advanceWidth || 8, ancho = 0;
         for (var i = 0; i < lines.length; i++) {
-            acc += lines[i].length + 1;
+            var l = lines[i];
+            acc += l.length + 1;
             offsets.push(acc);
+            var w = l.indexOf("\t") < 0 ? l.length * cw : pane._anchoConTabs(l, cw);
+            if (w > ancho) ancho = w;
         }
         pane._lineOffsets = offsets;
+        pane._anchoLineas = ancho;
+    }
+    function _anchoConTabs(linea, cw) {
+        var x = 0;
+        for (var k = 0; k < linea.length; k++)
+            x = linea.charAt(k) === "\t" ? (Math.floor(x / pane._paradaTab) + 1) * pane._paradaTab : x + cw;
+        return x;
     }
 
     Timer {
@@ -224,6 +235,7 @@ Item {
         onTriggered: {
             pane._minimapText = pane._minimapSlice();
             pane._recomputeLineOffsets();
+            tools.refrescarPalabras();
         }
     }
 
@@ -243,8 +255,29 @@ Item {
     property var diagnostics: []      //: [{line, kinds, message}]
 
     function refreshDiagnostics() {
+        pane.refrescarLentes();
         if (!pane.path || pane.untitled || pane.esImagen) { pane.diagnostics = []; return; }
-        pane.diagnostics = app.fileDiagnostics(pane.path);
+        // Con la ruta en disco: una pestaña de otro proyecto pregunta a SU índice.
+        pane.diagnostics = app.fileDiagnostics(pane.diskPath);
+    }
+
+    //: Quién usa cada declaración de este archivo, según el índice: [{line, name, col, tabs, chars, count, files}].
+    //: La línea sale del texto de AHORA (`app.lentesDe`), no del disco: escribir encima no las descoloca.
+    property var lentes: []
+    property bool lentesVisibles: true
+    onLentesVisiblesChanged: pane.refrescarLentes()
+    //: Escribir dentro de una línea no mueve ninguna declaración: sólo se recalcula si cambia
+    //: el número de líneas (en un .cpp de 6.500 cuesta ~85 ms, no en cada pausa al teclear).
+    property int _lineasLentes: -1
+    function refrescarLentes() {
+        pane._lineasLentes = editor.lineCount;
+        pane.lentes = (pane.path && !pane.untitled && !pane.esImagen && pane.lentesVisibles)
+                      ? app.lentesDe(pane.diskPath, editor.text) : [];
+    }
+    Timer {
+        id: lentesTimer
+        interval: 700
+        onTriggered: pane.refrescarLentes()
     }
 
     // Si un reindexado llegó mientras esta pestaña NO se veía, se anota y
@@ -280,25 +313,33 @@ Item {
         if (pane._gitStale) gitTimer.restart();
     }
 
+    //: El texto por `editor.text` y el interlineado después, no con `highlighter.loadText`:
+    //: escrito con un cursor, el TextEdit repintaba el archivo entero en cada tecla
+    //: (~150 ms en 4.500 líneas; así, ~10). Abrir tarda lo mismo.
+    function _cargarTexto(texto) {
+        editor._edVistas = -1;          // que el textChanged de la carga se procese entero
+        editor.text = texto;
+        highlighter.applyLineSpacing();
+    }
+
     Component.onCompleted: {
         var result = pane.untitled ? {ok: true, text: "", error: "", newline: "LF", stamp: ""}
                    : pane.esImagen ? {ok: true, text: "", error: "", newline: "LF", stamp: app.fileStamp(pane.diskPath)}
                    : app.readFile(pane.diskPath);
         pane.loadError = !result.ok;
         pane.errorText = result.ok ? "" : result.error;
-        // `loadText` y no `editor.text = …`: mete el texto y el interlineado
-        // en la misma pasada. Ver el porqué en `highlighter.py`.
         pane.newline = result.newline || "LF";
         pane.diskStamp = result.stamp || "";
-        highlighter.loadText(result.ok ? result.text : "");
-        // Al principio del archivo, no al final.  `loadText` escribe con un
-        // cursor y lo deja donde termina de escribir: sin esto, abrir un
+        pane._cargarTexto(result.ok ? result.text : "");
+        // Al principio del archivo, no al final.  Cargar con un cursor lo
+        // dejaba donde terminaba de escribir: sin esto, abrir un
         // archivo dejaba el cursor en la última línea —la barra de estado
         // decía «Ln 17248» nada más abrir— y el editor daba por visitado
         // todo el documento.
         editor.cursorPosition = 0;
         pane.dirty = false;
         pane._recomputeLineOffsets();
+        tools.refrescarPalabras();
         pane.refreshDiagnostics();
         // El minimapa, un fotograma después.  Es una SEGUNDA copia del
         // documento entero, con su propio resaltado, y llenarla aquí mismo
@@ -366,15 +407,13 @@ Item {
         }
         var result = app.readFile(pane.diskPath);
         if (!result.ok) return;
-        // Por el mismo camino que al abrir —y no `editor.text = …` a secas,
-        // que dejaba el archivo recargado sin interlineado hasta la próxima
-        // vez que algo lo reaplicara.
+        // Por el mismo camino que al abrir: con el interlineado puesto otra vez.
         pane.newline = result.newline || "LF";
         pane.diskStamp = result.stamp || "";
         pane.diskConflict = false;
         pane.clearCursors();
         if (pane._hidden > 0) tools.unfoldAll();
-        highlighter.loadText(result.text);
+        pane._cargarTexto(result.text);
         pane._hidden = 0;
         pane._foldRevision++;
         gitTimer.restart();
@@ -382,6 +421,7 @@ Item {
         pane.dirty = false;
         pane._minimapText = pane._minimapSlice();
         pane._recomputeLineOffsets();
+        tools.refrescarPalabras();
         pane.refreshDiagnostics();
     }
 
@@ -395,7 +435,7 @@ Item {
     // 200 ms en la que puede haber quedado corta.
     function _offsetOfLine(line) {
         var offsets = pane._lineOffsets;
-        if (line - 1 < offsets.length) return Math.min(offsets[line - 1], editor.text.length);
+        if (line - 1 < offsets.length) return Math.min(offsets[line - 1], editor.length);
         var lines = editor.text.split("\n");
         var offset = 0;
         for (var i = 0; i < line - 1 && i < lines.length; i++) offset += lines[i].length + 1;
@@ -460,7 +500,9 @@ Item {
     // Salta si el destino es ESTE archivo; si es otro, lo pide fuera —esta
     // pestaña no sabe abrir ni cambiar a otras—.
     function _goTo(path, line) {
-        if (path === pane.path) pane.jumpTo(line);
+        // De otro proyecto la ruta llega entera: también es «este archivo».
+        if (path === pane.path || path.replace(/\\/g, "/").toLowerCase() === pane.diskPath.replace(/\\/g, "/").toLowerCase())
+            pane.jumpTo(line);
         else pane.openRequested(path, line);
     }
 
@@ -480,7 +522,7 @@ Item {
     function goToDefinition(pos) {
         var word = pane._wordNear(pos);
         if (!word) return;
-        var candidates = app.definitionsOf(pane.path, word);
+        var candidates = app.definitionsOf(pane.diskPath, word);
         if (candidates.length === 0) {
             pane.notify("Sin definición conocida para «" + word + "»");
         } else if (candidates.length === 1) {
@@ -498,7 +540,7 @@ Item {
     function findReferences(pos) {
         var word = pane._wordNear(pos);
         if (!word) return;
-        var results = app.referencesOf(pane.path, word);
+        var results = app.referencesOf(pane.diskPath, word);
         if (results.length === 0) {
             pane.notify("Sin referencias seguras de «" + word + "» — o el nombre "
                         + "es ambiguo y no se ha pedido desde su definición");
@@ -516,7 +558,7 @@ Item {
     function possibleUses(pos) {
         var word = pane._wordNear(pos);
         if (!word) return;
-        var candidates = app.definitionsOf(pane.path, word);
+        var candidates = app.definitionsOf(pane.diskPath, word);
         if (candidates.length !== 1) {
             pane.notify(candidates.length === 0
                 ? "Sin definición conocida para «" + word + "»"
@@ -546,7 +588,7 @@ Item {
     // `pane.path` como el archivo desde el que se pidió.
     function renameSymbol(pos) {
         var word = pane._wordNear(pos);
-        if (word) pane.renameRequested(pane.path, word);
+        if (word) pane.renameRequested(pane.diskPath, word);
     }
 
     // ── la llave que hace pareja con la que está junto al cursor ──────────
@@ -558,8 +600,10 @@ Item {
     readonly property string _close: ")]}"
     readonly property string _quoteChars: "\"'`"
     readonly property string _indentUnit: "    "
-    property int cursorBracket: _bracketNear(editor.cursorPosition)
-    property int matchedBracket: cursorBracket >= 0 ? _matchBracket(cursorBracket) : -1
+    //: Con `EditorTools`, que lee un bloque: leer `editor.text` aquí costaba ~150 ms por tecla
+    //: en archivos grandes (el enlace se evalúa en plena pulsación). `length`: borrar con Supr.
+    property int cursorBracket: { editor.length; return tools.bracketNear(editor.cursorPosition, _open + _close); }
+    property int matchedBracket: { editor.length; return cursorBracket >= 0 ? tools.matchBracket(cursorBracket, _open, _close) : -1; }
 
     // Enlace declarativo, no `TextEdit.onCursorPositionChanged` —igual que
     // `cursorBracket`, un renglón más arriba, que sí se refresca en cada
@@ -571,36 +615,25 @@ Item {
     property int completionCursorWatch: editor.cursorPosition
     onCompletionCursorWatchChanged: {
         pane._cursorMoved();
-        pane._updateCompletion();
+        pane._movido = true;
+        trasCambioTimer.restart();
     }
-
-    function _bracketNear(pos) {
-        var t = editor.text;
-        if (pos < t.length && (_open + _close).indexOf(t.charAt(pos)) >= 0) return pos;
-        if (pos > 0 && (_open + _close).indexOf(t.charAt(pos - 1)) >= 0) return pos - 1;
-        return -1;
+    //: La lista sólo se abre al escribir o borrar: con Fin o un clic al final de una
+    //: palabra salía sola y se quedaba con Abajo e Intro (no bajaba ni partía la línea).
+    property bool _escrito: false
+    property bool _movido: false
+    function _trasCambio() {
+        if (pane._escrito && pane._movido) pane._updateCompletion();
+        else pane._hideCompletion();
+        pane._escrito = false;
+        pane._movido = false;
     }
-    function _matchBracket(pos) {
-        var t = editor.text;
-        var ch = t.charAt(pos);
-        var oi = _open.indexOf(ch);
-        if (oi >= 0) {
-            var close = _close.charAt(oi), depth = 1;
-            for (var i = pos + 1; i < t.length; i++) {
-                if (t.charAt(i) === ch) depth++;
-                else if (t.charAt(i) === close && --depth === 0) return i;
-            }
-            return -1;
-        }
-        var ci = _close.indexOf(ch);
-        if (ci >= 0) {
-            var open = _open.charAt(ci), depth2 = 1;
-            for (var j = pos - 1; j >= 0; j--) {
-                if (t.charAt(j) === ch) depth2++;
-                else if (t.charAt(j) === open && --depth2 === 0) return j;
-            }
-        }
-        return -1;
+    //: Un temporizador de la pestaña y no `Qt.callLater`: cerrada justo después de teclear,
+    //: el `callLater` pendiente corría sobre la pestaña ya destruida («is not a function»).
+    Timer {
+        id: trasCambioTimer
+        interval: 0
+        onTriggered: pane._trasCambio()
     }
 
     // ── comodidad al escribir: sangría automática, pares que se cierran
@@ -1075,27 +1108,18 @@ Item {
     // trabajo repetido de balde, así que se guarda aquí la primera vez.
     property var _keywordCache: ({})
 
-    function _wordStart(pos) {
-        var t = editor.text;
-        var i = pos;
-        while (i > 0 && /[A-Za-z0-9_]/.test(t.charAt(i - 1))) i--;
-        return i;
-    }
+    //: Leyendo sólo la línea (`EditorTools`): con `editor.text` cada tecla convertía el archivo entero.
+    function _wordStart(pos) { return tools.wordStart(pos); }
 
     // La otra mitad de `_wordStart`: desde `pos`, cuánto sigue la palabra
     // hacia adelante. Junta las dos para sacar la palabra ENTERA bajo un
     // clic o el cursor, caiga donde caiga dentro de ella —`_wordStart` sólo
     // mira hacia atrás, que es lo único que necesitaba el autocompletado—.
-    function _wordEnd(pos) {
-        var t = editor.text;
-        var i = pos;
-        while (i < t.length && /[A-Za-z0-9_]/.test(t.charAt(i))) i++;
-        return i;
-    }
+    function _wordEnd(pos) { return tools.wordEnd(pos); }
     function _wordAt(pos) {
         var start = pane._wordStart(pos);
         var end = pane._wordEnd(pos);
-        return start < end ? editor.text.substring(start, end) : "";
+        return start < end ? tools.texto(start, end) : "";
     }
 
     function _keywordsFor(language) {
@@ -1148,10 +1172,10 @@ Item {
         }
 
         if (out.length < pane._maxCandidates) {
-            var matches = editor.text.match(/[A-Za-z_][A-Za-z0-9_]{2,}/g) || [];
-            for (var w = 0; w < matches.length; w++) {
-                if (matches[w].toLowerCase().indexOf(lower) === 0) addWord(matches[w], "word");
-            }
+            // Las del archivo, de una lista que se rehace al dejar de escribir (no la regex
+            // sobre el documento entero en cada letra).
+            var matches = tools.palabras(lower, pane._maxCandidates * 2);
+            for (var w = 0; w < matches.length; w++) addWord(matches[w], "word");
         }
 
         return out;
@@ -1166,7 +1190,7 @@ Item {
         if (pane.extraCursors.length > 0) { pane._hideCompletion(); return; }
         var pos = editor.cursorPosition;
         var wordStart = pane._wordStart(pos);
-        var word = editor.text.substring(wordStart, pos);
+        var word = tools.texto(wordStart, pos);
         if (word.length < pane._minWordLength) { pane._hideCompletion(); return; }
         var list = pane._computeCandidates(word);
         if (list.length === 0) { pane._hideCompletion(); return; }
@@ -1574,6 +1598,8 @@ Item {
         font.family: pane.fontFamily
         font.pixelSize: pane.fontPx
         text: "0"
+        // Otra letra u otro zoom: el ancho de la línea más larga cambia con ella.
+        onMetricsChanged: pane._recomputeLineOffsets()
     }
 
     // ── la franja de aviso ───────────────────────────────────────────────
@@ -1954,7 +1980,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            contentWidth: Math.max(width, editor.implicitWidth)
+            contentWidth: Math.max(width, editor.width)
             contentHeight: editor.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
@@ -2137,10 +2163,13 @@ Item {
 
             TextEdit {
                 id: editor
-                //: 0 o 1: ver `pane._remaquetar`. Por el relleno y no por el ancho:
-                //: el ancho depende de `implicitWidth` y avisaba de un bucle.
+                //: 0 o 1: ver `pane._remaquetar`. Por el relleno y no por el ancho: así el
+                //: ancho útil del texto cambia 1 px y el TextEdit re-maqueta (sólo al plegar).
                 property int _empuje: 0
-                width: Math.max(body.width, implicitWidth)
+                //: Sin `implicitWidth` (ver `_anchoLineas`): 8 + 8 de relleno fijo y aire para el caret.
+                //: En píxeles ENTEROS: con decimales, el documento lo guarda redondeado, «¿cambió el
+                //: ancho?» sale siempre que sí y el TextEdit re-maqueta el archivo en cada tecla.
+                width: Math.ceil(Math.max(body.width, pane._anchoLineas + 16 + 4 * ceroMetrics.advanceWidth))
                 padding: 8
                 topPadding: 8
                 rightPadding: 8 + _empuje
@@ -2160,7 +2189,18 @@ Item {
                 // abajo (`caret`), que sigue leyendo `cursorRectangle`
                 // igual de bien esté visible o no éste.
                 cursorVisible: false
+                //: Qt avisa de `textChanged` también al seleccionar desde código (buscar, sangrar):
+                //: sin comparar, Ctrl+F dejaba el archivo «sin guardar». Por las ediciones que cuenta
+                //: `EditorTools` y no por el texto: leer `editor.text` aquí costaba ~150 ms por tecla.
+                property int _edVistas: -1
                 onTextChanged: {
+                    var ediciones = tools.ediciones();
+                    if (ediciones === editor._edVistas) return;
+                    editor._edVistas = ediciones;
+                    pane._escrito = true;
+                    trasCambioTimer.restart();
+                    if (editor.lineCount !== pane._lineasLentes && (pane.lentes.length > 0 || pane.isActive))
+                        lentesTimer.restart();
                     if (pane.ejecucionError) pane.editadoTrasError();
                     if (!pane._loading) pane.dirty = true;
                     minimapSyncTimer.restart();
@@ -2504,6 +2544,64 @@ Item {
                     height: r.height
                     color: caret.color
                     opacity: caret.opacity
+                }
+            }
+
+            // «usado en N archivos» al final de cada declaración que otros usan: se sabe
+            // qué se rompe antes de tocarla. Un clic abre cada uso (lo mismo que Mayús+F12).
+            Repeater {
+                model: pane.lentes
+                delegate: Item {
+                    id: lente
+                    required property var modelData
+                    readonly property int fila: { pane._foldRevision; return pane._rowOf(modelData.line); }
+                    // Una declaración escondida dentro de un pliegue no enseña nada.
+                    readonly property bool aLaVista: pane._hidden === 0 || tools.lineOfRow(fila) === modelData.line
+                    readonly property rect fin: {
+                        pane._foldRevision; pane.lineHeight;
+                        return editor.positionToRectangle(pane._offsetOfLine(modelData.line) + modelData.tabs + modelData.chars);
+                    }
+                    // Si la cabecera está plegada, después de su «⋯ N líneas».
+                    readonly property var pliegue: {
+                        var lista = pane._plegadas;
+                        for (var i = 0; i < lista.length; i++) if (lista[i].line === modelData.line) return lista[i];
+                        return null;
+                    }
+                    TextMetrics {
+                        id: anchoPliegue
+                        font.pixelSize: Math.max(10, pane.fontPx - 2)
+                        font.family: theme.ui
+                        font.weight: Font.DemiBold
+                        text: lente.pliegue ? "⋯  " + lente.pliegue.hidden + (lente.pliegue.hidden === 1 ? " línea" : " líneas") : ""
+                    }
+                    visible: aLaVista && pane.path !== ""
+                    x: editor.x + fin.x + 18 + (pliegue ? anchoPliegue.advanceWidth + 16 + 10 : 0)
+                    y: editor.y + pane._rowTop(fila) + Math.round((pane.lineHeight - height) / 2)
+                    width: textoLente.implicitWidth
+                    height: textoLente.implicitHeight
+                    Text {
+                        id: textoLente
+                        text: "usado en " + lente.modelData.count
+                              + (lente.modelData.count === 1 ? " archivo" : " archivos")
+                        color: lenteMouse.containsMouse ? theme.ink : theme.ink_faint
+                        opacity: lenteMouse.containsMouse ? 1 : 0.8
+                        font.pixelSize: Math.max(10, pane.fontPx - 2)
+                        font.family: theme.ui
+                        font.underline: lenteMouse.containsMouse
+                    }
+                    MouseArea {
+                        id: lenteMouse
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pane.findReferences(pane._offsetOfLine(lente.modelData.line) + lente.modelData.col)
+                    }
+                    ToolTip.visible: lenteMouse.containsMouse
+                    ToolTip.delay: 400
+                    ToolTip.text: "«" + modelData.name + "» lo usan: " + modelData.files.join(", ")
+                                  + (modelData.count > modelData.files.length ? "…" : "")
+                                  + "\nClic: cada uso, línea a línea  (Mayús+F12)"
                 }
             }
 

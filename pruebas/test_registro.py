@@ -86,6 +86,24 @@ class Vigilante(unittest.TestCase):
         """
         self.assertFalse(self._proyecto(scanned=0).deep_stale())
 
+    def test_un_indice_de_otro_escaner_se_relee(self):
+        """Tras actualizar Chimera, el vigilante relee el proyecto: sus veredictos eran los de antes."""
+        import sqlite3
+
+        from chimera.core.build import build
+        db = self.carpeta / ".indice.db"
+        build(self.carpeta, db)
+        proyecto = Project(name="prueba", root=str(self.carpeta), db=str(db), indexed=time.time() + 5,
+                           files=3, scanned=4, lines=0, languages=["Python"])
+        self.assertFalse(proyecto.deep_stale())
+        con = sqlite3.connect(db)
+        try:
+            con.execute("UPDATE meta SET value = 'de-otra-version' WHERE key = 'scanner_signature'")
+            con.commit()
+        finally:
+            con.close()
+        self.assertTrue(proyecto.deep_stale())
+
     def test_sin_indexar_nunca_esta_tocado(self):
         sin_indexar = Project(name="prueba", root=str(self.carpeta),
                               db="no_hace_falta.db", indexed=0.0, files=0,

@@ -162,6 +162,17 @@ class Incremental(unittest.TestCase):
         self.assertTrue(signature())
         self.assertEqual(signature(), signature())
 
+    def test_sin_los_fuentes_la_huella_es_la_version(self):
+        """El .exe no lleva los .py del escáner: con huella vacía la caché no se usaba nunca."""
+        from unittest import mock
+        from chimera import __version__
+        signature.cache_clear()
+        try:
+            with mock.patch("chimera.core.store.cache.Path.read_bytes", side_effect=OSError):
+                self.assertEqual(signature(), f"version-{__version__}")
+        finally:
+            signature.cache_clear()
+
 
 if __name__ == "__main__":
     unittest.main()

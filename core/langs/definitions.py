@@ -30,7 +30,9 @@ CPP = _r(LanguageSpec(
     name="C/C++",
     exts=frozenset({".h", ".hpp", ".hh", ".hxx", ".c", ".cc", ".cpp", ".cxx",
                     ".inl", ".ipp"}),
-    imports=(re.compile(r'^[ \t]*#\s*include\s*[<"]([^">]+)[">]', re.M),),
+    imports=(re.compile(r'^[ \t]*#\s*include\s*[<"]([^">]+)[">]', re.M),
+             # La vista QML que carga (`engine.load("qrc:/Main.qml")`): depende de ella.
+             re.compile(r'["\'](?:qrc:)?:?/*((?:[\w.-]+/)*[\w-]+\.qml)["\']')),
     defines=(
         (re.compile(r'\b(?:class|struct)\s+(?:[A-Z_]+_EXPORT\s+)?([A-Za-z_]\w*)\s*'
                     r'(?:final\s*)?(?::[^{;]*)?\{'), "clase"),
@@ -65,7 +67,9 @@ PYTHON = _r(LanguageSpec(
              # archivo o no existe: `from dataclasses import field` produce
              # `dataclasses.field`, que no encaja con nada y no inventa nada.
              re.compile(r'^[ \t]*from\s+([.\w]+)\s+import\s+\(?\s*([\w, \t]+)',
-                        re.M)),
+                        re.M),
+             # La vista QML que carga (`QML_DIR / "Main.qml"`): depende de ella.
+             re.compile(r'["\'](?:qrc:)?:?/*((?:[\w.-]+/)*[\w-]+\.qml)["\']')),
     defines=((re.compile(r'^[ \t]*class\s+([A-Za-z_]\w*)', re.M), "clase"),
              (re.compile(r'^[ \t]*(?:async\s+)?def\s+([A-Za-z_]\w*)', re.M),
               "función")),
@@ -185,6 +189,23 @@ PHP = _r(LanguageSpec(
     inheritance=(re.compile(r'\bclass\s+([A-Za-z_]\w*)\s+(?:extends|implements)\s+'
                             r'([A-Za-z_][\w,\s\\]*)'),),
     line_comment="//",
+))
+
+QML = _r(LanguageSpec(
+    name="QML",
+    exts=frozenset({".qml"}),
+    # `import "Core.js" as Core` trae un archivo; `import QtQuick.Controls` es de fuera.
+    # `import "components"` (una carpeta entera) no se guarda: lo que se usa ya lo dice el tipo.
+    imports=(re.compile(r'^[ \t]*import\s+"([^"]+\.(?:m?js|qml))"', re.M),
+             re.compile(r'^[ \t]*import\s+([A-Za-z_][\w.]*)', re.M)),
+    defines=((re.compile(r'^[ \t]*component\s+([A-Z]\w*)\s*:', re.M), "componente"),
+             (re.compile(r'^[ \t]*function\s+([A-Za-z_]\w*)\s*\(', re.M), "función"),
+             (re.compile(r'^[ \t]*signal\s+([A-Za-z_]\w*)', re.M), "señal")),
+    quotes=('"', "'", "`"),
+    # Un `Boton { }` de la misma carpeta llega sin import: el rastro de tipos no se condiciona.
+    explicit_imports=False,
+    file_is_type=True,
+    symbol_kinds=frozenset({"componente"}),
 ))
 
 RUBY = _r(LanguageSpec(

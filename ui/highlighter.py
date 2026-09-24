@@ -123,6 +123,13 @@ _KEYWORDS: dict[str, tuple[str, ...]] = {
         "false for if in module next nil not or redo rescue retry return "
         "self super then true undef unless until when while yield"
     ).split(),
+    # QML: lo declarativo (property, signal, component…) y el JavaScript de dentro.
+    "QML": (
+        "import as pragma property readonly required default alias signal "
+        "component function var let const if else for while do switch case "
+        "break continue return try catch finally new delete typeof "
+        "instanceof in of true false null undefined this parent"
+    ).split(),
     # Shell: las palabras de control y las órdenes internas más usadas.
     "Shell": (
         "if then else elif fi for while until do done case esac in function "
@@ -147,6 +154,7 @@ _CONDITIONALS: dict[str, tuple[str, ...]] = {
     "PHP": "if else elseif for foreach while switch case break continue return do try catch".split(),
     "Ruby": "if else elsif for while until case when break next redo retry return unless".split(),
     "Shell": "if then else elif fi for while until do done case esac select return break continue exit".split(),
+    "QML": "if else for while do switch case break continue return try catch finally".split(),
 }
 
 
@@ -314,6 +322,12 @@ class CodeHighlighter(QSyntaxHighlighter):
         Con el deshacer apagado a propósito: abrir un archivo no es una
         edición, y sin esto el primer Ctrl+Z deshacía la carga en vez de lo
         primero que se hubiera escrito.
+
+        CODE ya NO carga así (24/09, ver `EditorPane._cargarTexto`): tras
+        escribir el archivo con un cursor, el TextEdit de Qt repintaba el
+        documento entero en cada tecla (743 ms en 20.000 líneas; por
+        `editor.text` y el interlineado después, 25). Aquellos 7,8 s de dos
+        maquetaciones venían del ancho atado a `implicitWidth`, ya quitado.
         """
         document = self.document()
         if document is None:
@@ -337,12 +351,10 @@ class CodeHighlighter(QSyntaxHighlighter):
         píxeles fijos— para que siga viéndose bien si el zoom cambia el
         tamaño más tarde, sin tener que reaplicar esto en cada paso.
 
-        Para CARGAR un archivo está `loadText()`, que hace las dos cosas de
-        una vez y se ahorra una maquetación entera.  Ésta es para cuando el
-        texto ya está puesto y sólo hay que reajustar el interlineado —al
-        cambiar el tamaño de letra, por ejemplo—.  Y con el deshacer apagado
-        un instante: si no, pulsar Ctrl+Z justo después deshace ESTO, no la
-        edición de verdad.
+        Es también la segunda mitad de ABRIR un archivo en CODE: el texto va
+        por `editor.text` y esto detrás (ver `EditorPane._cargarTexto` y el
+        porqué en `loadText`).  Con el deshacer apagado un instante: si no,
+        pulsar Ctrl+Z justo después deshace ESTO, no la edición de verdad.
         """
         document = self.document()
         if document is None:

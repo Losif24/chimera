@@ -121,5 +121,77 @@ class Core(unittest.TestCase):
         self.assertEqual(text, "abcdefgh\r\nxy")
 
 
+class Redimensionar(Core):
+    """Estrechar el panel (se abre DEPURACIÓN) cortaba cada fila: lo que no cabía se perdía y el
+    cursor quedaba en otra fila que la de conhost, que sí recoloca su búfer."""
+
+    def pantalla(self) -> list[str]:
+        filas = int(self.ev("emu.rows"))
+        return [self.line(r) for r in range(filas)]
+
+    def todo(self) -> list[str]:
+        total = int(self.ev("emu.lineCount()"))
+        return [self.ev(f"emu.lineText({i})").rstrip() for i in range(total)]
+
+    def test_estrechar_y_volver_no_pierde_nada(self):
+        self.feed("abcdefghijklmnopqrstuvwxyz\r\n$ ")
+        self.ev("emu.resize(10, 5)")
+        self.assertEqual(self.pantalla()[:4], ["abcdefghij", "klmnopqrst", "uvwxyz", "$"])
+        self.assertEqual((self.ev("emu.cx"), self.ev("emu.cy")), (2, 3))
+        self.ev("emu.resize(20, 5)")
+        self.assertEqual(self.pantalla()[:3], ["abcdefghijklmnopqrst", "uvwxyz", "$"])
+        self.assertEqual((self.ev("emu.cx"), self.ev("emu.cy")), (2, 2))
+        self.feed("ls")                                     # lo siguiente cae donde toca
+        self.assertEqual(self.line(2), "$ ls")
+
+    def test_lo_que_no_cabe_sube_al_historial(self):
+        self.feed("x" * 60 + "\r\n$ ")
+        self.ev("emu.resize(5, 5)")
+        self.assertEqual(self.todo()[-5:], ["xxxxx"] * 4 + ["$"])
+        self.assertEqual(self.ev("emu.cy"), 4)
+        self.assertEqual("".join(self.todo()[:12]), "x" * 60)
+
+    def test_ajuste_pendiente_sigue_en_la_fila_siguiente(self):
+        self.feed("y" * 20)                                 # el cursor espera en la última columna
+        self.ev("emu.resize(10, 5)")
+        self.assertEqual((self.ev("emu.cx"), self.ev("emu.cy")), (0, 2))
+        self.feed("Z")
+        self.assertEqual(self.pantalla()[:3], ["y" * 10, "y" * 10, "Z"])
+
+    def test_un_caracter_ancho_no_se_parte(self):
+        self.feed("abcd\U0001F600e")
+        self.ev("emu.resize(5, 5)")
+        self.assertEqual(self.pantalla()[:2], ["abcd", "\U0001F600e"])
+
+    def test_el_inicio_de_lo_tecleado_va_con_el_texto(self):
+        self.feed("x" * 15 + "\r\nPS C:\\> ")
+        marca = "{line: emu.trimmed + emu.scrollback.length + 1, col: 8}"
+        self.ev(f"var m = {marca}; emu.resize(4, 5, [m]);")
+        self.assertEqual((self.ev("m.line - emu.trimmed - emu.scrollback.length"), self.ev("m.col")),
+                         (self.ev("emu.cy"), self.ev("emu.cx")))
+        self.assertEqual((self.ev("emu.cx"), self.ev("emu.cy")), (0, 4))
+
+    def test_el_historial_largo_tambien_se_recoloca(self):
+        self.js.evaluate("emu = create(10, 2);")
+        self.feed("0123456789abcde\r\nfin\r\n\r\n$ ")
+        self.ev("emu.resize(20, 2)")
+        self.assertIn("0123456789abcde", self.todo())
+
+    def test_ir_y_venir_de_ancho_no_inventa_espacios(self):
+        # La línea que cruza del historial a la pantalla se corta ahí (conhost sólo tiene la
+        # pantalla): su trozo corto no puede rellenarse hasta el ancho entero al volver a unirla.
+        self.js.evaluate("emu = create(10, 4);")
+        lineas = [f"L{i} " + "x" * (14 if i % 3 == 0 else 3) for i in range(6)]
+        self.feed("\r\n".join(lineas) + "\r\n")
+        for ancho in (6, 10, 4, 10, 7):
+            self.ev(f"emu.resize({ancho}, 4)")
+            self.assertEqual(self.ev("emu.plainText(100)"), lineas, ancho)
+
+    def test_la_pantalla_alternativa_solo_se_recorta(self):
+        self.feed("\x1b[?1049h" + "q" * 20)
+        self.ev("emu.resize(10, 5)")
+        self.assertEqual(self.ev("emu.lineText(0)").rstrip(), "q" * 10)
+
+
 if __name__ == "__main__":
     unittest.main()

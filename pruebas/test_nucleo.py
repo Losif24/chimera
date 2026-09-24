@@ -140,19 +140,18 @@ class Ciclos(unittest.TestCase):
                            ("b", "a", EdgeKind.SYMBOL))
         self.assertEqual(g.cycles[0].category, "acoplado por símbolos")
 
-    def test_un_solo_include_de_vuelta_basta_para_que_sea_circular(self):
-        """Mezclado —una arista por símbolo, otra por include— pesa como el
-        más grave de los dos: si hay un solo `#include` de vuelta, rompe la
-        compilación igual, tenga o no además acoplamiento por símbolos."""
+    def test_un_include_de_ida_y_un_simbolo_de_vuelta_compila(self):
+        """La declaración adelantada: la cabecera nombra una clase que vive
+        en el .cpp, y el .cpp incluye la cabecera.  Compila —TradingTuff lo
+        hace en LiveDataPanel— y antes salía «se rompe al compilar»."""
         g = grafo_con_tipo(("a", "b", EdgeKind.SYMBOL),
                            ("b", "a", EdgeKind.INCLUDE))
-        self.assertEqual(g.cycles[0].category, "circular de #include")
+        self.assertEqual(g.cycles[0].category, "acoplado por símbolos")
 
     def test_un_include_suelto_en_un_enredo_de_tres_no_basta(self):
-        """Con una PAREJA, un `#include` de vuelta ya pesa como el peor caso
-        (arriba). Con tres archivos —o más— eso deja de valer: que el grupo
-        tenga UNA arista `#include` en algún sitio no significa que el
-        `#include` cierre él solo un ciclo.  Aquí a→b es `#include`, pero
+        """Lo mismo con tres archivos —o más—: que el grupo tenga UNA arista
+        `#include` en algún sitio no significa que el `#include` cierre él
+        solo un ciclo.  Aquí a→b es `#include`, pero
         vuelve por símbolos (b→c→a): el compilador nunca ve esto, así que no
         es «circular de #include» aunque un `#include` ande de por medio."""
         g = grafo_con_tipo(("a", "b", EdgeKind.INCLUDE),

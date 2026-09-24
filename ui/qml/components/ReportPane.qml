@@ -193,15 +193,17 @@ ColumnLayout {
         Layout.fillHeight: true
         visible: app.reportsPane.tab !== "ciclos"
         clip: true
-        contentWidth: width
+        // Una tabla ancha (como un DataFrame) se desliza de lado en vez de cortar los nombres.
+        contentWidth: Math.max(width, body.contentWidth + body.leftPadding + body.rightPadding)
         contentHeight: body.height
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}
+        ScrollBar.horizontal: ThinScrollBar {}
 
         // Cada pestaña empieza arriba: seguir a media altura de la anterior desorienta.
         Connections {
             target: app.reportsPane
-            function onTabChanged() { scroller.contentY = 0; }
+            function onTabChanged() { scroller.contentY = 0; scroller.contentX = 0; }
         }
 
         // Columnas para la versión en texto (la que se copia), medidas con la letra fija.
@@ -247,8 +249,9 @@ ColumnLayout {
         Layout.margins: theme.space_2
         spacing: theme.space_2
 
-        // Por debajo de 420 px los botones se quedan en icono y tooltip.
+        // Estrecho: las secundarias en icono (lo dice el tooltip); muy estrecho, también «Copiar informe».
         readonly property bool compact: width < 340
+        readonly property bool estrecho: width < 480
 
         IconButton {
             iconName: "copy"
@@ -260,7 +263,7 @@ ColumnLayout {
         IconButton {
             iconName: "cycle"
             tip: "Copia la cadena completa de dependencias del archivo elegido  (Ctrl+Shift+F)"
-            text: actions.compact ? "" : "Flujo"
+            text: actions.estrecho ? "" : "Flujo"
             onClicked: {
                 root.flash(app.reportsPane.copyFlow()
                            ? "Flujo copiado"
@@ -268,15 +271,40 @@ ColumnLayout {
             }
         }
         Item { Layout.fillWidth: true }
+        // Cuaderno (como un .ipynb) o documento: el mismo informe, otra lectura.
+        IconButton {
+            iconName: "book"
+            text: actions.estrecho ? "" : (app.reportsPane.formato === "cuaderno" ? "Cuaderno" : "Documento")
+            active: app.reportsPane.formato === "cuaderno"
+            tip: app.reportsPane.formato === "cuaderno" ? "Ver como documento" : "Ver como cuaderno (.ipynb)"
+            onClicked: app.reportsPane.setFormato(app.reportsPane.formato === "cuaderno" ? "documento" : "cuaderno")
+        }
+        // El informe como cuaderno de Jupyter de verdad, para abrirlo en Jupyter o VS Code y compartirlo.
+        IconButton {
+            iconName: "share"
+            text: actions.estrecho ? "" : ".ipynb"
+            tip: "Guardar este informe como cuaderno .ipynb (Jupyter, VS Code)"
+            onClicked: notebookDialog.open()
+        }
         IconButton {
             iconName: "save"
-            text: actions.compact ? "" : "MAPA.md"
+            text: actions.estrecho ? "" : "MAPA.md"
             tip: "Escribe el README completo dentro del proyecto"
             onClicked: readmeDialog.open()
         }
     }
 
     signal flash(string message)
+
+    FolderDialog {
+        id: notebookDialog
+        title: "¿Dónde se guarda el cuaderno .ipynb?"
+        onAccepted: {
+            var written = app.reportsPane.saveNotebook(selectedFolder);
+            root.flash(written ? "Cuaderno guardado: " + written
+                               : "No se ha podido guardar (¿falta elegir un archivo?)");
+        }
+    }
 
     FolderDialog {
         id: readmeDialog

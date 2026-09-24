@@ -16,14 +16,31 @@ lado lo atraviesa.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
+from .. import langs
 from ..model import Role
 from ..store.repository import FileRow
 from .graph import DependencyGraph
 
 GIANT_LINES = 1500          # a partir de aquí, un archivo ya no se lee de una vez
 CROSSROADS_FAN_IN = 20      # a partir de aquí, cada cambio cuesta una compilación
+
+#: Los nombres con que pytest, unittest, jest o go encuentran sus pruebas.
+_PRUEBA = re.compile(r'(?:^|/)(?:tests?|__tests__|pruebas)/|(?:^|/)(?:test_[^/]+|tests?\.[^/.]+)$'
+                     r'|_test\.[^/.]+$|\.(?:test|spec)\.[^/.]+$')
+
+
+def es_prueba(path: str) -> bool:
+    """Un archivo de pruebas: lo lanza el ejecutor de pruebas, no lo importa nadie."""
+    return bool(_PRUEBA.search(path))
+
+
+def _es_puerta(f: FileRow) -> bool:
+    """El `__init__.py` de un paquete: corre en cuanto se importa cualquiera de los suyos."""
+    spec = langs.of(f.ext)
+    return spec is not None and f.path.rsplit("/", 1)[-1] in spec.package_files
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,11 +124,12 @@ def orphans(files: list[FileRow], graph: DependencyGraph,
 
     No son «borrables» sin mirar: a un `main.cpp` no lo incluye nadie y hace
     falta.  Son archivos a los que hay que echarles un vistazo, y por eso se
-    excluyen los puntos de entrada, que están sueltos por definición.
+    excluyen los puntos de entrada, las pruebas y las puertas de paquete, que están
+    sueltos por definición.
     """
     return sorted(
         f.path for f in files
-        if f.role is not Role.ENTRY
+        if f.role is not Role.ENTRY and not es_prueba(f.path) and not _es_puerta(f)
         and not graph.used_by(f.path)
         and f.path not in mentioned)
 

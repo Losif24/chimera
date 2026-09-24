@@ -153,36 +153,36 @@ class Theme:
         data.update(self.metrics.as_dict())
         data["roleColors"] = {role.value: color for role, color in ROLE_COLORS.items()}
         data["categorical"] = list(CATEGORICAL)
-        # Encendido = bloque invertido (fondo de acento, tinta inversa); CODE lo apaga.
+        # Encendido = bloque invertido (fondo de acento, tinta inversa), también en CODE.
         data["invert"] = True
         return data
 
 
 THEME = Theme()
 
-#: CODE con los colores de un IDE (grises neutros, azul para lo activo); lo demás es THEME.
+#: CODE con los grises de un IDE y el blanco de Chimera para lo activo (no el azul de VS Code).
 TEMA_CODE: dict[str, str] = {
     "canvas": "#1F1F1F",
     "background": "#1F1F1F",        # el código
     "surface": "#181818",           # barras, árbol, pestañas, pie
-    "raised": "#2A2D2E",            # al pasar el ratón, la línea activa
+    "raised": "#2A2A2A",            # al pasar el ratón, la línea activa
     "overlay": "#252526",           # menús y ventanitas
     "border": "#2B2B2B",
     "border_strong": "#3C3C3C",
     "grid": "#1A1A1A",
     "ink": "#CCCCCC",
     "ink_dim": "#9D9D9D",
-    "ink_faint": "#6E7681",
-    "ink_inverse": "#FFFFFF",
-    "accent": "#0078D4",
-    "accent_soft": "#1B3A57",
-    "accent_alt": "#0078D4",
+    "ink_faint": "#737373",
+    "ink_inverse": "#1F1F1F",       # la tinta sobre un bloque blanco
+    "accent": "#FFFFFF",
+    "accent_soft": "#383838",
+    "accent_alt": "#FFFFFF",
     "positive": "#2EA043",
     "info": "#3794FF",
     "danger": "#F85149",
     "warning": "#CCA700",
     "muted": "#4D4D4D",
-    "selection": "#264F78",
+    "selection": "#454545",
 }
 
 #: El resaltado de fábrica de CODE: el de VS Code (Dark Modern).
@@ -201,7 +201,6 @@ def tema_code() -> dict[str, object]:
     """El tema entero de las ventanas de CODE."""
     datos = THEME.as_dict()
     datos.update(TEMA_CODE)
-    datos["invert"] = False
     return datos
 
 
