@@ -147,6 +147,20 @@ class CanalVentana(QObject):
         if self.ventana is not None:
             QTimer.singleShot(0, lambda v=self.ventana: self._anfitrion.quitar(v))
 
+    @Slot(str, result=bool)
+    def sesionEnOtra(self, clave: str) -> bool:
+        """Si otra ventana de CODE ya está en ese proyecto o carpeta: las pestañas son suyas, y
+        reabrirlas aquí daría dos documentos del mismo archivo pisándose al guardar."""
+        for otra in self._anfitrion.ventanas:
+            if otra is self.ventana or otra.root is None:
+                continue
+            try:
+                if otra.root.isVisible() and otra.root.property("claveSesion") == clave:
+                    return True
+            except RuntimeError:                 # cerrándose: Qt ya la borró
+                continue
+        return False
+
     @Slot()
     def cerrarTodas(self) -> None:
         """«Salir»: las demás ventanas también se cierran (cada una pregunta)."""

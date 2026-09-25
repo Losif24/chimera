@@ -254,12 +254,16 @@ def carga() -> None:
     v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": demo}), Updater())
     esperar(600)
     anfitrion = v.anfitrion
-    inicio = time.monotonic()
+    # El límite va sobre la CPU de este proceso, lo que CODE trabaja: el reloj depende de qué
+    # más corre en el equipo (al 100 % pasaba de 0,6 a 1,4 s con la CPU igual, ~0,7 s).
+    # El reloj sólo guarda contra un cuelgue.
+    inicio, cpu = time.monotonic(), time.process_time()
     v.hub.messageReceived.emit({"cmd": "soloArchivo", "path": f"{demo}/paquete/util.py"})
-    esperar(3000, lambda: len(anfitrion.ventanas) == 2)
-    tardo = time.monotonic() - inicio
+    esperar(8000, lambda: len(anfitrion.ventanas) == 2)
+    tardo, gasto = time.monotonic() - inicio, time.process_time() - cpu
     check("ch-code <archivo>: otra ventana en el mismo proceso", len(anfitrion.ventanas) == 2)
-    check("ch-code <archivo>: se abre en menos de 1,5 s", tardo < 1.5, f"{tardo:.2f} s")
+    check("ch-code <archivo>: se abre con menos de 1,5 s de CPU", gasto < 1.5 and tardo < 6,
+          f"CPU {gasto:.2f} s · reloj {tardo:.2f} s")
     if len(anfitrion.ventanas) == 2:
         sola = anfitrion.ventanas[1]
         esperar(300)
@@ -268,7 +272,8 @@ def carga() -> None:
         v.hub.messageReceived.emit({"cmd": "openFile", "path": f"{demo}/notas.md"})
         esperar(500)
         check("un encargo para CODE va a la ventana principal", str(js(v, "codeEditor.path")).endswith("notas.md")
-              and str(js(sola, "codeEditor.path")).endswith("util.py"))
+              and str(js(sola, "codeEditor.path")).endswith("util.py"),
+              (js(v, "codeEditor.path"), js(sola, "codeEditor.path")))
         js(sola, "codeEditor.close()")
         esperar(300)
         check("cerrar una ventana deja las demás", len(anfitrion.ventanas) == 1 and anfitrion.ventanas[0] is v)
@@ -1089,8 +1094,20 @@ def editor_dividido() -> None:
     check("Ctrl+Tab no cruza de mitad", str(js(v, "codeEditor.path")).endswith("a.py")
           and js(v, "codeEditor.grupoFoco") == 0, js(v, "codeEditor.path"))
     check("la derecha sigue enseñando lo suyo", [n for n, _x in visibles()] == ["a.py", "c.py"], visibles())
+
+    def ruta_x():
+        pendientes = [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.property("_desde") is not None and item.property("_hasta") is not None:
+                return item.property("_desde")
+            pendientes.extend(item.childItems())
+        return None
+
+    check("la ruta del archivo va sobre la mitad con foco (izquierda)", ruta_x() == 0, ruta_x())
     js(v, "codeEditor.irALaMitad(1)")
     esperar(200)
+    check("la ruta del archivo va sobre la mitad con foco (derecha)", (ruta_x() or 0) > 200, ruta_x())
     js(v, "codeEditor.closeTab(codeEditor.currentIndex)")
     esperar(500)
     check("sin pestañas a la derecha, una sola mitad",
@@ -1146,9 +1163,287 @@ def linea_y_ajuste() -> None:
     v.cerrar()
 
 
+def compilar_y_ejecutar() -> None:
+    """Compilar y ejecutar un proyecto que no es de Python: el error de compilación llega al
+    panel con su archivo y su línea, y F5 en un .cpp ejecuta el proyecto."""
+    carpeta = registry.HOME / "proyecto c"
+    (carpeta / "src").mkdir(parents=True)
+    (carpeta / "Commands").mkdir()
+    (carpeta / "src" / "main.cpp").write_text("int main() {\n  return x;\n}\n", encoding="utf-8")
+    (carpeta / "Commands" / "build.bat").write_text(
+        "@echo off\r\necho src\\main.cpp(2,10): error C2065: 'x': identificador no declarado\r\nexit /b 2\r\n",
+        encoding="utf-8")
+    (carpeta / "Commands" / "run.bat").write_text("@echo off\r\necho hola desde el proyecto\r\n", encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/src/main.cpp')")
+    esperar(400)
+    from ..ui import tareas
+    sugerido = tareas.sugerir(carpeta)
+    check("sugiere los scripts del proyecto", "build.bat" in sugerido["compilar"]
+          and "run.bat" in sugerido["ejecutar"], sugerido)
+    tareas.guardar(carpeta, sugerido)                                  # lo que hace «Guardar» en la ventanita
+    js(v, "codeEditor._revTareas++")
+    js(v, "codeEditor.compilarProyecto()")
+    check("el error llega al panel", esperar(20000, lambda: js(v, "codeEditor.referencesMode") == "compilacion"),
+          js(v, "codeEditor.referencesMode"))
+    esperar(400)
+    datos = json.loads(js(v, "JSON.stringify(codeEditor.referencesData)") or "[]")
+    check("con su archivo y su línea", len(datos) == 1 and datos[0]["path"].endswith("src/main.cpp")
+          and datos[0]["line"] == 2, datos)
+    check("y se abre allí", js(v, "codeEditor._activePane().currentLine") == 2,
+          js(v, "codeEditor._activePane().currentLine"))
+    js(v, "codeEditor.continuarOEjecutar()")                        # F5 en un .cpp
+    check("F5 fuera de Python ejecuta el proyecto",
+          esperar(20000, lambda: "Terminó sin errores" in str(js(v, "codeEditor._toastText"))),
+          js(v, "codeEditor._toastText"))
+    v.cerrar()
+
+
+def _panel(v, nombre: str):
+    """El `EditorPane` de la pestaña `nombre` y un evaluador con sus ids (`editor`, `tools`…)."""
+    panel, pendientes = None, [v.root.contentItem()]
+    while pendientes and panel is None:
+        item = pendientes.pop()
+        if item.property("extraCursors") is not None and str(item.property("path")).endswith(nombre):
+            panel = item
+        pendientes.extend(item.childItems())
+    if panel is None:
+        return None, None
+    interno, pendientes = None, list(panel.childItems())
+    while pendientes and interno is None:
+        item = pendientes.pop(0)
+        if item.metaObject().className().startswith("QQuickTextEdit") and item.property("readOnly") is False:
+            interno = item
+        pendientes.extend(item.childItems())
+    contexto = v.engine.contextForObject(interno)
+
+    def pe(expresion):
+        e = QQmlExpression(contexto, panel, expresion)
+        valor, _ = e.evaluate()
+        if e.hasError():
+            avisos.append(f"JS panel ({expresion[:60]}): {e.error().toString()}")
+        return valor
+    return panel, pe
+
+
+def _raton(v, accion, punto: QPointF, mods=Qt.KeyboardModifier.AltModifier) -> None:
+    """Con `QTest.mouseEvent`: `mouseMove` no lleva teclas (y el arrastre pide Alt), y un
+    `QMouseEvent` mandado a mano no pasa por el dispositivo, así que ningún manejador lo agarra."""
+    boton = Qt.MouseButton.NoButton if accion == QTest.MouseAction.MouseMove else Qt.MouseButton.LeftButton
+    QTest.mouseEvent(accion, v.root, boton, mods, punto.toPoint())
+
+
+def _alt_arrastre(v, desde: QPointF, hasta: QPointF, soltar: bool = True) -> None:
+    _raton(v, QTest.MouseAction.MousePress, desde)
+    for k in range(1, 9):
+        _raton(v, QTest.MouseAction.MouseMove, desde + (hasta - desde) * (k / 8))
+        esperar(15)
+    if soltar:
+        _raton(v, QTest.MouseAction.MouseRelease, hasta)
+    esperar(120)
+
+
+def seleccion_en_columna() -> None:
+    """Alt+arrastre: un cursor por fila con el tramo entre las dos columnas; la fila que no llega
+    se salta; escribir, copiar y deshacer van a todos; Alt+clic sigue añadiendo un cursor y
+    arrastrar fuera del panel hace correr la vista."""
+    carpeta = registry.HOME / "columna"
+    carpeta.mkdir(parents=True)
+    tabla = "nombre = 'ana'\nedad   = 30\nx\nciudad = 'bogota'\n"
+    (carpeta / "tabla.py").write_text(tabla, encoding="utf-8")
+    (carpeta / "largo.py").write_text("".join(f"valor_{n:03d} = {n}\n" for n in range(200)), encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/tabla.py')")
+    esperar(600)
+    panel, pe = _panel(v, "tabla.py")
+    check("CODE abre tabla.py", panel is not None)
+    if panel is None:
+        v.cerrar()
+        return
+
+    def punto(linea: int, col: int) -> QPointF:
+        """Borde izquierdo de la columna `col` de `linea`, en la ventana (aunque la línea sea más corta)."""
+        x, y = json.loads(pe(f"JSON.stringify((function() {{ var r = editor.positionToRectangle(_offsetOfLine({linea}));"
+                             f" var s = editor.mapToItem(null, r.x + ({col} - 1) * ceroMetrics.advanceWidth + 1,"
+                             f" r.y + r.height / 2); return [s.x, s.y]; }})())"))
+        return QPointF(x, y)
+
+    def seleccionados():
+        return json.loads(pe("JSON.stringify([editor.selectedText].concat(extraCursors.map(function(c) {"
+                             " return editor.text.substring(Math.min(c.a, c.p), Math.max(c.a, c.p)); })))"))
+
+    _alt_arrastre(v, punto(1, 8), punto(4, 9))
+    check("Alt+arrastre: el «=» de cada fila, sin la que no llega",
+          seleccionados() == ["=", "=", "="], seleccionados())
+    check("el cursor principal va con el ratón (línea 4)", pe("currentLine") == 4, pe("currentLine"))
+    teclear(v.root, ":")
+    esperar(150)
+    check("escribir cambia las tres a la vez",
+          pe("editor.text") == tabla.replace(" = ", " : ").replace("   = ", "   : "), pe("editor.text"))
+    QTest.keyClick(v.root, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    esperar(150)
+    check("Ctrl+Z lo deshace de una vez", pe("editor.text") == tabla, pe("editor.text"))
+
+    _alt_arrastre(v, punto(1, 1), punto(2, 3))
+    QTest.keyClick(v.root, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    esperar(100)
+    check("Ctrl+C copia el bloque, una fila por línea",
+          QGuiApplication.clipboard().text() == "no\ned", QGuiApplication.clipboard().text())
+
+    _alt_arrastre(v, punto(1, 30), punto(2, 31))
+    check("a la derecha de todo: un cursor al final de cada línea",
+          len(seleccionados()) == 2 and pe("extraCursors[0].p") == len("nombre = 'ana'")
+          and pe("editor.cursorPosition") == len("nombre = 'ana'\nedad   = 30"),
+          (pe("extraCursors.length"), pe("editor.cursorPosition")))
+    teclear(v.root, ";")
+    esperar(150)
+    check("y escribir añade al final de las dos",
+          pe("editor.text").startswith("nombre = 'ana';\nedad   = 30;\n"), pe("editor.text")[:40])
+    QTest.keyClick(v.root, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    esperar(100)
+
+    _raton(v, QTest.MouseAction.MouseClick, punto(2, 3))
+    esperar(150)
+    check("Alt+clic sigue añadiendo un cursor", pe("extraCursors.length") == 1, pe("extraCursors.length"))
+    _raton(v, QTest.MouseAction.MouseClick, punto(3, 1), Qt.KeyboardModifier.NoModifier)
+    esperar(150)
+    check("un clic normal los quita", pe("extraCursors.length") == 0, pe("extraCursors.length"))
+
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/largo.py')")
+    esperar(600)
+    panel, pe = _panel(v, "largo.py")
+    abajo = QPointF(punto(1, 3).x(), v.root.height() - 4)          # sobre el pie: ya fuera del texto
+    _alt_arrastre(v, punto(1, 3), abajo, soltar=False)
+    esperar(700)
+    corrida, filas = pe("desplazamiento"), pe("extraCursors.length") + 1
+    _raton(v, QTest.MouseAction.MouseRelease, abajo)
+    esperar(100)
+    check("arrastrar bajo el panel hace correr la vista y la columna crece",
+          corrida > 0 and filas > 45, (corrida, filas))
+    v.cerrar()
+
+
+def sesion_restaurada() -> None:
+    """Las pestañas vuelven al reabrir la carpeta: en su mitad, con el cursor y la vista donde se
+    dejaron; lo borrado no vuelve; lo que no se ve no se lee hasta mirarlo; cerrar la carpeta
+    las recuerda; y otra ventana en la misma carpeta no las duplica."""
+    carpeta = registry.HOME / "sesion"
+    carpeta.mkdir(parents=True)
+    for nombre in ("a.py", "b.py", "c.py"):
+        (carpeta / nombre).write_text("".join(f"{nombre[0]}{n} = {n}\n" for n in range(1, 121)), encoding="utf-8")
+    (carpeta / "d.md").write_text("# d\n", encoding="utf-8")
+    (registry.HOME / "otra").mkdir()
+    raiz = carpeta.as_posix()
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": raiz}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    for nombre in ("a.py", "b.py", "c.py", "d.md"):
+        js(v, f"codeEditor.openFile('{raiz}/{nombre}')")
+        esperar(250)
+    js(v, "codeEditor.currentIndex = 0")
+    esperar(150)
+    js(v, "codeEditor._activePane().irA(5, 2)")
+    js(v, "codeEditor.currentIndex = 2")
+    esperar(150)
+    js(v, "codeEditor.dividirEditor()")                     # c.py, a la derecha
+    esperar(300)
+    js(v, "codeEditor.currentIndex = 1")                    # b.py, a la izquierda
+    esperar(300)
+    js(v, "codeEditor._activePane().irA(40, 3)")
+    esperar(150)
+    paso = js(v, "codeEditor._activePane().lineHeight")
+    js(v, f"codeEditor._activePane().volverAVista({paso * 30})")
+    esperar(2200)                                           # se guarda sola tras 1,5 s
+    try:
+        guardada = json.loads((registry.HOME / "sesion_code.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        guardada = {}
+    sesion = next(iter(guardada.values()), {})
+    check("se guarda sola: cuatro pestañas y la activa", len(sesion.get("pestanas", [])) == 4
+          and sesion.get("activa") == 1, sesion)
+    v.cerrar()
+    (carpeta / "d.md").unlink()
+
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": raiz}), Updater())
+    esperar(1200)
+    v.root.requestActivate()
+
+    def pestanas():
+        return json.loads(js(v, "JSON.stringify(codeEditor._indicesDe(function() { return true; }).map(function(i) {"
+                                " return [codeEditor._rutaDePestana(i).split('/').pop(), codeEditor._grupoDe(i)]; }))"))
+
+    def leidas():
+        salida, pendientes = {}, [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.property("extraCursors") is not None:
+                salida[str(item.property("path")).rsplit("/", 1)[-1]] = bool(item.property("_leida"))
+                continue
+            pendientes.extend(item.childItems())
+        return salida
+
+    check("vuelven, cada una en su mitad y sin la borrada",
+          pestanas() == [["a.py", 0], ["b.py", 0], ["c.py", 1]], pestanas())
+    check("la activa, con su cursor", str(js(v, "codeEditor.path")).endswith("b.py")
+          and (js(v, "codeEditor._activePane().currentLine"), js(v, "codeEditor._activePane().currentColumn")) == (40, 3),
+          (js(v, "codeEditor.path"), js(v, "codeEditor._activePane().currentLine")))
+    check("y la vista donde se dejó", abs(js(v, "codeEditor._activePane().desplazamiento") - paso * 30) < paso,
+          (js(v, "codeEditor._activePane().desplazamiento"), paso * 30))
+    check("lo que no se ve no se lee hasta mirarlo", leidas() == {"a.py": False, "b.py": True, "c.py": True},
+          leidas())
+    js(v, "codeEditor.currentIndex = 0")
+    esperar(300)
+    check("al mirarla se lee, con su cursor", leidas()["a.py"]
+          and js(v, "codeEditor._activePane().currentLine") == 5
+          and js(v, "codeEditor._activePane().currentColumn") == 2,
+          (leidas(), js(v, "codeEditor._activePane().currentLine")))
+
+    js(v, "codeEditor.closeFolder()")
+    esperar(300)
+    js(v, f"codeEditor.openStandalone('{raiz}')")
+    esperar(500)
+    check("cerrar la carpeta las recuerda", len(pestanas()) == 3, pestanas())
+    js(v, f"codeEditor.openStandalone('{(registry.HOME / 'otra').as_posix()}')")
+    esperar(300)
+    js(v, f"codeEditor.openStandalone('{raiz}')")
+    esperar(500)
+    check("ir a otra carpeta y volver no duplica pestañas", len(pestanas()) == 3, pestanas())
+
+    otra = v.anfitrion.crear({"cmd": "openFolder", "folder": raiz})
+    esperar(1000)
+    check("otra ventana en la misma carpeta no las reabre",
+          otra is not None and otra.root.property("_sesionAjena") is True
+          and otra.root.property("currentIndex") == -1,
+          otra.root.property("currentIndex") if otra is not None else None)
+    v.cerrar()
+
+    # Un proyecto registrado: sus pestañas van relativas a su raíz, también al volver.
+    demo = proyecto_demo().as_posix()
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openProject", "name": "demo"}), Updater())
+    esperar(1000)
+    js(v, "codeEditor.openFile('paquete/util.py')")
+    esperar(300)
+    js(v, "codeEditor._activePane().irA(2, 5)")
+    esperar(2200)
+    v.cerrar()
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openProject", "name": "demo"}), Updater())
+    esperar(1200)
+    check("en un proyecto vuelven igual, relativas a su raíz",
+          js(v, "codeEditor.path") == "paquete/util.py"
+          and js(v, "codeEditor._rutaDePestana(codeEditor.currentIndex)") == demo + "/paquete/util.py"
+          and js(v, "codeEditor._activePane().currentLine") == 2,
+          (js(v, "codeEditor.path"), js(v, "codeEditor._activePane().currentLine")))
+    v.cerrar()
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
+              "tareas": compilar_y_ejecutar,
               "editor": editor_avanzado, "ejecutar": ejecutar_python, "dividir": editor_dividido,
-              "ajuste": linea_y_ajuste}
+              "ajuste": linea_y_ajuste, "columna": seleccion_en_columna, "sesion": sesion_restaurada}
 
 
 def principal() -> int:

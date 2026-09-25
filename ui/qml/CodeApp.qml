@@ -24,6 +24,8 @@ CodeEditor {
     function activar(m) {
         if (m && m.cmd && m.cmd !== "focus") codeEditor.handleMessage(m);
         else codeEditor.openLastSession();
+        // Las pestañas que tenía ese proyecto (un archivo suelto o una ventana nueva, ninguna).
+        codeEditor.restaurarSesion();
         codeEditor._present();
         ipc.announceReady();
         if (!ipc.isRunning("launcher")) updater.check(false);

@@ -54,7 +54,7 @@ from ..report.cuaderno import CuadernoRenderer
 from ..report.html import HtmlRenderer
 from ..report.ipynb import como_ipynb, nombre_archivo, texto_ipynb
 from . import archivos_proyecto as archivos
-from . import git_lineas, ipc, paleta, reemplazar, tareas
+from . import git_lineas, ipc, paleta, reemplazar, sesion_code, tareas
 from .models import FileListModel, role_options
 
 #: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
@@ -2147,6 +2147,19 @@ class Bridge(QObject):
         prefs.pop("recentCode", None)
         try:
             _save_launcher_prefs(prefs)
+        except OSError:
+            pass
+
+    # ── las pestañas de CODE de cada proyecto o carpeta (ver `ui/sesion_code.py`) ──
+    @Slot(str, result="QVariantMap")
+    def sesionCode(self, clave: str) -> dict:
+        """{pestanas: [{ruta, grupo, linea, col, arriba}], activa, visibles, division}, sin lo borrado."""
+        return sesion_code.leer(clave)
+
+    @Slot(str, "QVariantMap")
+    def guardarSesionCode(self, clave: str, datos) -> None:
+        try:
+            sesion_code.guardar(clave, dict(datos))
         except OSError:
             pass
 

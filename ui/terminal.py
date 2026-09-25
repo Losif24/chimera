@@ -26,6 +26,7 @@ import base64
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
@@ -159,6 +160,8 @@ class TerminalSession(QObject):
         self._flush_armed = False
         self._shell_name = ""
         self._exit_code = -1
+        #: Cuándo llegó lo último que escribió la consola (ver `_vigilar`).
+        self._ultimo_dato = 0.0
         self._program: list[str] = []
         self._program_label = ""
         self._pending.connect(self._arm_flush)
@@ -220,7 +223,43 @@ class TerminalSession(QObject):
         self.shellNameChanged.emit()
         self._exit_code = -1
         self._alive = True
+        self._ultimo_dato = time.monotonic()
         threading.Thread(target=self._read_loop, args=(self._pty,), daemon=True).start()
+        threading.Thread(target=self._vigilar, args=(self._pty,), daemon=True).start()
+
+    #: Tras morir el proceso, ConPTY sigue soltando lo que tenía pintado —con 3.000 líneas, casi
+    #: 4 s más, en trozos seguidos—: se cierra cuando la consola lleva este rato callada (el EOF
+    #: propio llega ~1,2 s después del último trozo, y en un «echo», a los 5 s). Con techo.
+    CALLADA_S = 0.8
+    ESPERA_MAX_S = 30.0
+
+    def _vigilar(self, pty) -> None:
+        """ConPTY no cierra su tubería cuando el proceso termina: el EOF llegaba 5-8 s después
+        (un «echo» tardaba eso en decir «terminó», y una compilación, lo mismo de más). Se mira
+        si el proceso sigue vivo; cuando no, se deja escurrir la salida y se cierra la consola,
+        con lo que `_read_loop` acaba al momento con su código de salida."""
+        try:
+            while self._pty is pty and pty.isalive():
+                time.sleep(0.1)
+            muerto = time.monotonic()
+            while self._pty is pty and time.monotonic() - muerto < self.ESPERA_MAX_S \
+                    and time.monotonic() - self._ultimo_dato < self.CALLADA_S:
+                time.sleep(0.05)
+            if self._pty is pty and self._alive:
+                try:
+                    self._exit_code = int(pty.exitstatus) if pty.exitstatus is not None else -1
+                except (TypeError, ValueError):
+                    pass
+                # El socket de pywinpty a mano: `close()` no hace nada si `isalive()` ya lo marcó
+                # como cerrado, y la lectura seguía bloqueada hasta el EOF tardío.
+                for recurso in (getattr(pty, "fileobj", None), getattr(pty, "_server", None)):
+                    try:
+                        if recurso is not None:
+                            recurso.close()
+                    except OSError:
+                        pass
+        except (OSError, RuntimeError, AttributeError):
+            pass
 
     def _read_loop(self, pty) -> None:
         # `self._pty is pty`: tras `stop()` —o un stop+start seguido— este hilo
@@ -234,6 +273,7 @@ class TerminalSession(QObject):
                     break
                 if not chunk or self._pty is not pty:
                     break
+                self._ultimo_dato = time.monotonic()
                 with self._lock:
                     self._buffer.append(chunk)
                     arm = not self._flush_armed
@@ -242,9 +282,10 @@ class TerminalSession(QObject):
                     self._pending.emit()
             if self._pty is pty:
                 try:
-                    self._exit_code = int(pty.exitstatus) if pty.exitstatus is not None else -1
+                    if pty.exitstatus is not None:
+                        self._exit_code = int(pty.exitstatus)
                 except (TypeError, ValueError):
-                    self._exit_code = -1
+                    pass
                 self._alive = False
                 self._pending.emit()
         except RuntimeError:

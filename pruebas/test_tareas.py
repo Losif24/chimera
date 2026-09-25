@@ -6,6 +6,7 @@ Lo que se deduce del proyecto, lo que se guarda por proyecto, el `.cmd` que lanz
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,16 @@ class Tareas(unittest.TestCase):
         self.assertEqual(hecho.returncode, 3)
         self.assertNotIn("ejecutando", hecho.stdout)
 
+    @unittest.skipUnless(sys.platform == "win32", "los .cmd son de Windows")
+    def test_un_bat_a_secas_se_encuentra_aunque_cmd_no_busque_en_la_carpeta(self):
+        escribir(self.raiz, {"build.bat": "@echo dentro\n"})
+        T.guardar(self.raiz, {"compilar": 'call "build.bat"', "ejecutar": ""})
+        tarea = T.preparar(self.raiz, "compilar")
+        self.assertNotIn(b"\r\r\n", Path(tarea["argv"][-1]).read_bytes())
+        entorno = {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1"}
+        hecho = subprocess.run(tarea["argv"], cwd=tarea["cwd"], capture_output=True, text=True, env=entorno)
+        self.assertEqual((hecho.returncode, hecho.stdout.strip()), (0, "dentro"), hecho.stderr)
+
 
 class ErroresDeCompilacion(unittest.TestCase):
     SALIDA = "\n".join([
@@ -116,6 +127,8 @@ class ErroresDeCompilacion(unittest.TestCase):
             ("C:/p/a.cpp", 7, 0, "aviso", "C4244"),                       # los avisos, al final
         ])
         self.assertEqual(errores[0]["mensaje"], "'foo': identificador no declarado")   # sin el [App.vcxproj]
+        # `rel` para la cabecera del grupo: relativa a la carpeta si está dentro; si no, entera.
+        self.assertEqual([e["rel"] for e in errores[:3]], ["C:/p/UI/Chart.cpp", "", "src/main.c"])
 
     def test_sin_errores_lista_vacia(self):
         self.assertEqual(T.errores("Compilación correcta.\n0 Errores\n", "."), [])

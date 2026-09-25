@@ -141,10 +141,11 @@ ApplicationWindow {
     }
     Connections {
         target: openTabsModel
-        function onCountChanged() { root._revGrupos++; }
-        function onDataChanged() { root._revGrupos++; }
+        function onCountChanged() { root._revGrupos++; root._sesionCambio(); }
+        function onDataChanged() { root._revGrupos++; root._sesionCambio(); }
     }
     onCurrentIndexChanged: {
+        root._sesionCambio();
         if (root.currentIndex < 0 || root.currentIndex >= openTabsModel.count) return;
         var vista = root._vistaDe.slice();
         vista[root._grupoDe(root.currentIndex)] = openTabsModel.get(root.currentIndex).path;
@@ -824,7 +825,7 @@ ApplicationWindow {
         var inicio = Object.assign({}, root._tareaInicio);
         inicio[clave] = Date.now();
         root._tareaInicio = inicio;
-        terminalDock.runProgram(clave, tarea.argv, tarea.cwd, accion === "compilar" ? "⚙ Compilar" : "▶ Ejecutar");
+        terminalDock.runProgram(clave, tarea.argv, tarea.cwd, accion === "compilar" ? "Compilar" : "Ejecutar");
         root.terminalOpen = true;
     }
     function _alTerminarTarea(clave, codigo) {
@@ -836,6 +837,11 @@ ApplicationWindow {
         if (codigo === 0) {
             root.flash("✓ " + (accion === "compilar" ? "Compilado" : "Terminó sin errores") + " · " + segundos + " s"
                        + (nAvisos ? "  ·  " + nAvisos + (nAvisos === 1 ? " aviso" : " avisos") : ""));
+            // Los errores de la compilación anterior ya no son verdad: fuera (o sólo los avisos de ahora).
+            if (root.referencesMode === "compilacion") {
+                if (nAvisos > 0) root._mostrarCompilacion(errores, 0, nAvisos, segundos);
+                else root.referencesOpen = false;
+            }
             return;
         }
         if (errores.length === 0) {
@@ -843,17 +849,21 @@ ApplicationWindow {
                        + " · el detalle está en la terminal");
             return;
         }
-        root.showResults(nErrores + (nErrores === 1 ? " error" : " errores")
-                         + (nAvisos ? " · " + nAvisos + (nAvisos === 1 ? " aviso" : " avisos") : "")
-                         + " al compilar · " + segundos + " s",
+        root._mostrarCompilacion(errores, nErrores, nAvisos, segundos);
+        if (errores[0].path) root.openFile(root._pathForTab(errores[0].path), errores[0].line);
+    }
+    function _mostrarCompilacion(errores, nErrores, nAvisos, segundos) {
+        var partes = [];
+        if (nErrores) partes.push(nErrores + (nErrores === 1 ? " error" : " errores"));
+        if (nAvisos) partes.push(nAvisos + (nAvisos === 1 ? " aviso" : " avisos"));
+        root.showResults(partes.join(" · ") + " al compilar · " + segundos + " s",
                          errores.map(function(e) {
-                             return {path: e.path, line: e.line,
+                             return {path: e.path, rel: e.rel || "", line: e.line,
                                      text: (e.codigo ? e.codigo + ": " : "") + e.mensaje,
                                      badge: e.tipo === "error" ? "✕" : "▲",
                                      badgeColor: e.tipo === "error" ? theme.danger : theme.warning};
                          }),
-                         {mode: "compilacion", footer: "Clic en uno: se abre en su línea. La salida entera, en la terminal «⚙»."});
-        if (errores[0].path) root.openFile(root._pathForTab(errores[0].path), errores[0].line);
+                         {mode: "compilacion", footer: "Clic en uno: se abre en su línea. La salida entera, en la terminal «Compilar»."});
     }
     function pasoOSobre() {
         if (depuracion.estado === "pausa") depuracion.orden(depuracion.motivo === "error" ? "seguir" : "sobre");
@@ -1269,6 +1279,120 @@ ApplicationWindow {
             app.setLastCodeSession("project", app.projects.current);
     }
 
+    // ── la sesión: las pestañas de cada proyecto o carpeta (ver `ui/sesion_code.py`) ──
+    // Al entrar en un proyecto (al arrancar o al cambiar a él) vuelven sus pestañas, con el
+    // cursor y la vista donde se dejaron; lo borrado desde entonces no vuelve. Con otras
+    // pestañas ya abiertas se añaden las que falten sin cambiar la activa. Se guarda sola
+    // (1,5 s después del último cambio), al salir y al cerrar la carpeta.
+    //: «project:nombre» o «folder:ruta»: también la del árbol (`sidebar._treeKey`).
+    readonly property string _claveActual: root.standalone
+        ? (root.standaloneRoot ? "folder:" + root.standaloneRoot : "")
+        : (app.projects.current ? "project:" + app.projects.current : "")
+    //: En la que se está guardando ("" = ninguna). La ve `ipc.sesionEnOtra` desde otras ventanas.
+    property string claveSesion: ""
+    //: Otra ventana de CODE ya tenía abierto este proyecto: sus pestañas son de ella.
+    property bool _sesionAjena: false
+    //: Hasta el primer encargo no: la ventana de reserva nace oculta y sin saber a qué va.
+    property bool _sesionIniciada: false
+    property bool _restaurando: false
+    on_ClaveActualChanged: if (root._sesionIniciada) Qt.callLater(root.restaurarSesion)
+
+    Timer {
+        id: sesionTimer
+        interval: 1500
+        onTriggered: root._guardarSesion()
+    }
+    function _sesionCambio() {
+        if (root.claveSesion && !root._restaurando) sesionTimer.restart();
+    }
+    Connections {
+        // Con `count`: el panel de la pestaña activa puede nacer después de cambiar a ella.
+        target: { editorRepeater.count; return root._activePane(); }
+        ignoreUnknownSignals: true
+        function onCurrentLineChanged() { root._sesionCambio(); }
+        function onDesplazamientoChanged() { root._sesionCambio(); }
+    }
+    onFraccionDivisionChanged: root._sesionCambio()
+
+    function restaurarSesion() {
+        root._sesionIniciada = true;
+        var clave = root._claveActual;
+        if (clave === root.claveSesion) return;
+        if (root.claveSesion) root._guardarSesion();       // la de antes, con sus pestañas
+        root.claveSesion = clave;
+        root._sesionAjena = clave !== "" && ipc.sesionEnOtra(clave);
+        if (clave === "" || root._sesionAjena) return;
+        var sesion = app.sesionCode(clave);
+        if (sesion.pestanas && sesion.pestanas.length > 0) root._restaurar(sesion);
+        root._sesionCambio();
+    }
+
+    function _raizDeClave(clave) {
+        if (clave.indexOf("folder:") === 0) return clave.slice(7);
+        var nombre = clave.slice(8), lista = app.projects.details;
+        for (var i = 0; i < lista.length; i++) if (lista[i].name === nombre) return lista[i].root;
+        return "";
+    }
+
+    //: Sólo las pestañas de archivos de DENTRO: una de otro proyecto es de la sesión de aquél.
+    function _guardarSesion() {
+        sesionTimer.stop();
+        var clave = root.claveSesion;
+        if (!clave || root._sesionAjena) return;
+        var raiz = root._raizDeClave(clave).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+        if (!raiz) return;
+        var pestanas = [], nuevo = {};
+        for (var i = 0; i < openTabsModel.count; i++) {
+            if (openTabsModel.get(i).untitled) continue;
+            var ruta = root._rutaDePestana(i);
+            if (ruta.toLowerCase().indexOf(raiz + "/") !== 0) continue;
+            var pane = editorRepeater.itemAt(i);
+            var e = pane ? pane.estadoSesion() : {linea: 1, col: 1, arriba: 1};
+            nuevo[i] = pestanas.length;
+            pestanas.push({ruta: ruta, grupo: root._grupoDe(i), linea: e.linea, col: e.col, arriba: e.arriba});
+        }
+        function en(i) { return nuevo[i] !== undefined ? nuevo[i] : -1; }
+        app.guardarSesionCode(clave, {pestanas: pestanas, activa: en(root.currentIndex),
+                                      visibles: [en(root._visibleDe(0)), root.dividido ? en(root._visibleDe(1)) : -1],
+                                      division: root.fraccionDivision});
+    }
+
+    function _restaurar(sesion) {
+        var vacia = openTabsModel.count === 0, lista = sesion.pestanas, indices = [], pendientes = [], k;
+        root._restaurando = true;
+        if (vacia) {
+            // Lo que enseña cada mitad, antes de crear las pestañas: así sólo se leen ésas.
+            var vista = ["", ""];
+            for (var g = 0; g < 2; g++) {
+                k = sesion.visibles[g];
+                if (k >= 0 && k < lista.length) vista[g] = root._pathForTab(lista[k].ruta);
+            }
+            root._vistaDe = vista;
+            root.fraccionDivision = sesion.division;
+        }
+        for (k = 0; k < lista.length; k++) {
+            var t = lista[k], ya = root._tabIndexFor(t.ruta);
+            if (ya >= 0) { indices.push(ya); continue; }
+            var ruta = root._pathForTab(t.ruta);
+            openTabsModel.append({path: ruta, fileRoot: root._currentFileRoot(), untitled: false,
+                                  language: root._lenguajeDe(ruta), dirty: false, newline: "LF",
+                                  grupo: vacia ? t.grupo : root.grupoFoco, diferida: true});
+            indices.push(openTabsModel.count - 1);
+            pendientes.push({indice: openTabsModel.count - 1, estado: t});
+        }
+        root._normalizarGrupos();
+        if (vacia) root.currentIndex = indices[sesion.activa >= 0 ? sesion.activa : 0];
+        root._restaurando = false;
+        // Los paneles nacen al final de este ciclo (ver `openFile`).
+        Qt.callLater(function() {
+            for (var j = 0; j < pendientes.length; j++) {
+                var pane = editorRepeater.itemAt(pendientes[j].indice);
+                if (pane) pane.ponerEstadoSesion(pendientes[j].estado);
+            }
+            if (vacia) root._enfocarActiva();
+        });
+    }
+
     //: Nada abierto: ni carpeta ni proyecto. El centro lo dice y ofrece abrir.
     readonly property bool _nothingOpen: root.standalone ? root.standaloneRoot === ""
                                                          : app.projects.current === ""
@@ -1591,12 +1715,10 @@ ApplicationWindow {
         if (existing >= 0) {
             root.currentIndex = existing;
         } else {
-            // Un .md no está en el índice: su lenguaje sale de la extensión.
-            var lang = root.standalone ? app.languageForPath(filePath)
-                                       : (app.fileInfo(filePath).lang || app.languageForPath(filePath));
             openTabsModel.append({path: filePath, fileRoot: root._currentFileRoot(),
-                                  untitled: false, language: lang, dirty: false,
-                                  newline: "LF", grupo: grupo === undefined ? root.grupoFoco : grupo});
+                                  untitled: false, language: root._lenguajeDe(filePath), dirty: false,
+                                  newline: "LF", grupo: grupo === undefined ? root.grupoFoco : grupo,
+                                  diferida: false});
             root.currentIndex = openTabsModel.count - 1;
         }
         root._rememberSession();
@@ -1618,6 +1740,12 @@ ApplicationWindow {
             pane.focusEditor();
             if (line) pane.jumpTo(line);
         });
+    }
+
+    //: Un .md no está en el índice: su lenguaje sale de la extensión.
+    function _lenguajeDe(filePath) {
+        return root.standalone ? app.languageForPath(filePath)
+                               : (app.fileInfo(filePath).lang || app.languageForPath(filePath));
     }
 
     function closeTab(index) {
@@ -1741,7 +1869,7 @@ ApplicationWindow {
         root._untitledCounter += 1;
         openTabsModel.append({path: "Sin título-" + root._untitledCounter, fileRoot: "",
                               untitled: true, language: "", dirty: false, newline: "LF",
-                              grupo: root.grupoFoco});
+                              grupo: root.grupoFoco, diferida: false});
         root.currentIndex = openTabsModel.count - 1;
         root._present();
         Qt.callLater(function() { var p = root._activePane(); if (p) p.focusEditor(); });
@@ -1803,6 +1931,7 @@ ApplicationWindow {
     function _saveAsTo(index, absolutePath) {
         var pane = editorRepeater.itemAt(index);
         if (!pane || !absolutePath) return;
+        pane.asegurarLeida();               // una restaurada sin mirar aún guardaría un archivo vacío
         var result = app.writeFile(absolutePath, pane.text, pane.newline);
         if (!result.ok) { errorNote.text = "No se ha podido guardar: " + result.error; return; }
         var shown = root._pathForTab(absolutePath);
@@ -1868,6 +1997,9 @@ ApplicationWindow {
     }
 
     function _doCloseFolder() {
+        // Antes de cerrar sus pestañas: al volver a abrir la carpeta, vuelven.
+        root._guardarSesion();
+        root.claveSesion = "";
         while (openTabsModel.count > 0) root._doCloseTab(openTabsModel.count - 1);
         root.standalone = true;
         root.standaloneRoot = "";
@@ -1936,6 +2068,7 @@ ApplicationWindow {
             confirmDialog.open();
             return;
         }
+        root._guardarSesion();
         // `close()` sólo OCULTA esta ventana —es un `Item` fijo de
         // Main.qml, no algo creado con `Qt.createComponent`— así que
         // `Component.onDestruction` no llega a dispararse hasta que se
@@ -2726,9 +2859,7 @@ ApplicationWindow {
                 //: {rutaDeCarpeta: true} = abierta. Todo nace cerrado y lo que se
                 //: abre se recuerda por proyecto o carpeta (`app.treeOpenFolders`).
                 property var _open: ({})
-                readonly property string _treeKey: root.standalone
-                    ? (root.standaloneRoot ? "folder:" + root.standaloneRoot : "")
-                    : (app.projects.current ? "project:" + app.projects.current : "")
+                readonly property string _treeKey: root._claveActual
                 function _loadOpen() {
                     var next = {}, saved = sidebar._treeKey ? app.treeOpenFolders(sidebar._treeKey) : [];
                     for (var i = 0; i < saved.length; i++) next[saved[i]] = true;
@@ -3571,10 +3702,15 @@ ApplicationWindow {
 
                 // ── la ruta del archivo abierto, pegada a su pestaña ────────
                 Rectangle {
+                    id: rutaBarra
                     Layout.fillWidth: true
                     Layout.preferredHeight: 20
                     visible: root.path !== ""
                     color: theme.background
+                    // Dividido, la ruta va sobre la mitad con foco: si no, la de la derecha se
+                    // leía encima del archivo de la izquierda.
+                    readonly property real _desde: root.dividido && root.grupoFoco === 1 ? editorStack.anchoIzquierda + 5 : 0
+                    readonly property real _hasta: root.dividido && root.grupoFoco === 0 ? editorStack.width - editorStack.anchoIzquierda : 0
 
                     // Quién depende de este archivo (del índice): cuánto se arriesga al tocarlo,
                     // sin salir del editor. Un clic los lista; cada uno se abre aquí.
@@ -3583,14 +3719,14 @@ ApplicationWindow {
                         readonly property var datos: { root._reindexados; return root.rutaDisco ? app.dependientesDe(root.rutaDisco) : ({}); }
                         readonly property int cuantos: datos.usedBy ? datos.usedBy.length : -1
                         //: En una ruta estrecha, «5 dependen»: la frase entera va en el tooltip.
-                        readonly property bool corta: parent.width < 560
+                        readonly property bool corta: parent.width - rutaBarra._desde - rutaBarra._hasta < 560
                         readonly property string frase: (cuantos === 0 ? "nadie depende de este archivo"
                                                          : cuantos === 1 ? "1 archivo depende de este"
                                                          : cuantos + " archivos dependen de este")
                                                         + (datos.inCycle ? "  ·  en un ciclo" : "")
                         visible: cuantos >= 0
                         anchors.right: parent.right
-                        anchors.rightMargin: theme.space_3
+                        anchors.rightMargin: theme.space_3 + rutaBarra._hasta
                         anchors.verticalCenter: parent.verticalCenter
                         width: filaDependientes.implicitWidth
                         height: filaDependientes.implicitHeight
@@ -3657,7 +3793,7 @@ ApplicationWindow {
                     Row {
                         id: rutaFila
                         anchors.left: parent.left
-                        anchors.leftMargin: theme.space_3
+                        anchors.leftMargin: theme.space_3 + rutaBarra._desde
                         anchors.right: dependientes.visible ? dependientes.left : parent.right
                         anchors.rightMargin: theme.space_3
                         anchors.verticalCenter: parent.verticalCenter
@@ -3951,6 +4087,7 @@ ApplicationWindow {
                                                 {k: root.textoAtajo("buscar.proyecto"), d: "buscar en todos los archivos"},
                                                 {k: root.textoAtajo("buscar.reemplazarProyecto"), d: "reemplazar en todos"},
                                                 {k: "Alt+clic", d: "otro cursor"},
+                                                {k: "Alt+arrastrar", d: "seleccionar en columna"},
                                                 {k: root.textoAtajo("cursor.apariciones"), d: "editar todas las apariciones"},
                                                 {k: root.textoAtajo("codigo.definicion"), d: "ir a la definición"},
                                                 {k: root.textoAtajo("codigo.plegar"), d: "plegar un bloque"},
@@ -4191,11 +4328,14 @@ ApplicationWindow {
                                     height: editorStack.height
                                     visible: index === root._visibleDe(grupoPestana)
                                     // Escribir en la otra mitad le da el foco (y con él, guardar, buscar…).
-                                    onEnfocado: if (root.currentIndex !== index) root.currentIndex = index
+                                    // Sólo si se ve: al activarse la ventana, Qt devuelve el foco al editor
+                                    // que lo tenía, ya oculto, y un archivo abierto desde ANÁLISIS se cerraba a la vista.
+                                    onEnfocado: if (visible && root.currentIndex !== index) root.currentIndex = index
                                     ajuste: root._extAjuste.indexOf(root._extension(model.path)) >= 0
                                     path: model.path
                                     fileRoot: model.fileRoot || ""
                                     untitled: model.untitled || false
+                                    cargaDiferida: model.diferida || false
                                     language: model.language
                                     breakpoints: root.puntosDe(diskPath)
                                     lineaEjecucion: root._lineaEjecucionPara(diskPath)
@@ -5536,7 +5676,9 @@ ApplicationWindow {
         irALineaPopup.panel = p;
         irALineaPopup.vistaAntes = p.vistaY();
         irALineaPopup.aceptado = false;
+        irALineaCampo.text = "";
         irALineaPopup.open();
+        irALineaCampo.forceActiveFocus();
     }
     Popup {
         id: irALineaPopup
@@ -5609,7 +5751,6 @@ ApplicationWindow {
             irALineaPopup.panel.irA(d[0], d[1]);
             irALineaPopup.close();
         }
-        onOpened: { irALineaCampo.text = ""; irALineaCampo.forceActiveFocus(); }
         onClosed: {
             var p = irALineaPopup.panel;
             if (!p) return;

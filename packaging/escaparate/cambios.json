@@ -170,5 +170,10 @@
     "Expresiones regulares en buscar y reemplazar",
     "Ir a línea (Ctrl+G)",
     "Ajuste de línea (Alt+Z o menú Ver)"
+  ],
+  "1.14.0": [
+    "Alt+arrastrar en el editor selecciona en columna: escribir, borrar, copiar y pegar van a todas las filas.",
+    "CODE recuerda las pestañas de cada proyecto o carpeta (cursor, vista y mitad del editor dividido) y las reabre al volver.",
+    "Abrir un archivo desde ANÁLISIS con CODE en segundo plano ya no vuelve a la pestaña anterior."
   ]
 }

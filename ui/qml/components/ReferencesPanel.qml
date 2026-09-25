@@ -174,6 +174,8 @@ ColumnLayout {
         leftPadding: text ? 8 : 5
         rightPadding: text ? 8 : 5
         iconSize: 11
+        // Pulsar «Aa», «ab» o «.*» no se lleva el teclado: se sigue escribiendo en la búsqueda.
+        focusPolicy: Qt.NoFocus
     }
 
     Rectangle {
@@ -430,8 +432,10 @@ ColumnLayout {
         Rectangle {
             id: cab
             readonly property var d: parent ? parent.dato : ({})
-            readonly property string nombre: d.path ? d.path.split("/").pop() : ""
+            //: Sin archivo (un error del enlazador): el grupo lo dice, en vez de una cabecera vacía.
+            readonly property string nombre: d.path ? d.path.split("/").pop() : "sin archivo"
             readonly property string carpeta: {
+                if (!d.path) return "no señalan una línea: el enlazador, avisos generales…";
                 var r = (d.rel || d.path || "").split("/");
                 r.pop();
                 return r.join("/");

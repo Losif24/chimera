@@ -66,6 +66,15 @@ class Ventanas(unittest.TestCase):
     def test_ir_a_la_linea_y_ajuste_de_linea(self):
         self._revisar(escenario("ajuste"))
 
+    def test_compilar_y_ejecutar_un_proyecto_que_no_es_de_python(self):
+        self._revisar(escenario("tareas"))
+
+    def test_seleccion_en_columna_con_alt_y_arrastrar(self):
+        self._revisar(escenario("columna"))
+
+    def test_las_pestanas_vuelven_al_reabrir_la_carpeta(self):
+        self._revisar(escenario("sesion"))
+
     @unittest.skipIf(RAPIDAS, "CHIMERA_PRUEBAS_RAPIDAS")
     def test_launcher_abre_code_y_analisis_y_se_hablan(self):
         self._revisar(escenario("ipc"))

@@ -109,7 +109,7 @@ Ventanita {
         spacing: 6
         Pill {
             label: "Compilar antes de ejecutar"
-            iconName: "check"
+            iconName: root.compilarAntes ? "check" : ""
             checked: root.compilarAntes
             onToggled: root.compilarAntes = !root.compilarAntes
         }

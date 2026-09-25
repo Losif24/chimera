@@ -81,10 +81,19 @@ def _scripts(raiz: Path, prefijo: str) -> list[Path]:
                                            len(p.name), p.name.lower()))
 
 
-def _llamar(script: Path) -> str:
+def _llamar(script: Path, raiz: Path) -> str:
+    """Relativo a la raíz (donde corren por omisión): más corto, y aguanta mover la carpeta."""
+    ruta = _relativa(script, raiz)
     if script.suffix.lower() == ".ps1":
-        return f'powershell -NoProfile -ExecutionPolicy Bypass -File "{script}"'
-    return f'call "{script}"'
+        return f'powershell -NoProfile -ExecutionPolicy Bypass -File "{ruta}"'
+    return f'call "{ruta}"'
+
+
+def _relativa(ruta: Path, raiz: Path) -> str:
+    try:
+        return str(ruta.relative_to(raiz))
+    except ValueError:
+        return str(ruta)
 
 
 def _msbuild() -> str:
@@ -114,20 +123,21 @@ def sugerir(raiz: str | Path) -> dict:
     build = _scripts(raiz, "build")
     run = _scripts(raiz, "run")
     if build:
-        compilar, motivo = _llamar(build[0]), f"el script {build[0].relative_to(raiz).as_posix()}"
+        compilar, motivo = _llamar(build[0], raiz), build[0].relative_to(raiz).as_posix()
     if run:
-        ejecutar = _llamar(run[0])
+        ejecutar = _llamar(run[0], raiz)
     proyectos = sorted(raiz.glob("*.sln")) + sorted(raiz.glob("*.slnx")) + sorted(raiz.glob("*.vcxproj")) \
         + sorted(raiz.glob("*/*.vcxproj"))
     if not compilar and proyectos:
         objetivo = next((p for p in proyectos if p.suffix == ".vcxproj"), proyectos[0])
-        compilar = f'{_msbuild()} "{objetivo}" /m /p:Configuration=Release /p:Platform=x64 /nologo /v:minimal'
-        motivo = f"MSBuild sobre {objetivo.relative_to(raiz).as_posix()}"
+        compilar = (f'{_msbuild()} "{_relativa(objetivo, raiz)}" /m /p:Configuration=Release /p:Platform=x64'
+                    ' /nologo /v:minimal')
+        motivo = f"{objetivo.relative_to(raiz).as_posix()} (MSBuild)"
     if not ejecutar and proyectos:
         vcx = next((p for p in proyectos if p.suffix == ".vcxproj"), None)
         if vcx is not None:
             exe = vcx.parent / "x64" / "Release" / f"{vcx.stem}.exe"
-            ejecutar = f'"{exe}"'
+            ejecutar = f'"{_relativa(exe, raiz)}"'
     if not compilar and (raiz / "CMakeLists.txt").is_file():
         compilar = "cmake -S . -B build && cmake --build build --config Release"
         motivo = "CMakeLists.txt"
@@ -162,16 +172,20 @@ def preparar(raiz: str | Path, accion: str) -> dict:
     comando = datos.get(accion, "")
     if not comando:
         return {"error": "sin configurar"}
-    lineas = ["@echo off", "chcp 65001 >nul"]
-    if accion == "ejecutar" and datos.get("compilarAntes") and datos.get("compilar"):
-        lineas += [datos["compilar"], "if errorlevel 1 exit /b %errorlevel%"]
-    lineas += [comando, "exit /b %errorlevel%"]
     carpeta = datos.get("carpeta") or str(raiz)
     if not Path(carpeta).is_absolute():
         carpeta = str(Path(raiz) / carpeta)
+    # Las rutas sugeridas son relativas a la carpeta: el `.cmd` entra en ella por su cuenta.
+    # Con NoDefaultCurrentDirectoryInExePath puesta (hay herramientas que la ponen), cmd no busca en
+    # la carpeta y `build.bat` a secas «no se reconoce»: dentro del `.cmd`, como en una consola normal.
+    lineas = ["@echo off", "chcp 65001 >nul", 'set "NoDefaultCurrentDirectoryInExePath="', f'cd /d "{carpeta}"']
+    if accion == "ejecutar" and datos.get("compilarAntes") and datos.get("compilar"):
+        lineas += [datos["compilar"], "if errorlevel 1 exit /b %errorlevel%"]
+    lineas += [comando, "exit /b %errorlevel%"]
     destino = registry.HOME / "tareas" / f"{re.sub(r'[^A-Za-z0-9_-]+', '_', Path(raiz).name)}-{accion}.cmd"
     destino.parent.mkdir(parents=True, exist_ok=True)
-    destino.write_text("\r\n".join(lineas) + "\r\n", encoding="utf-8")
+    # En bytes: `write_text` en Windows volvía cada "\r\n" un "\r\r\n".
+    destino.write_bytes(("\r\n".join(lineas) + "\r\n").encode("utf-8"))
     return {"argv": [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", str(destino)],
             "cwd": carpeta, "comando": comando}
 
@@ -193,7 +207,7 @@ _PROYECTO_AL_FINAL = re.compile(r"\s*\[[^\]]+\.(?:vcxproj|csproj|vbproj|proj|sln
 
 
 def errores(texto: str, carpeta: str | Path) -> list[dict]:
-    """Cada error o aviso de compilación de la salida: {path, line, col, tipo, codigo, mensaje}
+    """Cada error o aviso de compilación de la salida: {path, rel, line, col, tipo, codigo, mensaje}
     (errores primero, sin repetir: MSBuild los vuelve a listar en el resumen del final).
     Las rutas relativas se resuelven contra `carpeta`; las del enlazador van sin ruta."""
     base = Path(carpeta)
@@ -212,7 +226,7 @@ def errores(texto: str, carpeta: str | Path) -> list[dict]:
                 clave = ("", 0, enlace["msg"])
                 if clave not in vistos:
                     vistos.add(clave)
-                    salida.append({"path": "", "line": 0, "col": 0, "tipo": _tipo(enlace["tipo"]),
+                    salida.append({"path": "", "rel": "", "line": 0, "col": 0, "tipo": _tipo(enlace["tipo"]),
                                    "codigo": enlace["codigo"], "mensaje": f"{enlace['ruta'].strip()}: {enlace['msg']}"})
                 continue
             tipo_rust = _RUST_TIPO.match(linea)
@@ -222,7 +236,9 @@ def errores(texto: str, carpeta: str | Path) -> list[dict]:
         ruta = m["ruta"].strip()
         if not ruta or ruta.lower().startswith(("http", "note")):
             continue
-        absoluta = Path(ruta) if Path(ruta).is_absolute() else base / ruta
+        # Normalizada: un script en `Commands\` escribe `Commands\..\src\x.cpp`, y así no casaba
+        # con la pestaña ya abierta de `src\x.cpp`.
+        absoluta = Path(os.path.normpath(Path(ruta) if Path(ruta).is_absolute() else base / ruta))
         mensaje = _PROYECTO_AL_FINAL.sub("", m["msg"] if "msg" in m.groupdict() else rust["msg"]).strip()
         tipo = _tipo(m["tipo"] if "tipo" in m.groupdict() else rust["tipo"])
         codigo = codigo or (m["codigo"] if "codigo" in m.groupdict() and m["codigo"] else "")
@@ -231,7 +247,12 @@ def errores(texto: str, carpeta: str | Path) -> list[dict]:
         if clave in vistos:
             continue
         vistos.add(clave)
-        salida.append({"path": absoluta.as_posix(), "line": int(m["linea"]), "col": int(m["col"] or 0),
+        # `rel`, como en la búsqueda: el grupo dice «src», no la ruta entera desde la unidad.
+        try:
+            rel = absoluta.relative_to(Path(os.path.normpath(base))).as_posix()
+        except ValueError:
+            rel = absoluta.as_posix()
+        salida.append({"path": absoluta.as_posix(), "rel": rel, "line": int(m["linea"]), "col": int(m["col"] or 0),
                        "tipo": tipo, "codigo": codigo, "mensaje": mensaje})
     salida.sort(key=lambda e: e["tipo"] != "error")
     return salida

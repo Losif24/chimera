@@ -490,6 +490,7 @@ Item {
 
     onIsActiveChanged: {
         if (!pane.isActive) return;
+        if (!pane._leida) pane._leer();
         autoriaTimer.restart();
         if (pane._diagnosticsStale) {
             pane._diagnosticsStale = false;
@@ -509,6 +510,79 @@ Item {
     }
 
     Component.onCompleted: {
+        if (pane.cargaDiferida) cargaTimer.start();
+        else pane._leer();
+    }
+
+    // ── sesión: la pestaña como se dejó (ver `CodeEditor.restaurarSesion`) ──
+    //: Restaurada y sin mirar: se lee al verse. Reabrir de golpe las quince pestañas de un
+    //: proyecto grande leía y maquetaba los quince archivos antes de enseñar nada.
+    property bool cargaDiferida: false
+    property bool _leida: false
+    //: {linea, col, arriba} por aplicar: el cursor al leer el archivo, la vista al verse.
+    property var _estadoPendiente: null
+    readonly property real desplazamiento: body.contentY
+    Timer {
+        id: cargaTimer
+        interval: 0
+        onTriggered: if (!pane._leida && (pane.visible || pane.isActive)) pane._leer()
+    }
+    //: Leer va un paso después: aquí mismo tocaría el modelo de pestañas (sucia, saltos de
+    //: línea) mientras se calcula `visible`, y eso es un bucle de enlaces.
+    onVisibleChanged: {
+        if (!pane.visible) return;
+        if (!pane._leida) cargaTimer.restart();
+        else if (pane._estadoPendiente) vistaTimer.restart();
+    }
+    function asegurarLeida() { if (!pane._leida) pane._leer(); }
+
+    //: Lo que se guarda de esta pestaña: la línea y columna del cursor y la primera línea a la vista.
+    function estadoSesion() {
+        if (!pane._leida || pane._estadoPendiente) return pane._estadoPendiente || {linea: 1, col: 1, arriba: 1};
+        var fila = Math.round(body.contentY / pane.lineHeight) + 1;
+        return {linea: pane.currentLine, col: pane.currentColumn, arriba: Math.floor(pane._lineAtRow(fila))};
+    }
+    function ponerEstadoSesion(e) {
+        pane._estadoPendiente = e;
+        if (pane._leida) pane._aplicarEstado();
+    }
+    //: Saltar a otro sitio (Ctrl+G, F12, un error) manda sobre la vista guardada.
+    function _olvidarEstado() {
+        pane._estadoPendiente = null;
+        vistaTimer.stop();
+    }
+    function _aplicarEstado() {
+        var e = pane._estadoPendiente;
+        if (!e || pane.esImagen || pane.loadError) { pane._olvidarEstado(); return; }
+        // Por la tabla de líneas y no por `lineCount`, que hasta maquetar no es de fiar.
+        var lineas = Math.max(1, pane._lineOffsets.length - 1);
+        var linea = Math.max(1, Math.min(e.linea || 1, lineas));
+        var inicio = pane._offsetOfLine(linea);
+        var fin = linea < lineas ? pane._offsetOfLine(linea + 1) - 1 : editor.length;
+        editor.cursorPosition = Math.max(inicio, Math.min(inicio + (e.col || 1) - 1, fin));
+        vistaTimer.intentos = 0;
+        vistaTimer.restart();
+    }
+    //: La vista, cuando el texto está maquetado: antes el alto de línea no es el de verdad.
+    Timer {
+        id: vistaTimer
+        interval: 16
+        property int intentos: 0
+        onTriggered: {
+            var e = pane._estadoPendiente;
+            if (!e || !pane.visible) return;
+            if (editor.lineCount < 1 || pane.lineHeight < monoMetrics.height * 0.8) {
+                if (++vistaTimer.intentos < 60) vistaTimer.restart();
+                return;
+            }
+            var y = (pane._rowOf(Math.max(1, e.arriba || 1)) - 1) * pane.lineHeight;
+            body.contentY = Math.max(0, Math.min(Math.max(0, body.contentHeight - body.height), y));
+            pane._estadoPendiente = null;
+        }
+    }
+
+    function _leer() {
+        pane._leida = true;
         var result = pane.untitled ? {ok: true, text: "", error: "", newline: "LF", stamp: ""}
                    : pane.esImagen ? {ok: true, text: "", error: "", newline: "LF", stamp: app.fileStamp(pane.diskPath)}
                    : app.readFile(pane.diskPath);
@@ -535,6 +609,7 @@ Item {
         // abrir un archivo. Un fotograma no lo nota nadie en uno normal.
         minimapFirstFill.start();
         gitTimer.restart();
+        if (pane._estadoPendiente) pane._aplicarEstado();
     }
 
     Timer {
@@ -552,7 +627,8 @@ Item {
     function checkDisk() {
         // Al volver a la ventana puede haber un commit nuevo hecho por fuera.
         gitTimer.restart();
-        if (!pane.path || pane.untitled || pane.loadError || pane.diskConflict) return;
+        // Sin leer todavía no hay nada que comparar: se leerá lo de ahora al verla.
+        if (!pane._leida || !pane.path || pane.untitled || pane.loadError || pane.diskConflict) return;
         var ahora = app.fileStamp(pane.diskPath);
         if (ahora === "" || ahora === pane.diskStamp) return;
         // Limpio: no hay nada que perder, se recarga y ya. Es lo que hace
@@ -592,6 +668,7 @@ Item {
     // cambios, los tiraría sin más.
     function reload() {
         if (pane.untitled) return;
+        if (!pane._leida) { cargaTimer.stop(); pane._leer(); return; }
         if (pane.esImagen) {                  // el visor se relee solo al cambiar la huella
             pane.diskStamp = app.fileStamp(pane.diskPath);
             pane.diskConflict = false;
@@ -696,6 +773,7 @@ Item {
     }
 
     function jumpTo(line) {
+        pane._olvidarEstado();
         editor.forceActiveFocus();
         pane.clearCursors();
         if (pane._hidden > 0 && tools.unfoldAt(pane._offsetOfLine(line))) pane._remaquetar();
@@ -1550,6 +1628,7 @@ Item {
 
     //: Lleva la vista a una línea sin mover el cursor (la del programa en pausa).
     function mostrarLinea(line) {
+        pane._olvidarEstado();
         if (pane._hidden > 0 && tools.unfoldAt(pane._offsetOfLine(line))) pane._remaquetar();
         var y = pane._rowTop(pane._rowOf(line));
         if (y < body.contentY + pane.lineHeight || y > body.contentY + body.height - 3 * pane.lineHeight)
@@ -1701,6 +1780,48 @@ Item {
             if (lista[i][0] !== editor.selectionStart) extras.push({a: lista[i][0], p: lista[i][1]});
         pane.extraCursors = extras;
         if (extras.length > 0) pane.notify((extras.length + 1) + " cursores");
+    }
+
+    // ── selección en columna (Alt+arrastre) ────────────────────────────
+    //: Un cursor por fila entre `desde` y `hasta` (coordenadas del texto), cada uno con el tramo
+    //: entre las dos x: en píxeles, así una tabulación cuenta lo que ocupa en pantalla. Las filas
+    //: que no llegan al borde izquierdo se saltan; si no llega ninguna, uno al final de cada una.
+    //: Después, escribir, borrar, copiar y pegar van a todos (ver `_multiTecla`).
+    function _filaEn(y) {
+        return Math.max(1, Math.min(Math.max(1, editor.lineCount),
+                                    Math.floor((y - editor.topPadding + pane._lead) / pane.lineHeight) + 1));
+    }
+    function _yDeFila(f) { return editor.topPadding + (f - 1) * pane.lineHeight + pane._glyphHeight / 2; }
+    function seleccionColumna(desde, hasta) {
+        var f0 = pane._filaEn(desde.y), f1 = pane._filaEn(hasta.y);
+        var x0 = Math.max(editor.leftPadding, desde.x), x1 = Math.max(editor.leftPadding, hasta.x);
+        var izquierda = Math.min(x0, x1), media = ceroMetrics.advanceWidth / 2;
+        var filas = [], llegan = 0;
+        for (var f = Math.min(f0, f1); f <= Math.max(f0, f1); f++) {
+            var y = pane._yDeFila(f);
+            var a = editor.positionAt(x0, y), p = editor.positionAt(x1, y);
+            var llega = editor.positionToRectangle(Math.min(a, p)).x >= izquierda - media;
+            filas.push({a: a, p: p, llega: llega});
+            if (llega) llegan++;
+        }
+        var lista = filas.filter(function(c) { return llegan === 0 || c.llega; });
+        if (lista.length === 0) return;
+        // El principal, en la fila del ratón: el cursor de la barra de estado es ése.
+        if (f1 >= f0) lista.reverse();
+        pane._colocar(lista);
+    }
+    //: Lo que se arrastró hasta ahora: sólo se recalcula si el ratón cambia de fila o de columna.
+    property string _firmaColumna: ""
+    function _arrastreColumna() {
+        var s = columnaDrag.centroid.scenePosition;
+        var hasta = capaCursores.mapFromItem(null, s.x, s.y);
+        var desde = columnaDrag.centroid.pressPosition;
+        // En medias letras y no por la fila del ratón: si ésa es corta, las largas siguen cambiando.
+        var firma = [pane._filaEn(hasta.y), Math.floor((hasta.x - editor.leftPadding) / (ceroMetrics.advanceWidth / 2)),
+                     Math.round(desde.x), Math.round(desde.y)].join(",");
+        if (firma === pane._firmaColumna) return;
+        pane._firmaColumna = firma;
+        pane.seleccionColumna(desde, hasta);
     }
 
     //: Una tecla con varios cursores. `true` si se ha encargado de ella.
@@ -2632,7 +2753,43 @@ Item {
             // TextEdit le quita el clic. Sólo reacciona con Alt, así que el clic,
             // el doble clic y el arrastre normales siguen yendo al texto.
             Item {
+                id: capaCursores
                 anchors.fill: editor
+                // Alt+arrastre: selección en columna. Al pasar el umbral de arrastre le quita el
+                // clic al TapHandler de abajo, así que un Alt+clic sigue siendo otro cursor.
+                DragHandler {
+                    id: columnaDrag
+                    target: null
+                    acceptedModifiers: Qt.AltModifier
+                    acceptedButtons: Qt.LeftButton
+                    onActiveChanged: {
+                        if (active) {
+                            editor.forceActiveFocus();
+                            pane._firmaColumna = "";
+                            pane._arrastreColumna();
+                        }
+                        columnaScroll.running = active;
+                    }
+                    onCentroidChanged: if (active) pane._arrastreColumna()
+                }
+                // Fuera del panel, la vista corre hacia el ratón (y la columna con ella).
+                Timer {
+                    id: columnaScroll
+                    interval: 40
+                    repeat: true
+                    onTriggered: {
+                        var s = columnaDrag.centroid.scenePosition;
+                        var v = body.mapFromItem(null, s.x, s.y), lh = pane.lineHeight;
+                        var dy = v.y < 0 ? v.y : v.y > body.height ? v.y - body.height : 0;
+                        var dx = v.x < 0 ? v.x : v.x > body.width ? v.x - body.width : 0;
+                        if (dy === 0 && dx === 0) return;
+                        body.contentY = Math.max(0, Math.min(Math.max(0, body.contentHeight - body.height),
+                                                             body.contentY + Math.max(-3 * lh, Math.min(3 * lh, dy))));
+                        body.contentX = Math.max(0, Math.min(Math.max(0, body.contentWidth - body.width),
+                                                             body.contentX + Math.max(-40, Math.min(40, dx))));
+                        pane._arrastreColumna();
+                    }
+                }
                 TapHandler {
                     acceptedModifiers: Qt.AltModifier
                     acceptedButtons: Qt.LeftButton
