@@ -199,6 +199,16 @@ class Overview:
         return self.lines // self.files if self.files else 0
 
 
+def lenguajes_por_peso(files) -> list[str]:
+    """Los lenguajes del proyecto, del que más líneas tiene al que menos (a igualdad, por nombre).
+    Por orden alfabético, en Chimera salía «JavaScript» delante de «Python» por un solo .js."""
+    peso: dict[str, int] = {}
+    for f in files:
+        if f.lang:
+            peso[f.lang] = peso.get(f.lang, 0) + max(1, f.lines)
+    return sorted(peso, key=lambda lang: (-peso[lang], lang))
+
+
 def overview(files: list[FileRow], graph: DependencyGraph, *,
              symbols: int, folders: int, mentioned: frozenset[str],
              health: float) -> Overview:
@@ -210,7 +220,7 @@ def overview(files: list[FileRow], graph: DependencyGraph, *,
         lines=sum(f.lines for f in files),
         symbols=symbols,
         folders=folders,
-        languages=sorted({f.lang for f in files if f.lang}),
+        languages=lenguajes_por_peso(files),
         roles=roles,
         documented=sum(1 for f in files if f.doc.strip()),
         cycles=len(graph.cycles),

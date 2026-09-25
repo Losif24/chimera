@@ -948,6 +948,30 @@ ApplicationWindow {
                                     id: card
                                     required property var modelData
                                     readonly property bool isCode: win.selectedApp === "code"
+                                    //: Medida con la letra del rótulo; el espaciado entre letras se suma
+                                    //: aparte (FontMetrics no lo cuenta) para no quedarse corto.
+                                    FontMetrics {
+                                        id: medidaLenguajes
+                                        font.family: win.display
+                                        font.pixelSize: 8
+                                        font.weight: Font.Bold
+                                    }
+                                    function _ancho(texto) {
+                                        return medidaLenguajes.advanceWidth(texto) + texto.length * 1.2;
+                                    }
+                                    function lenguajesQueCaben(lista, ancho) {
+                                        if (!lista.length) return "PROYECTO";
+                                        var puestos = [];
+                                        for (var i = 0; i < lista.length; i++) {
+                                            var quedan = lista.length - i - 1;
+                                            var prueba = puestos.concat([lista[i]]).join(" · ").toUpperCase()
+                                                         + (quedan > 0 ? "  +" + quedan : "");
+                                            if (puestos.length > 0 && card._ancho(prueba) > ancho) break;
+                                            puestos.push(lista[i]);
+                                        }
+                                        var fuera = lista.length - puestos.length;
+                                        return puestos.join(" · ").toUpperCase() + (fuera > 0 ? "  +" + fuera : "");
+                                    }
                                     width: 190
                                     height: 58
                                     radius: 7
@@ -962,9 +986,15 @@ ApplicationWindow {
                                         anchors.topMargin: 8
                                         anchors.bottomMargin: 8
                                         spacing: 2
+                                        // Los lenguajes que caben, del de más líneas al de menos, y el
+                                        // resto como «+N». Sin ancho ni recorte, «JAVASCRIPT/TYPESCRIPT ·
+                                        // PYTHON · QML» se salía de la tarjeta y pisaba la de al lado.
                                         Text {
+                                            id: lenguajesCard
+                                            width: parent.width
+                                            elide: Text.ElideRight
                                             text: card.isCode ? (card.modelData.kind === "project" ? "PROYECTO" : "CARPETA")
-                                                              : (card.modelData.languages || []).slice(0, 3).join(" · ").toUpperCase() || "PROYECTO"
+                                                              : card.lenguajesQueCaben(card.modelData.languages || [], width)
                                             color: win.current.accent
                                             font.family: win.display
                                             font.pixelSize: 8
@@ -995,6 +1025,10 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
+                                        //: Con «+N», los que no cupieron se leen al pasar por encima.
+                                        ToolTip.visible: containsMouse && !card.isCode && lenguajesCard.text.indexOf("+") >= 0
+                                        ToolTip.delay: 500
+                                        ToolTip.text: (card.modelData.languages || []).join(" · ")
                                         onClicked: {
                                             if (!card.isCode) win.openApp("analysis", { cmd: "openProject", name: card.modelData.name });
                                             else if (card.modelData.kind === "project") win.openApp("code", { cmd: "openProject", name: card.modelData.value });

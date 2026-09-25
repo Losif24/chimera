@@ -161,5 +161,8 @@
   ],
   "1.13.0": [
     "Integración de flujo de trabajo git historial basico"
+  ],
+  "1.13.1": [
+    "Fix: Desborde de la card en biblioteca"
   ]
 }

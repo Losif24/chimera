@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .analysis.churn import git_actividad
+from .analysis.metrics import lenguajes_por_peso
 from .langs import of as language_of
 from .model import Edge, EdgeKind, FileFacts, Kind
 from .raices import Raices, leer as leer_raices
@@ -129,7 +130,7 @@ def build(root: Path, db: Path, *, log: Log = lambda _m: None,
     report.build_files = len(facts) - len(source)
     report.lines = sum(f.lines for f in source)
     report.symbols = sum(len(f.symbols) for f in facts)
-    report.languages = sorted({f.lang for f in source if f.lang})
+    report.languages = lenguajes_por_peso(source)
     for edge in edges:
         key = edge.kind.value if edge.resolved else "externo"
         report.edges[key] = report.edges.get(key, 0) + 1
