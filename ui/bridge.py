@@ -33,6 +33,7 @@ from PySide6.QtCore import (Property, QObject, QPoint, QThread, QTimer, QUrl,
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 
 from ..core.analysis import ProjectView
+from ..core.analysis.search import PatronInvalido
 from ..core.build import BuildReport, build
 from ..core.langs import of as language_of
 from ..core.model import EdgeKind, Role
@@ -53,7 +54,7 @@ from ..report.cuaderno import CuadernoRenderer
 from ..report.html import HtmlRenderer
 from ..report.ipynb import como_ipynb, nombre_archivo, texto_ipynb
 from . import archivos_proyecto as archivos
-from . import git_lineas, ipc, paleta, reemplazar
+from . import git_lineas, ipc, paleta, reemplazar, tareas
 from .models import FileListModel, role_options
 
 #: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
@@ -3084,17 +3085,21 @@ class Bridge(QObject):
                  "isDefinition": r.is_definition}
                 for r in view.possible_method_uses(rel, methodName)]
 
-    @Slot(str, bool, result="QVariantMap")
-    def searchText(self, query: str, caseSensitive: bool) -> dict:
+    @Slot(str, bool, bool, bool, result="QVariantMap")
+    def searchText(self, query: str, caseSensitive: bool, wholeWord: bool, regex: bool) -> dict:
         """Búsqueda de texto completo en el proyecto —Mayús+Ctrl+F—. Lee
         todos los archivos del disco, así que se pide con Intro, no en
-        cada tecla."""
+        cada tecla.  Una regex mal escrita vuelve como `error`, no revienta."""
         view = self.session.view
         if view is None:
             return {"hits": [], "total": 0}
-        hits, total = view.search_text(query, case_sensitive=caseSensitive)
-        return {"hits": [{"path": h.path, "line": h.line, "text": h.text}
-                         for h in hits], "total": total}
+        try:
+            hits, total = view.search_text(query, case_sensitive=caseSensitive,
+                                           whole_word=wholeWord, regex=regex)
+        except PatronInvalido as error:
+            return {"hits": [], "total": 0, "error": str(error)}
+        return {"hits": [{"path": h.path, "line": h.line, "text": h.text,
+                          "spans": [list(t) for t in h.spans]} for h in hits], "total": total}
 
     # ── git en el editor y reemplazar en el proyecto ───────────────────────
     @Slot(str, str, result="QVariantList")
@@ -3146,24 +3151,62 @@ class Bridge(QObject):
         view = self.session.view
         return view.root if view is not None else None
 
-    @Slot(str, str, str, bool, bool, result="QVariantMap")
-    def replacePreview(self, root: str, query: str, replacement: str, caseSensitive: bool, wholeWord: bool) -> dict:
+    @Slot(str, str, str, bool, bool, bool, result="QVariantMap")
+    def replacePreview(self, root: str, query: str, replacement: str, caseSensitive: bool, wholeWord: bool,
+                       regex: bool) -> dict:
         carpeta = self._replace_root(root)
-        salida = reemplazar.buscar(carpeta, query, replacement, caseSensitive, wholeWord) if carpeta else \
-            {"hits": [], "total": 0, "files": 0, "truncated": False}
+        try:
+            salida = reemplazar.buscar(carpeta, query, replacement, caseSensitive, wholeWord, regex=regex) \
+                if carpeta else {"hits": [], "total": 0, "files": 0, "truncated": False}
+        except PatronInvalido as error:
+            salida = {"hits": [], "total": 0, "files": 0, "truncated": False, "error": str(error)}
         salida["root"] = carpeta.as_posix() if carpeta else ""
         return salida
 
-    @Slot(str, str, str, bool, bool, "QVariantList", "QVariantList", result="QVariantMap")
+    @Slot(str, str, str, bool, bool, bool, "QVariantList", "QVariantList", result="QVariantMap")
     def replaceApply(self, root: str, query: str, replacement: str, caseSensitive: bool, wholeWord: bool,
-                     excluded, skipPaths) -> dict:
+                     regex: bool, excluded, skipPaths) -> dict:
         carpeta = self._replace_root(root)
         if carpeta is None:
             return {"files": 0, "count": 0, "changed": [], "skipped": []}
-        resultado = reemplazar.aplicar(carpeta, query, replacement, caseSensitive, wholeWord,
-                                       [str(e) for e in excluded], [str(s) for s in skipPaths])
+        try:
+            resultado = reemplazar.aplicar(carpeta, query, replacement, caseSensitive, wholeWord,
+                                           [str(e) for e in excluded], [str(s) for s in skipPaths], regex=regex)
+        except PatronInvalido as error:
+            return {"files": 0, "count": 0, "changed": [], "skipped": [], "error": str(error)}
         git_lineas.olvidar_estado()
         return resultado
+
+    # ── compilar y ejecutar el proyecto (ver `ui/tareas.py`) ─────────────────
+    @Slot(str, bool, result="QVariantMap")
+    def tareasProyecto(self, raiz: str, conSugerencia: bool) -> dict:
+        """Lo guardado para compilar y ejecutar este proyecto; con `conSugerencia`, también lo que
+        se deduce de él (puede preguntar a vswhere: sólo al abrir la configuración)."""
+        carpeta = _local_path(raiz) if raiz else None
+        if carpeta is None:
+            return {"compilar": "", "ejecutar": "", "carpeta": "", "compilarAntes": False, "guardado": False}
+        guardado = tareas.leer(carpeta)
+        salida = {"compilar": "", "ejecutar": "", "carpeta": "", "compilarAntes": False,
+                  **guardado, "guardado": bool(guardado)}
+        if conSugerencia:
+            salida["sugerido"] = tareas.sugerir(carpeta)
+        return salida
+
+    @Slot(str, "QVariantMap")
+    def guardarTareas(self, raiz: str, datos) -> None:
+        carpeta = _local_path(raiz) if raiz else None
+        if carpeta is not None:
+            tareas.guardar(carpeta, dict(datos))
+
+    @Slot(str, str, result="QVariantMap")
+    def prepararTarea(self, raiz: str, accion: str) -> dict:
+        """El programa que lanza la terminal para «compilar» o «ejecutar»: {argv, cwd, comando}."""
+        carpeta = _local_path(raiz) if raiz else None
+        return tareas.preparar(carpeta, accion) if carpeta is not None else {"error": "sin carpeta"}
+
+    @Slot(str, str, result="QVariantList")
+    def erroresDeCompilacion(self, texto: str, carpeta: str) -> list:
+        return tareas.errores(texto, carpeta)
 
     @Slot(result=bool)
     def replaceCanUndo(self) -> bool:
@@ -3175,21 +3218,29 @@ class Bridge(QObject):
         git_lineas.olvidar_estado()
         return resultado
 
-    @Slot(str, str, bool, result="QVariantMap")
-    def searchFolder(self, root: str, query: str, caseSensitive: bool) -> dict:
+    @Slot(str, str, bool, bool, bool, result="QVariantMap")
+    def searchFolder(self, root: str, query: str, caseSensitive: bool, wholeWord: bool, regex: bool) -> dict:
         """Buscar texto en una carpeta suelta, sin índice: `searchText` sólo
         conoce proyectos y en modo CODE devolvía siempre cero. Mismo recorrido
         que reemplazar; una fila por línea, como la búsqueda del índice."""
         carpeta = _local_path(root) if root else None
         if carpeta is None or len(query.strip()) < 2:
             return {"hits": [], "total": 0}
-        r = reemplazar.buscar(carpeta, query, "", caseSensitive, False, limite=3000)
-        vistos, hits = set(), []
+        try:
+            r = reemplazar.buscar(carpeta, query, "", caseSensitive, wholeWord, limite=3000, regex=regex)
+        except PatronInvalido as error:
+            return {"hits": [], "total": 0, "error": str(error)}
+        por_linea: dict[tuple, dict] = {}
+        hits = []
         for h in r["hits"]:
-            if (h["path"], h["line"]) in vistos:
-                continue
-            vistos.add((h["path"], h["line"]))
-            hits.append({"path": h["path"], "rel": h["rel"], "line": h["line"], "text": h["text"]})
+            # Una fila por línea, con dónde casa cada coincidencia (relativo al texto sin sangría).
+            clave = (h["path"], h["line"])
+            fila = por_linea.get(clave)
+            if fila is None:
+                fila = por_linea[clave] = {"path": h["path"], "rel": h["rel"], "line": h["line"],
+                                           "text": h["text"], "spans": []}
+                hits.append(fila)
+            fila["spans"].append(h["span"])
         return {"hits": hits[:1000], "total": len(hits)}
 
     @Slot(str, str, result="QVariantMap")

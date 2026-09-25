@@ -60,6 +60,12 @@ class Ventanas(unittest.TestCase):
     def test_ejecutar_y_depurar_un_ejercicio_de_python(self):
         self._revisar(escenario("ejecutar"))
 
+    def test_editor_dividido_en_dos_mitades(self):
+        self._revisar(escenario("dividir"))
+
+    def test_ir_a_la_linea_y_ajuste_de_linea(self):
+        self._revisar(escenario("ajuste"))
+
     @unittest.skipIf(RAPIDAS, "CHIMERA_PRUEBAS_RAPIDAS")
     def test_launcher_abre_code_y_analisis_y_se_hablan(self):
         self._revisar(escenario("ipc"))

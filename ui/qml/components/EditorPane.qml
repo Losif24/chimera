@@ -122,7 +122,19 @@ Item {
         Math.max(1, Math.round(editor.cursorRectangle.y / pane.lineHeight) + 1)
     readonly property int currentLine: {
         pane._foldRevision;
-        return pane._hidden > 0 ? tools.lineOfRow(pane.currentRow) : pane.currentRow;
+        return pane._mapeado ? tools.lineOfRow(pane.currentRow) : pane.currentRow;
+    }
+
+    // ── ajuste de línea ──────────────────────────────────────────────────
+    //: Las líneas largas se parten al ancho del editor (Markdown, registros). Lo decide
+    //: `CodeEditor` por tipo de archivo; el código, por defecto, sigue sin partir.
+    property bool ajuste: false
+    //: Fila en pantalla ≠ línea: con algo plegado o con líneas partidas en varias filas,
+    //: las dos se traducen con `EditorTools` (ver `rows`, `lineOfRow`, `rowOfLine`).
+    readonly property bool _mapeado: pane._hidden > 0 || pane.ajuste
+    onAjusteChanged: {
+        tools.ponerAjuste(pane.ajuste);
+        pane._remaquetar();
     }
     readonly property int currentColumn: { editor.length; return tools.columnOf(editor.cursorPosition); }
 
@@ -143,6 +155,8 @@ Item {
     signal resultsReady(string title, var results, string footer)
     signal renameRequested(string path, string word)
     signal notify(string message)
+    //: El texto de esta pestaña recibió el foco: con el editor dividido, su mitad pasa a ser la activa.
+    signal enfocado()
     // Guardado propio, distinto de `saveRequested`: ESE bubblea hasta
     // `CodeEditor.save()`, que guarda la pestaña ACTIVA —correcto para
     // Ctrl+S, pero el temporizador de autoguardado de abajo puede disparar
@@ -567,6 +581,8 @@ Item {
         if (pane.comparando) { pane.refreshGit(); if (pane.comparacion.modo !== "commit") pane._pedirComparacion(); }
     }
     function focusEditor() { editor.forceActiveFocus(); }
+    //: Si el teclado está en el texto de esta pestaña (el panel es un `Item`, no un `FocusScope`).
+    readonly property bool conFoco: editor.activeFocus
 
     // Vuelve a leer el archivo del disco y sustituye el texto — para cuando
     // algo AJENO a este editor lo cambió por debajo (un renombrado, por
@@ -653,16 +669,32 @@ Item {
     //: en medio, la fila 6,5 puede ser la línea 40,5.
     function _lineAtRow(row) {
         var entera = Math.max(1, Math.floor(row));
-        var base = pane._hidden > 0 ? tools.lineOfRow(entera) : entera;
+        var base = pane._mapeado ? tools.lineOfRow(entera) : entera;
         return base + (row - Math.floor(row));
     }
     //: La fila de una línea (la de su cabecera si está plegada).
     function _rowOf(line) {
-        return pane._hidden > 0 ? tools.rowOfLine(line) : line;
+        return pane._mapeado ? tools.rowOfLine(line) : line;
     }
 
     // Saltar a la línea de un símbolo del esquema, con la línea centrada
     // en vez de justo en el borde.
+    // ── ir a una línea (Ctrl+G, ver `CodeEditor.irALinea`) ─────────────────
+    //: Cuántas líneas tiene el documento, contando las plegadas.
+    readonly property int totalLineas: editor.lineCount + pane._hidden
+    //: Dónde está la vista, para volver con Esc si al final no se salta.
+    function vistaY() { return body.contentY; }
+    function volverAVista(y) { body.contentY = y; }
+    //: Línea y columna desde 1; la columna no se sale de su línea.
+    function irA(line, col) {
+        pane.jumpTo(line);
+        if (col > 1) {
+            var inicio = pane._offsetOfLine(line);
+            var fin = line < pane.totalLineas ? pane._offsetOfLine(line + 1) - 1 : editor.length;
+            editor.cursorPosition = Math.max(inicio, Math.min(inicio + col - 1, fin));
+        }
+    }
+
     function jumpTo(line) {
         editor.forceActiveFocus();
         pane.clearCursors();
@@ -1978,7 +2010,8 @@ Item {
                     readonly property int row: gutter._firstLine + index
                     readonly property var info: pane._filas[row - pane._filasDesde]
                     readonly property int line: info ? info.line : row
-                    visible: info !== undefined
+                    //: La continuación de una línea partida (ajuste de línea) no lleva número ni marcas.
+                    visible: info !== undefined && !info.cont
                     y: pane._rowTop(row)
                     width: gutter.width
                     height: pane.lineHeight
@@ -2347,13 +2380,16 @@ Item {
 
             TextEdit {
                 id: editor
+                onActiveFocusChanged: if (activeFocus) pane.enfocado()
                 //: 0 o 1: ver `pane._remaquetar`. Por el relleno y no por el ancho: así el
                 //: ancho útil del texto cambia 1 px y el TextEdit re-maqueta (sólo al plegar).
                 property int _empuje: 0
                 //: Sin `implicitWidth` (ver `_anchoLineas`): 8 + 8 de relleno fijo y aire para el caret.
                 //: En píxeles ENTEROS: con decimales, el documento lo guarda redondeado, «¿cambió el
                 //: ancho?» sale siempre que sí y el TextEdit re-maqueta el archivo en cada tecla.
-                width: Math.ceil(Math.max(body.width, pane._anchoLineas + 16 + 4 * ceroMetrics.advanceWidth))
+                // Con ajuste de línea, el ancho del hueco (sin barra horizontal): el texto se parte ahí.
+                width: pane.ajuste ? Math.floor(body.width)
+                                   : Math.ceil(Math.max(body.width, pane._anchoLineas + 16 + 4 * ceroMetrics.advanceWidth))
                 padding: 8
                 topPadding: 8
                 rightPadding: 8 + _empuje
@@ -2366,7 +2402,11 @@ Item {
                 font.pixelSize: pane.fontPx
                 font.family: pane.fontFamily
                 textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.NoWrap
+                // `Wrap` y no `WrapAnywhere`: parte entre palabras y sólo corta una palabra que no cabe.
+                wrapMode: pane.ajuste ? TextEdit.Wrap : TextEdit.NoWrap
+                //: Otro ancho reparte de nuevo las filas sin tocar el texto: el mapa de filas se rehace.
+                onLineCountChanged: if (pane.ajuste) { tools.invalidarFilas(); pane._foldRevision++; }
+                onWidthChanged: if (pane.ajuste) { tools.invalidarFilas(); pane._foldRevision++; }
                 // El caret de `TextEdit` es una barra que salta y
                 // parpadea de golpe —lo pinta Qt por su cuenta en cuanto
                 // hay foco—; se apaga aquí para dibujar uno propio más
@@ -2744,7 +2784,7 @@ Item {
                     required property var modelData
                     readonly property int fila: { pane._foldRevision; return pane._rowOf(modelData.line); }
                     readonly property bool aLaVista: modelData.col >= 0 && modelData.largo > 0
-                        && (pane._hidden === 0 || tools.lineOfRow(fila) === modelData.line)
+                        && (!pane._mapeado || tools.lineOfRow(fila) === modelData.line)
                     readonly property rect desde: {
                         pane._foldRevision; pane.lineHeight;
                         return editor.positionToRectangle(pane._offsetOfLine(modelData.line) + modelData.col);
@@ -2802,7 +2842,7 @@ Item {
                     required property var modelData
                     readonly property int fila: { pane._foldRevision; return pane._rowOf(modelData.line); }
                     // Una declaración escondida dentro de un pliegue no enseña nada.
-                    readonly property bool aLaVista: pane._hidden === 0 || tools.lineOfRow(fila) === modelData.line
+                    readonly property bool aLaVista: !pane._mapeado || tools.lineOfRow(fila) === modelData.line
                     readonly property rect fin: {
                         pane._foldRevision; pane.lineHeight;
                         return editor.positionToRectangle(pane._offsetOfLine(modelData.line) + modelData.tabs + modelData.chars);

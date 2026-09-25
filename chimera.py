@@ -33,9 +33,15 @@ puede llamar como sea, y esto la sigue encontrando.
 from __future__ import annotations
 
 import importlib
+import multiprocessing
 import os
 import sys
 from pathlib import Path
+
+# En Windows, PyInstaller spawna subprocesos con --multiprocessing-fork en
+# sys.argv. freeze_support() los intercepta y los arranca antes de que
+# cualquier parseo de argumentos los confunda con rutas de proyecto.
+multiprocessing.freeze_support()
 
 if getattr(sys, "frozen", False):
     # El .exe se construye SIN consola propia (--windowed): así el doble clic

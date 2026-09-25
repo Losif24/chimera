@@ -82,6 +82,14 @@ Item {
         root._withCurrent(function(panel) { panel.focusInput(); });
     }
 
+    //: El texto de lo que escribió el programa de `key` (sus últimas `lineas`): para leer los
+    //: errores de una compilación. Las líneas partidas por el ancho de la terminal van enteras.
+    function textoDe(key, lineas) {
+        var indice = root._indexOfKey(key);
+        var panel = indice >= 0 ? panels.itemAt(indice) : null;
+        return panel ? panel.emu.plainText(lineas).join("\n") : "";
+    }
+
     function stopProgram(key) {
         var indice = root._indexOfKey(key);
         var panel = indice >= 0 ? panels.itemAt(indice) : null;

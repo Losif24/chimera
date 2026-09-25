@@ -123,6 +123,125 @@ ApplicationWindow {
     ListModel { id: openTabsModel }
     property int currentIndex: -1
 
+    // ── dos mitades (editor dividido) ─────────────────────────────────────
+    // Cada pestaña es de una mitad (`grupo`: 0 izquierda, 1 derecha) y cada una enseña la
+    // suya; `currentIndex` sigue siendo la del foco, así que guardar, buscar o depurar
+    // actúan donde se escribe sin cambiar nada más. Una pestaña vive en UNA sola mitad:
+    // dos editores del mismo archivo serían dos documentos que se pisarían al guardar.
+    property int _revGrupos: 0
+    //: La ruta que enseña cada mitad mientras el foco está en la otra.
+    property var _vistaDe: ["", ""]
+    //: Qué parte del ancho es de la mitad izquierda (el asa la cambia; doble clic, a la mitad).
+    property real fraccionDivision: 0.5
+    readonly property int grupoFoco: { root._revGrupos; return root._grupoDe(root.currentIndex); }
+    readonly property bool dividido: {
+        root._revGrupos;
+        for (var i = 0; i < openTabsModel.count; i++) if (openTabsModel.get(i).grupo === 1) return true;
+        return false;
+    }
+    Connections {
+        target: openTabsModel
+        function onCountChanged() { root._revGrupos++; }
+        function onDataChanged() { root._revGrupos++; }
+    }
+    onCurrentIndexChanged: {
+        if (root.currentIndex < 0 || root.currentIndex >= openTabsModel.count) return;
+        var vista = root._vistaDe.slice();
+        vista[root._grupoDe(root.currentIndex)] = openTabsModel.get(root.currentIndex).path;
+        root._vistaDe = vista;
+        // Dividido, la pestaña de antes sigue a la vista y conservaría el teclado: se escribiría
+        // en una mitad mientras Guardar actúa sobre la otra. El foco va con la pestaña.
+        if (root.dividido) {
+            var pane = root._activePane();
+            if (pane && !pane.conFoco) root._enfocarActiva();
+        }
+    }
+    function _grupoDe(i) {
+        return i >= 0 && i < openTabsModel.count ? (openTabsModel.get(i).grupo || 0) : 0;
+    }
+    //: La pestaña que se ve en la mitad `g`: la del foco si es de ahí; si no, la última que se miró.
+    function _visibleDe(g) {
+        root._revGrupos;
+        if (root.currentIndex >= 0 && root._grupoDe(root.currentIndex) === g) return root.currentIndex;
+        var ultima = -1;
+        for (var i = 0; i < openTabsModel.count; i++) {
+            if ((openTabsModel.get(i).grupo || 0) !== g) continue;
+            if (openTabsModel.get(i).path === root._vistaDe[g]) return i;
+            ultima = i;
+        }
+        return ultima;
+    }
+    //: Lleva una pestaña a la otra mitad (y el foco con ella). Con una sola pestaña en su
+    //: mitad no hay nada que dividir: se dice cómo, en vez de dejar la otra mitad vacía.
+    function moverALaOtraMitad(index) {
+        if (index < 0 || index >= openTabsModel.count) return;
+        var origen = root._grupoDe(index);
+        var enSuMitad = root._indicesDe(function(i) { return root._grupoDe(i) === origen; }).length;
+        if (enSuMitad < 2 && !root.dividido) {
+            root.flash("Abre otro archivo y vuelve a pulsar " + root.textoAtajo("editor.dividir")
+                       + ": la pestaña activa pasa a la otra mitad");
+            return;
+        }
+        openTabsModel.setProperty(index, "grupo", 1 - origen);
+        root._normalizarGrupos();
+        root.currentIndex = -1;                 // que `onCurrentIndexChanged` apunte su mitad nueva
+        root.currentIndex = index;
+        root._enfocarActiva();
+    }
+    function dividirEditor() { if (root.currentIndex >= 0) root.moverALaOtraMitad(root.currentIndex); }
+
+    // ── ajuste de línea, por tipo de archivo ──────────────────────────────
+    // Se activa para la extensión de la pestaña (Alt+Z) y se recuerda: un .md o un .log se
+    // leen partidos; el código, que se lee en columnas, no cambia salvo que se pida.
+    property var _extAjuste: String(app.uiPref("code.ajusteLinea") || "").split(",").filter(function(e) { return e !== ""; })
+    function _extension(ruta) {
+        var nombre = String(ruta || "").split(/[\\/]/).pop();
+        var punto = nombre.lastIndexOf(".");
+        return punto > 0 ? nombre.substring(punto).toLowerCase() : "(sin extensión)";
+    }
+    function alternarAjuste() {
+        if (!root.path) return;
+        var ext = root._extension(root.path);
+        var lista = root._extAjuste.slice();
+        var i = lista.indexOf(ext);
+        if (i >= 0) lista.splice(i, 1); else lista.push(ext);
+        root._extAjuste = lista;
+        app.setUiPref("code.ajusteLinea", lista.join(","));
+        root.flash((i >= 0 ? "Sin ajuste de línea" : "Ajuste de línea") + " para los " + ext);
+    }
+    function unirMitades() {
+        for (var i = 0; i < openTabsModel.count; i++) openTabsModel.setProperty(i, "grupo", 0);
+    }
+    //: El foco a la mitad `g` (Ctrl+1 / Ctrl+2), a la pestaña que se ve en ella.
+    function irALaMitad(g) {
+        var i = root._visibleDe(g);
+        if (i < 0) return;
+        root.currentIndex = i;
+        root._enfocarActiva();
+    }
+    //: Si la izquierda se queda sin pestañas, la derecha pasa a ser la única: nunca un hueco vacío.
+    function _normalizarGrupos() {
+        var hay = [false, false];
+        for (var i = 0; i < openTabsModel.count; i++) hay[openTabsModel.get(i).grupo || 0] = true;
+        if (!hay[0] && hay[1]) root.unirMitades();
+    }
+    function _enfocarActiva() {
+        Qt.callLater(function() { var p = root._activePane(); if (p) p.focusEditor(); });
+    }
+    //: Abrir un archivo en la otra mitad (Alt+clic en el árbol, «Abrir a un lado»).
+    function abrirAUnLado(filePath) {
+        var otra = 1 - root.grupoFoco;
+        var existente = root._tabIndexFor(filePath);
+        if (existente < 0) {
+            root.openFile(filePath, 0, openTabsModel.count > 0 ? otra : 0);
+        } else if (root.dividido && root._grupoDe(existente) === otra) {
+            root.currentIndex = existente;
+            root._enfocarActiva();
+        } else {
+            root.moverALaOtraMitad(existente);
+        }
+    }
+
     readonly property var _activeTabData: (root.currentIndex >= 0 && root.currentIndex < openTabsModel.count)
         ? openTabsModel.get(root.currentIndex) : null
     readonly property string path: root._activeTabData ? root._activeTabData.path : ""
@@ -408,10 +527,16 @@ ApplicationWindow {
 
     function runSearch(query) {
         // Carpeta suelta: sin índice, se busca en el disco.
-        var result = root.standalone ? app.searchFolder(root._openFolderPath(), query, referencesPanel.caseSensitive)
-                                     : app.searchText(query, referencesPanel.caseSensitive);
+        var p = referencesPanel;
+        var result = root.standalone
+            ? app.searchFolder(root._openFolderPath(), query, p.caseSensitive, p.wholeWord, p.regex)
+            : app.searchText(query, p.caseSensitive, p.wholeWord, p.regex);
         root.referencesData = result.hits;
-        if (query.trim().length < 2) {
+        if (result.error) {
+            // Una expresión regular a medio escribir: se dice qué le pasa, no «sin resultados».
+            root.referencesTitle = "";
+            root.referencesFooter = "Expresión regular no válida: " + result.error;
+        } else if (query.trim().length < 2) {
             root.referencesTitle = "";
             root.referencesFooter = "";
         } else if (result.total === 0) {
@@ -443,9 +568,12 @@ ApplicationWindow {
     function runReplacePreview(query, replacement) {
         referencesPanel.excluded = ({});
         var r = app.replacePreview(root._openFolderPath(), query, replacement,
-                                   referencesPanel.caseSensitive, referencesPanel.wholeWord);
+                                   referencesPanel.caseSensitive, referencesPanel.wholeWord, referencesPanel.regex);
         root.referencesData = r.hits;
-        if (query.length === 0) {
+        if (r.error) {
+            root.referencesTitle = "";
+            root.referencesFooter = "Expresión regular no válida: " + r.error;
+        } else if (query.length === 0) {
             root.referencesTitle = "";
             root.referencesFooter = "";
         } else if (r.total === 0) {
@@ -481,9 +609,10 @@ ApplicationWindow {
     function applyReplace(query, replacement) {
         var abiertos = root._panelesAbiertos();
         var r = app.replaceApply(root._openFolderPath(), query, replacement,
-                                 referencesPanel.caseSensitive, referencesPanel.wholeWord,
+                                 referencesPanel.caseSensitive, referencesPanel.wholeWord, referencesPanel.regex,
                                  Object.keys(referencesPanel.excluded),
                                  abiertos.sucios.map(function(p) { return p.diskPath; }));
+        if (r.error) { root.flash("No se reemplazó nada: " + r.error); return; }
         root._recargarCambiados(r.changed);
         referencesPanel.canUndo = r.files > 0;
         root.flash(r.count + (r.count === 1 ? " reemplazo en " : " reemplazos en ") + r.files
@@ -636,6 +765,7 @@ ApplicationWindow {
         root.terminalOpen = true;
     }
     function _alTerminarPrograma(clave, codigo) {
+        if (clave.indexOf("tarea:") === 0) { root._alTerminarTarea(clave, codigo); return; }
         if (clave.indexOf("pip:") === 0) {
             var pendiente = root._instalando;
             root._instalando = null;
@@ -651,7 +781,79 @@ ApplicationWindow {
     }
     function continuarOEjecutar() {
         if (depuracion.estado === "pausa") depuracion.orden("seguir");
-        else if (!root.depurando) root.ejecutarPython("depurar");
+        else if (root.depurando) return;
+        // Fuera de un archivo de Python, F5 ejecuta el proyecto (TradingTuff, un .sln, npm…).
+        else if (!root._esPython) root.ejecutarProyecto();
+        else root.ejecutarPython("depurar");
+    }
+
+    // ── compilar y ejecutar el proyecto (ver `ui/tareas.py`) ──────────────
+    // Dos comandos por proyecto, en las preferencias de Chimera: Ctrl+Mayús+B compila,
+    // Ctrl+Mayús+R (y F5 fuera de Python) ejecuta. La salida va a la terminal; si falla, sus
+    // errores al panel de abajo con clic para ir a la línea. Sin configurar, se pregunta.
+    property int _revTareas: 0
+    readonly property var _tareas: {
+        root._revTareas; root.standaloneRoot; app.projects.current;     // de otro proyecto, otros comandos
+        return root._nothingOpen ? ({}) : app.tareasProyecto(root._openFolderPath(), false);
+    }
+    readonly property bool _hayCompilar: !!root._tareas.compilar
+    readonly property bool _hayEjecutar: !!root._tareas.ejecutar
+    //: clave → cuándo empezó, para decir cuánto tardó.
+    property var _tareaInicio: ({})
+    function compilarProyecto() { root._lanzarTarea("compilar"); }
+    function ejecutarProyecto() { root._lanzarTarea("ejecutar"); }
+    function configurarTareas(pedido) {
+        if (root._nothingOpen) { root.flash("Abre un proyecto o una carpeta primero"); return; }
+        tareasPopup.atajos = {compilar: root.textoAtajo("proyecto.compilar"),
+                              ejecutar: root.textoAtajo("proyecto.ejecutar")};
+        tareasPopup.abrir(root._openFolderPath(), pedido || "");
+    }
+    function _lanzarTarea(accion) {
+        if (root._nothingOpen) { root.flash("Abre un proyecto o una carpeta primero"); return; }
+        var tarea = app.prepararTarea(root._openFolderPath(), accion);
+        if (tarea.error) { root.configurarTareas(accion); return; }
+        // Se compila lo del disco: antes, lo abierto con cambios se guarda (como Visual Studio).
+        for (var i = 0; i < openTabsModel.count; i++) {
+            var pane = editorRepeater.itemAt(i);
+            if (pane && !pane.untitled && pane.dirty) {
+                var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
+                if (escrito.ok) { pane.dirty = false; pane.diskStamp = escrito.stamp || ""; }
+            }
+        }
+        var clave = "tarea:" + accion;
+        var inicio = Object.assign({}, root._tareaInicio);
+        inicio[clave] = Date.now();
+        root._tareaInicio = inicio;
+        terminalDock.runProgram(clave, tarea.argv, tarea.cwd, accion === "compilar" ? "⚙ Compilar" : "▶ Ejecutar");
+        root.terminalOpen = true;
+    }
+    function _alTerminarTarea(clave, codigo) {
+        var accion = clave.substring("tarea:".length);
+        var segundos = ((Date.now() - (root._tareaInicio[clave] || Date.now())) / 1000).toFixed(1);
+        var errores = app.erroresDeCompilacion(terminalDock.textoDe(clave, 6000), root._openFolderPath());
+        var nErrores = errores.filter(function(e) { return e.tipo === "error"; }).length;
+        var nAvisos = errores.length - nErrores;
+        if (codigo === 0) {
+            root.flash("✓ " + (accion === "compilar" ? "Compilado" : "Terminó sin errores") + " · " + segundos + " s"
+                       + (nAvisos ? "  ·  " + nAvisos + (nAvisos === 1 ? " aviso" : " avisos") : ""));
+            return;
+        }
+        if (errores.length === 0) {
+            root.flash((accion === "compilar" ? "La compilación falló" : "Terminó") + " con código " + codigo
+                       + " · el detalle está en la terminal");
+            return;
+        }
+        root.showResults(nErrores + (nErrores === 1 ? " error" : " errores")
+                         + (nAvisos ? " · " + nAvisos + (nAvisos === 1 ? " aviso" : " avisos") : "")
+                         + " al compilar · " + segundos + " s",
+                         errores.map(function(e) {
+                             return {path: e.path, line: e.line,
+                                     text: (e.codigo ? e.codigo + ": " : "") + e.mensaje,
+                                     badge: e.tipo === "error" ? "✕" : "▲",
+                                     badgeColor: e.tipo === "error" ? theme.danger : theme.warning};
+                         }),
+                         {mode: "compilacion", footer: "Clic en uno: se abre en su línea. La salida entera, en la terminal «⚙»."});
+        if (errores[0].path) root.openFile(root._pathForTab(errores[0].path), errores[0].line);
     }
     function pasoOSobre() {
         if (depuracion.estado === "pausa") depuracion.orden(depuracion.motivo === "error" ? "seguir" : "sobre");
@@ -987,6 +1189,12 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+F4"; onActivated: root.close() }
     Shortcut { sequences: root.atajo("pestana.siguiente"); onActivated: root._cycleTab(1) }
     Shortcut { sequences: root.atajo("pestana.anterior"); onActivated: root._cycleTab(-1) }
+    Shortcut { sequences: root.atajo("ir.linea"); onActivated: root.irALinea() }
+    Shortcut { sequences: root.atajo("vista.ajuste"); onActivated: root.alternarAjuste() }
+    Shortcut { sequences: root.atajo("editor.dividir"); onActivated: root.dividirEditor() }
+    Shortcut { sequences: root.atajo("editor.unir"); onActivated: if (root.dividido) root.unirMitades() }
+    Shortcut { sequences: root.atajo("editor.mitadIzquierda"); onActivated: root.irALaMitad(0) }
+    Shortcut { sequences: root.atajo("editor.mitadDerecha"); onActivated: if (root.dividido) root.irALaMitad(1) }
     // Mismas teclas que casi cualquier editor de código: no hay nada que
     // aprender de nuevo aquí a propósito.
     Shortcut { sequences: root.atajo("codigo.definicion"); onActivated: { var p = root._paneEditable(); if (p) p.goToDefinition(); } }
@@ -1017,11 +1225,16 @@ ApplicationWindow {
     Shortcut { sequences: root.atajo("ejecutar.detener"); onActivated: root.detenerPython() }
     Shortcut { sequences: root.atajo("ejecutar.reiniciar"); onActivated: root.reiniciarPython() }
     Shortcut { sequences: root.atajo("ejecutar.punto"); onActivated: { var p = root._paneEditable(); if (p) p.toggleBreakpointHere(); } }
+    Shortcut { sequences: root.atajo("proyecto.compilar"); onActivated: root.compilarProyecto() }
+    Shortcut { sequences: root.atajo("proyecto.ejecutar"); onActivated: root.ejecutarProyecto() }
 
+    //: Dentro de la mitad del foco: con el editor dividido, Ctrl+Tab no salta a la otra.
     function _cycleTab(direction) {
-        if (openTabsModel.count < 2) return;
-        var n = openTabsModel.count;
-        root.currentIndex = ((root.currentIndex + direction) % n + n) % n;
+        var g = root.grupoFoco;
+        var mias = root._indicesDe(function(i) { return root._grupoDe(i) === g; });
+        if (mias.length < 2) return;
+        var n = mias.length, k = Math.max(0, mias.indexOf(root.currentIndex));
+        root.currentIndex = mias[((k + direction) % n + n) % n];
     }
 
     // El `EditorPane` de la pestaña que se ve ahora mismo. `Repeater.itemAt`
@@ -1372,7 +1585,8 @@ ApplicationWindow {
     // `line`, opcional: para «ir a definición»/«buscar referencias» sobre un
     // archivo que aún no estaba abierto —si ya lo estaba, `_tabIndexFor` lo
     // encuentra igual y el salto de línea llega abajo lo mismo—.
-    function openFile(filePath, line) {
+    //: `grupo`, opcional: la mitad donde abrirla (por omisión, la del foco).
+    function openFile(filePath, line, grupo) {
         var existing = root._tabIndexFor(filePath);
         if (existing >= 0) {
             root.currentIndex = existing;
@@ -1382,7 +1596,7 @@ ApplicationWindow {
                                        : (app.fileInfo(filePath).lang || app.languageForPath(filePath));
             openTabsModel.append({path: filePath, fileRoot: root._currentFileRoot(),
                                   untitled: false, language: lang, dirty: false,
-                                  newline: "LF"});
+                                  newline: "LF", grupo: grupo === undefined ? root.grupoFoco : grupo});
             root.currentIndex = openTabsModel.count - 1;
         }
         root._rememberSession();
@@ -1479,12 +1693,23 @@ ApplicationWindow {
             root._closedTabs = root._closedTabs.concat([{path: closing.path,
                                                           fileRoot: closing.fileRoot || ""}]).slice(-20);
         }
+        var grupo = closing.grupo || 0;
         openTabsModel.remove(index);
+        root._normalizarGrupos();
         if (openTabsModel.count === 0) { root.currentIndex = -1; return; }
         if (index < root.currentIndex) {
             root.currentIndex -= 1;
         } else if (root.currentIndex >= openTabsModel.count) {
             root.currentIndex = openTabsModel.count - 1;
+        }
+        // Con el editor dividido, cerrar la del foco deja el foco en SU mitad (la vecina de
+        // allí), no en la fila que ocupó el hueco, que puede ser de la otra.
+        if (wasCurrent && root.dividido && root._grupoDe(root.currentIndex) !== grupo) {
+            var mismas = root._indicesDe(function(i) { return root._grupoDe(i) === grupo; });
+            if (mismas.length > 0) {
+                var cerca = mismas.filter(function(i) { return i < index; });
+                root.currentIndex = cerca.length > 0 ? cerca[cerca.length - 1] : mismas[0];
+            }
         }
         // si `wasCurrent` y no era la última, `currentIndex` no se toca:
         // la fila que ocupó el hueco es la que hay que ver ahora, y ya es
@@ -1515,7 +1740,8 @@ ApplicationWindow {
     function newUntitled() {
         root._untitledCounter += 1;
         openTabsModel.append({path: "Sin título-" + root._untitledCounter, fileRoot: "",
-                              untitled: true, language: "", dirty: false, newline: "LF"});
+                              untitled: true, language: "", dirty: false, newline: "LF",
+                              grupo: root.grupoFoco});
         root.currentIndex = openTabsModel.count - 1;
         root._present();
         Qt.callLater(function() { var p = root._activePane(); if (p) p.focusEditor(); });
@@ -2136,6 +2362,14 @@ ApplicationWindow {
                             onTriggered: root.minimapOpen = !root.minimapOpen
                         }
                         MenuAction {
+                            text: "Ajuste de línea" + (root.path ? "  (" + root._extension(root.path) + ")" : "")
+                            hint: root.textoAtajo("vista.ajuste")
+                            checkable: true
+                            checked: root.path !== "" && root._extAjuste.indexOf(root._extension(root.path)) >= 0
+                            enabled: root.path !== "" && root.language !== "Imagen"
+                            onTriggered: root.alternarAjuste()
+                        }
+                        MenuAction {
                             text: "Terminal"
                             hint: root.textoAtajo("terminal.alternar")
                             checkable: true
@@ -2169,6 +2403,19 @@ ApplicationWindow {
                             onTriggered: root.toggleAutoria()
                         }
                         MenuLine {}
+                        MenuAction {
+                            text: root.dividido ? "Llevar la pestaña a la otra mitad" : "Dividir el editor"
+                            hint: root.textoAtajo("editor.dividir")
+                            enabled: openTabsModel.count > 1
+                            onTriggered: root.dividirEditor()
+                        }
+                        MenuAction {
+                            text: "Unir las dos mitades"
+                            hint: root.textoAtajo("editor.unir")
+                            enabled: root.dividido
+                            onTriggered: root.unirMitades()
+                        }
+                        MenuLine {}
                         MenuAction { text: "Acercar"; hint: root.textoAtajo("vista.acercar"); onTriggered: root.zoomIn() }
                         MenuAction { text: "Alejar"; hint: root.textoAtajo("vista.alejar"); onTriggered: root.zoomOut() }
                         MenuAction { text: "Restablecer el zoom"; hint: root.textoAtajo("vista.restablecer"); onTriggered: root.zoomReset() }
@@ -2181,6 +2428,12 @@ ApplicationWindow {
                         menuWidth: 300
                         itemHeight: 26
                         checkColumn: true
+                        MenuAction {
+                            text: "Ir a la línea…"
+                            hint: root.textoAtajo("ir.linea")
+                            enabled: root.path !== "" && root.language !== "Imagen"
+                            onTriggered: root.irALinea()
+                        }
                         MenuAction {
                             text: "Ir a la definición"
                             hint: root.textoAtajo("codigo.definicion")
@@ -2273,6 +2526,24 @@ ApplicationWindow {
                             text: "Quitar todos los puntos de parada"
                             enabled: root._listaPuntos.length > 0
                             onTriggered: root.quitarTodosLosPuntos()
+                        }
+                        MenuLine {}
+                        MenuAction {
+                            text: "Compilar el proyecto"
+                            hint: root.textoAtajo("proyecto.compilar")
+                            enabled: !root._nothingOpen
+                            onTriggered: root.compilarProyecto()
+                        }
+                        MenuAction {
+                            text: "Ejecutar el proyecto"
+                            hint: root.textoAtajo("proyecto.ejecutar")
+                            enabled: !root._nothingOpen
+                            onTriggered: root.ejecutarProyecto()
+                        }
+                        MenuAction {
+                            text: "Configurar compilar y ejecutar…"
+                            enabled: !root._nothingOpen
+                            onTriggered: root.configurarTareas("")
                         }
                     }
 
@@ -2841,6 +3112,7 @@ ApplicationWindow {
                                     return;
                                 }
                                 if (modelData.isFolder) sidebar.toggleFolder(modelData.path);
+                                else if (mouse.modifiers & Qt.AltModifier) root.abrirAUnLado(modelData.path);
                                 else root.openFile(modelData.path);
                             }
                         }
@@ -2885,6 +3157,15 @@ ApplicationWindow {
                         text: "Cerrar todas"
                         hint: root.textoAtajo("pestana.cerrarTodas")
                         onTriggered: root.closeAllTabs()
+                    }
+                    MenuLine {}
+                    MenuAction {
+                        text: !root.dividido ? "Dividir: llevarla a la derecha"
+                              : root._grupoDe(pestanaMenu.indice) === 0 ? "Llevarla a la mitad derecha"
+                              : "Llevarla a la mitad izquierda"
+                        hint: pestanaMenu.indice === root.currentIndex ? root.textoAtajo("editor.dividir") : ""
+                        enabled: openTabsModel.count > 1
+                        onTriggered: root.moverALaOtraMitad(pestanaMenu.indice)
                     }
                     MenuLine {}
                     MenuAction {
@@ -2939,6 +3220,11 @@ ApplicationWindow {
                             moveDialog.targetPath = sidebarFileMenu.targetPath;
                             moveDialog.open();
                         }
+                    }
+                    MenuItem {
+                        text: "Abrir a un lado  (Alt+clic)"
+                        visible: !sidebarFileMenu.targetIsFolder
+                        onTriggered: root.abrirAUnLado(sidebarFileMenu.targetPath)
                     }
                     MenuItem {
                         text: "Abrir terminal aquí"
@@ -2997,37 +3283,36 @@ ApplicationWindow {
                         elide: Text.ElideRight
                     }
 
-                    ListView {
-                        id: tabsList
-                        anchors.left: parent.left
-                        anchors.right: tabTools.left
-                        anchors.rightMargin: theme.space_1
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        orientation: ListView.Horizontal
-                        boundsBehavior: Flickable.StopAtBounds
-                        clip: true
-                        model: openTabsModel
-                        // Sigue a la pestaña activa: con muchas abiertas, la
-                        // que se elige desde el árbol no se queda fuera de vista.
-                        currentIndex: root.currentIndex
-                        highlightMoveDuration: 0
-
-                        delegate: Rectangle {
+                    // Una pestaña, la misma en las dos mitades: cada lista enseña las de SU mitad
+                    // (las otras miden cero). La abierta de la mitad con el foco lleva la raya de
+                    // acento; la abierta de la otra, una raya apagada.
+                    Component {
+                        id: pestanaDelegado
+                        Rectangle {
                             id: tab
-                            readonly property bool current: index === root.currentIndex
+                            // `ListView.view` y `model` pueden quedarse vacíos mientras la fila se destruye.
+                            readonly property var lista: ListView.view
+                            readonly property bool mia: !!lista && (model.grupo || 0) === lista.grupo
+                            readonly property bool current: !!lista && index === root._visibleDe(lista.grupo)
+                            readonly property bool enfocada: index === root.currentIndex
                             readonly property bool hovered: tabMouse.containsMouse || closeMouse.containsMouse
                             readonly property string hint: root._tabHint(index)
                             readonly property string iconSource: model.language ? app.languageIcon(model.language) : ""
-                            width: Math.min(220, Math.max(96, tabName.implicitWidth
+                            visible: mia
+                            width: !mia ? 0 : Math.min(220, Math.max(96, tabName.implicitWidth
                                    + (hint ? tabHintText.implicitWidth + 6 : 0)
                                    + (iconSource ? 21 : 0) + 50))
-                            height: tabsList.height
+                            height: lista ? lista.height : 0
                             color: tab.current ? theme.background
                                  : tab.hovered ? theme.raised : "transparent"
                             Behavior on color { ColorAnimation { duration: theme.fast } }
 
-                            Rectangle { visible: tab.current; width: parent.width; height: 2; color: theme.accent }
+                            Rectangle {
+                                visible: tab.current
+                                width: parent.width
+                                height: 2
+                                color: tab.enfocada || !root.dividido ? theme.accent : theme.border_strong
+                            }
                             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border }
 
                             Row {
@@ -3107,7 +3392,7 @@ ApplicationWindow {
                                 Behavior on color { ColorAnimation { duration: theme.fast } }
 
                                 Rectangle {
-                                    visible: model.dirty && !closeBtn.showClose
+                                    visible: !!model.dirty && !closeBtn.showClose
                                     anchors.centerIn: parent
                                     width: 8
                                     height: 8
@@ -3135,6 +3420,51 @@ ApplicationWindow {
                                 }
                             }
                         }
+                    }
+
+                    ListView {
+                        id: tabsList
+                        //: La mitad cuyas pestañas enseña (0: izquierda o todo sin dividir).
+                        readonly property int grupo: 0
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: root.dividido ? editorStack.anchoIzquierda : tabTools.x - theme.space_1
+                        orientation: ListView.Horizontal
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+                        model: openTabsModel
+                        // Sigue a la pestaña abierta: con muchas, la que se elige
+                        // desde el árbol no se queda fuera de vista.
+                        currentIndex: root._visibleDe(grupo)
+                        highlightMoveDuration: 0
+                        delegate: pestanaDelegado
+                    }
+
+                    // Con el editor dividido: la raya del asa sigue por la banda y, a su
+                    // derecha, las pestañas de la otra mitad.
+                    Rectangle {
+                        visible: root.dividido
+                        x: editorStack.anchoIzquierda + 2
+                        width: 1
+                        height: parent.height
+                        color: theme.border
+                    }
+                    ListView {
+                        id: tabsListDerecha
+                        readonly property int grupo: 1
+                        visible: root.dividido
+                        x: editorStack.anchoIzquierda + 5
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: Math.max(0, tabTools.x - theme.space_1 - x)
+                        orientation: ListView.Horizontal
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+                        model: openTabsModel
+                        currentIndex: root._visibleDe(grupo)
+                        highlightMoveDuration: 0
+                        delegate: pestanaDelegado
                     }
 
                     // Cuando no caben: un fundido en el borde cortado dice
@@ -3186,8 +3516,23 @@ ApplicationWindow {
                             tip: "Ejecutar paso a paso desde la primera línea  (" + root.textoAtajo("ejecutar.paso") + ")"
                             onClicked: root.ejecutarPython("paso")
                         }
+                        // Fuera de Python, los comandos del proyecto (si están configurados).
+                        BarButton {
+                            iconName: "build"
+                            visible: !root._esPython && !root.depurando && root._hayCompilar && root.path !== ""
+                            tip: "Compilar el proyecto  (" + root.textoAtajo("proyecto.compilar") + ")"
+                            onClicked: root.compilarProyecto()
+                        }
+                        BarButton {
+                            iconName: "run"
+                            active: true
+                            visible: !root._esPython && !root.depurando && root._hayEjecutar && root.path !== ""
+                            tip: "Ejecutar el proyecto  (" + root.textoAtajo("proyecto.ejecutar") + " o F5)"
+                            onClicked: root.ejecutarProyecto()
+                        }
                         Rectangle {
                             visible: root._esPython || root.depurando
+                                     || (root.path !== "" && (root._hayCompilar || root._hayEjecutar))
                             width: 1
                             height: 14
                             color: theme.border
@@ -3821,18 +4166,33 @@ ApplicationWindow {
                             }
                         }
 
-                        // Todas las pestañas viven a la vez —ocultas salvo la
-                        // activa—, y no se destruyen al cambiar: es lo que
-                        // conserva el deshacer y el sitio de scroll de cada una.
-                        StackLayout {
+                        // Todas las pestañas viven a la vez —ocultas salvo la que
+                        // enseña cada mitad—, y no se destruyen al cambiar: es lo que
+                        // conserva el deshacer y el sitio de scroll de cada una. Un
+                        // `Item` y no un `StackLayout`: con el editor dividido se ven DOS.
+                        Item {
                             id: editorStack
                             anchors.fill: parent
-                            currentIndex: root.currentIndex
+                            //: El ancho de la mitad izquierda; sin dividir, todo.
+                            readonly property real anchoIzquierda: root.dividido
+                                ? Math.round(Math.max(220, Math.min(width - 225, (width - 5) * root.fraccionDivision)))
+                                : width
 
                             Repeater {
                                 id: editorRepeater
                                 model: openTabsModel
                                 delegate: EditorPane {
+                                    id: panelPestana
+                                    readonly property int grupoPestana: model.grupo || 0
+                                    x: root.dividido && grupoPestana === 1 ? editorStack.anchoIzquierda + 5 : 0
+                                    width: !root.dividido ? editorStack.width
+                                           : grupoPestana === 1 ? editorStack.width - editorStack.anchoIzquierda - 5
+                                           : editorStack.anchoIzquierda
+                                    height: editorStack.height
+                                    visible: index === root._visibleDe(grupoPestana)
+                                    // Escribir en la otra mitad le da el foco (y con él, guardar, buscar…).
+                                    onEnfocado: if (root.currentIndex !== index) root.currentIndex = index
+                                    ajuste: root._extAjuste.indexOf(root._extension(model.path)) >= 0
                                     path: model.path
                                     fileRoot: model.fileRoot || ""
                                     untitled: model.untitled || false
@@ -3902,6 +4262,41 @@ ApplicationWindow {
                                     onNotify: function(message) { root.flash(message); }
                                 }
                             }
+
+                            // El asa entre las dos mitades: arrastrar reparte el ancho; doble clic, a partes iguales.
+                            Item {
+                                id: asaDivision
+                                visible: root.dividido
+                                x: editorStack.anchoIzquierda
+                                width: 5
+                                height: parent.height
+                                // Como las asas de los paneles (`asa`): una raya que engorda al tocarla.
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: asaMouse.pressed || asaMouse.containsMouse ? 2 : 1
+                                    height: parent.height
+                                    color: asaMouse.pressed ? theme.accent
+                                         : asaMouse.containsMouse ? theme.border_strong : theme.border
+                                    Behavior on color { ColorAnimation { duration: theme.fast } }
+                                }
+                                MouseArea {
+                                    id: asaMouse
+                                    anchors.fill: parent
+                                    anchors.leftMargin: -2
+                                    anchors.rightMargin: -2
+                                    hoverEnabled: true
+                                    cursorShape: Qt.SplitHCursor
+                                    onPositionChanged: function(mouse) {
+                                        if (!pressed) return;
+                                        var x = mapToItem(editorStack, mouse.x, 0).x;
+                                        root.fraccionDivision = Math.max(0.15, Math.min(0.85, x / Math.max(1, editorStack.width)));
+                                    }
+                                    onDoubleClicked: root.fraccionDivision = 0.5
+                                    ToolTip.visible: containsMouse && !pressed
+                                    ToolTip.delay: 700
+                                    ToolTip.text: "Arrastra para repartir el ancho · doble clic: a partes iguales"
+                                }
+                            }
                         }
                     }
 
@@ -3934,12 +4329,14 @@ ApplicationWindow {
                         results: root.referencesData
                         searchable: root.referencesSearchable
                         replaceMode: root.referencesMode === "replace"
-                        modeLabel: ({replace: "REEMPLAZAR", search: "BUSCAR", problems: "PROBLEMAS"})[root.referencesMode]
+                        modeLabel: ({replace: "REEMPLAZAR", search: "BUSCAR", problems: "PROBLEMAS",
+                                     compilacion: "COMPILAR"})[root.referencesMode]
                                    || (root.referencesSearchable ? "BUSCAR" : "RESULTADOS")
                         searchPlaceholder: replaceMode ? "buscar en todos los archivos…  (Intro)"
                                                        : "buscar texto en el proyecto…  (Intro)"
                         footer: root.referencesFooter
-                        onJumpRequested: function(path, line) { root.openFile(root._pathForTab(path), line); }
+                        // Los del enlazador no tienen archivo: se leen, no se abren.
+                        onJumpRequested: function(path, line) { if (path) root.openFile(root._pathForTab(path), line); }
                         onCloseRequested: root.referencesOpen = false
                         onSearchSubmitted: function(query) {
                             if (replaceMode) root.runReplacePreview(query, replaceText);
@@ -4645,9 +5042,21 @@ ApplicationWindow {
                     visible: root.path !== "" && root.language !== "Imagen"
                     text: "Ln " + (root._activePane() ? root._activePane().currentLine : 1)
                           + ", Col " + (root._activePane() ? root._activePane().currentColumn : 1)
-                    color: theme.ink_faint
+                    color: lineaColMouse.containsMouse ? theme.ink : theme.ink_faint
                     font.pixelSize: theme.tiny
                     font.family: theme.mono
+                    // Como en VS Code: un clic en la posición abre «Ir a la línea».
+                    MouseArea {
+                        id: lineaColMouse
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.irALinea()
+                        ToolTip.visible: containsMouse
+                        ToolTip.delay: 600
+                        ToolTip.text: "Ir a la línea…  (" + root.textoAtajo("ir.linea") + ")"
+                    }
                 }
                 Rectangle {
                     visible: root.path !== "" && !root._pieCompacto && root.language !== "Imagen"
@@ -5103,6 +5512,109 @@ ApplicationWindow {
                     onClicked: colorsDialog.close()
                 }
             }
+        }
+    }
+
+    TareasPopup {
+        id: tareasPopup
+        onGuardarPedido: function(datos, luego) {
+            app.guardarTareas(tareasPopup.raiz, datos);
+            root._revTareas++;
+            if (luego === "compilar") root.compilarProyecto();
+            else if (luego === "ejecutar") root.ejecutarProyecto();
+            else root.flash("Guardado: compilar y ejecutar de este proyecto");
+        }
+    }
+
+    // ── ir a una línea (Ctrl+G) ──────────────────────────────────────────────
+    // Arriba, sobre el código, sin tapar la línea: «42» o «42:7» (línea y columna).
+    // Mientras se escribe se enseña la línea sin mover el cursor; Intro va allí y Esc
+    // (o clic fuera) deja la vista donde estaba.
+    function irALinea() {
+        var p = root._paneEditable();
+        if (!p || !root.path) return;
+        irALineaPopup.panel = p;
+        irALineaPopup.vistaAntes = p.vistaY();
+        irALineaPopup.aceptado = false;
+        irALineaPopup.open();
+    }
+    Popup {
+        id: irALineaPopup
+        property var panel: null
+        property real vistaAntes: 0
+        property bool aceptado: false
+        //: [línea, columna] de lo escrito, o null si no es un número de línea.
+        readonly property var destino: {
+            var m = /^\s*(\d+)\s*(?:[:,]\s*(\d+))?\s*$/.exec(irALineaCampo.text);
+            if (!m || !panel) return null;
+            return [Math.max(1, Math.min(panel.totalLineas, parseInt(m[1]))), m[2] ? parseInt(m[2]) : 1];
+        }
+        parent: Overlay.overlay
+        x: Math.round((parent.width - width) / 2)
+        y: 64
+        width: 380
+        padding: theme.space_2
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.fast } }
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius
+            border.width: 1
+            border.color: theme.border_strong
+        }
+        contentItem: ColumnLayout {
+            spacing: 6
+            TextField {
+                id: irALineaCampo
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                Layout.fillWidth: true
+                placeholderText: "Ir a la línea…"
+                placeholderTextColor: theme.ink_faint
+                font.family: theme.mono
+                font.pixelSize: theme.body
+                color: theme.ink
+                selectByMouse: true
+                leftPadding: 8; rightPadding: 8; topPadding: 6; bottomPadding: 6
+                background: Rectangle {
+                    color: theme.surface
+                    radius: theme.radius_small
+                    border.width: 1
+                    border.color: irALineaCampo.activeFocus ? theme.accent : theme.border
+                }
+                onTextChanged: {
+                    var d = irALineaPopup.destino;
+                    if (d && irALineaPopup.panel) irALineaPopup.panel.mostrarLinea(d[0]);
+                }
+                Keys.onReturnPressed: irALineaPopup.aceptar()
+                Keys.onEnterPressed: irALineaPopup.aceptar()
+            }
+            Text {
+                Layout.fillWidth: true
+                text: !irALineaPopup.panel ? ""
+                      : irALineaCampo.text.trim() !== "" && !irALineaPopup.destino
+                        ? "Escribe un número de línea (o «línea:columna»)"
+                        : "Línea de 1 a " + irALineaPopup.panel.totalLineas + "  ·  «línea:columna» también  ·  ahora en la "
+                          + irALineaPopup.panel.currentLine
+                color: irALineaCampo.text.trim() !== "" && !irALineaPopup.destino ? theme.warning : theme.ink_faint
+                font.pixelSize: theme.tiny
+                font.family: theme.ui
+                elide: Text.ElideRight
+            }
+        }
+        function aceptar() {
+            var d = irALineaPopup.destino;
+            if (!d || !irALineaPopup.panel) return;
+            irALineaPopup.aceptado = true;
+            irALineaPopup.panel.irA(d[0], d[1]);
+            irALineaPopup.close();
+        }
+        onOpened: { irALineaCampo.text = ""; irALineaCampo.forceActiveFocus(); }
+        onClosed: {
+            var p = irALineaPopup.panel;
+            if (!p) return;
+            if (!irALineaPopup.aceptado) p.volverAVista(irALineaPopup.vistaAntes);
+            p.focusEditor();
         }
     }
 

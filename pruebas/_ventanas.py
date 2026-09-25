@@ -1044,8 +1044,111 @@ def ejecutar_python() -> None:
     v.cerrar()
 
 
+def editor_dividido() -> None:
+    """Dos mitades: cada una enseña su pestaña, el foco y Guardar van con la mitad donde se
+    escribe, Ctrl+Tab no cruza y cerrar la última de una mitad vuelve a una sola."""
+    carpeta = registry.HOME / "dividir"
+    carpeta.mkdir(parents=True)
+    for nombre in ("a.py", "b.py", "c.py"):
+        (carpeta / nombre).write_text(f"# {nombre}\n", encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    for nombre in ("a.py", "b.py", "c.py"):
+        js(v, f"codeEditor.openFile('{carpeta.as_posix()}/{nombre}')")
+        esperar(300)
+
+    def visibles():
+        salida, pendientes = [], [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.metaObject().className().startswith("EditorPane"):
+                if item.property("visible"):
+                    salida.append((str(item.property("path")).rsplit("/", 1)[-1], round(item.property("x"))))
+                continue
+            pendientes.extend(item.childItems())
+        return sorted(salida, key=lambda p: p[1])
+
+    check("sin dividir, un editor a la vista", len(visibles()) == 1, visibles())
+    js(v, "codeEditor.dividirEditor()")
+    esperar(600)
+    check("dividir: b.py a la izquierda y c.py a la derecha",
+          [n for n, _x in visibles()] == ["b.py", "c.py"] and visibles()[1][1] > 200, visibles())
+    teclear(v.root, "x")
+    esperar(200)
+    js(v, "codeEditor.save()")
+    esperar(400)
+    check("se escribe y se guarda en la mitad del foco",
+          (carpeta / "c.py").read_text(encoding="utf-8").startswith("x")
+          and not (carpeta / "b.py").read_text(encoding="utf-8").startswith("x"),
+          (carpeta / "c.py").read_text(encoding="utf-8")[:10])
+    js(v, "codeEditor.irALaMitad(0)")
+    esperar(300)
+    js(v, "codeEditor._cycleTab(1)")
+    esperar(300)
+    check("Ctrl+Tab no cruza de mitad", str(js(v, "codeEditor.path")).endswith("a.py")
+          and js(v, "codeEditor.grupoFoco") == 0, js(v, "codeEditor.path"))
+    check("la derecha sigue enseñando lo suyo", [n for n, _x in visibles()] == ["a.py", "c.py"], visibles())
+    js(v, "codeEditor.irALaMitad(1)")
+    esperar(200)
+    js(v, "codeEditor.closeTab(codeEditor.currentIndex)")
+    esperar(500)
+    check("sin pestañas a la derecha, una sola mitad",
+          js(v, "codeEditor.dividido") is False and len(visibles()) == 1, visibles())
+    v.cerrar()
+
+
+def linea_y_ajuste() -> None:
+    """Ctrl+G (línea y «línea:columna»; Esc no mueve nada) y el ajuste de línea de un .md: el
+    margen numera sólo la primera fila de cada línea partida y «Ln» sigue a la línea, no a la fila."""
+    carpeta = registry.HOME / "ajuste"
+    carpeta.mkdir(parents=True)
+    larga = "palabra " * 60
+    (carpeta / "notas.md").write_text(f"# Notas\n{larga}\nfin\n", encoding="utf-8")
+    (carpeta / "codigo.py").write_text("\n".join(f"x{n} = {n}" for n in range(1, 21)) + "\n", encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/codigo.py')")
+    esperar(500)
+    js(v, "codeEditor.irALinea()")
+    esperar(200)
+    teclear(v.root, "12:3")
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(300)
+    check("Ctrl+G lleva a línea y columna", (js(v, "codeEditor._activePane().currentLine"),
+          js(v, "codeEditor._activePane().currentColumn")) == (12, 3),
+          (js(v, "codeEditor._activePane().currentLine"), js(v, "codeEditor._activePane().currentColumn")))
+    js(v, "codeEditor.irALinea()")
+    esperar(200)
+    teclear(v.root, "2")
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(300)
+    check("Esc deja el cursor donde estaba", js(v, "codeEditor._activePane().currentLine") == 12,
+          js(v, "codeEditor._activePane().currentLine"))
+
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/notas.md')")
+    esperar(500)
+    js(v, "codeEditor.alternarAjuste()")
+    esperar(700)
+    filas = js(v, "JSON.stringify(codeEditor._activePane()._filas)")
+    filas = json.loads(filas) if filas else []
+    check("la línea larga se parte y sólo su primera fila lleva número",
+          any(f.get("cont") for f in filas) and [f["line"] for f in filas if not f.get("cont")][:3] == [1, 2, 3],
+          [(f["row"], f["line"], f.get("cont")) for f in filas[:8]])
+    js(v, "codeEditor._activePane().irA(3, 1)")
+    esperar(200)
+    check("tras la línea partida, «Ln» dice la línea y no la fila",
+          js(v, "codeEditor._activePane().currentLine") == 3, js(v, "codeEditor._activePane().currentLine"))
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/codigo.py')")
+    esperar(300)
+    check("el código no se parte", js(v, "codeEditor._activePane().ajuste") is False)
+    v.cerrar()
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
-              "editor": editor_avanzado, "ejecutar": ejecutar_python}
+              "editor": editor_avanzado, "ejecutar": ejecutar_python, "dividir": editor_dividido,
+              "ajuste": linea_y_ajuste}
 
 
 def principal() -> int:

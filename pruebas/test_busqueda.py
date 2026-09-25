@@ -57,6 +57,28 @@ class Busqueda(ProyectoTemporal):
         self.assertEqual(hits[0].text, "def adios():")
         self.assertEqual(hits[0].line, 1)
 
+    def test_los_tramos_marcan_lo_que_caso_sin_contar_la_sangria(self):
+        [hit] = [h for h in self.vista.search_text("hola")[0] if h.line == 3]
+        self.assertEqual(hit.text, "return 'hola mundo'")
+        self.assertEqual([hit.text[a:b] for a, b in hit.spans], ["hola"])
+
+    def test_expresion_regular(self):
+        hits, total = self.vista.search_text(r"def \w+\(\)", regex=True)
+        self.assertEqual(total, 2)
+        self.assertEqual({h.text[a:b] for h in hits for a, b in h.spans}, {"def hola()", "def adios()"})
+        # `^` es de cada línea: sólo las definiciones sin sangría.
+        self.assertEqual(self.vista.search_text("^def", regex=True)[1], 2)
+
+    def test_palabra_completa(self):
+        self.assertEqual(self.vista.search_text("hol")[1], 2)
+        self.assertEqual(self.vista.search_text("hol", whole_word=True)[1], 0)
+
+    def test_una_regex_mal_escrita_dice_que_le_pasa(self):
+        from chimera.core.analysis.search import PatronInvalido
+        with self.assertRaises(PatronInvalido) as error:
+            self.vista.search_text("def (hola", regex=True)
+        self.assertIn("posición", str(error.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -148,6 +148,33 @@ class Reemplazar(unittest.TestCase):
         self.assertEqual([s["path"] for s in hecho["skipped"]], [pedidos.as_posix()])
         self.assertIn("redondear", pedidos.read_text(encoding="utf-8"))
 
+    def test_expresion_regular_con_grupos(self):
+        r = rp.buscar(self.raiz, r"redondear\((\w)\)", r"round(\1)", regex=True)
+        self.assertEqual(r["total"], 3)                         # (x), (y) y el def redondear(v)
+        hit = next(h for h in r["hits"] if h["line"] == 1 and h["rel"] == "servicios/pedidos.py")
+        self.assertEqual((hit["match"], hit["nuevo"]), ("redondear(x)", "round(x)"))
+        # El tramo, sobre la línea sin sangría (lo que enseña el panel).
+        self.assertEqual(hit["text"][hit["span"][0]:hit["span"][1]], "redondear(x)")
+        # También como en VS Code: $1.
+        hecho = rp.aplicar(self.raiz, r"redondear\((\w)\)", "round($1)", regex=True)
+        self.assertEqual(hecho["count"], 3)
+        self.assertEqual((self.raiz / "servicios" / "pedidos.py").read_text(encoding="utf-8"),
+                         "total = round(x)\nparcial = round(y)  # redondear\n")
+
+    def test_sin_regex_los_simbolos_son_texto(self):
+        escribir(self.raiz, {"precio.txt": "vale $1.00 (o más)\n"})
+        self.assertEqual(rp.buscar(self.raiz, "$1.00 (o", "")["total"], 1)
+        rp.aplicar(self.raiz, "$1.00", r"\1 $2")
+        self.assertEqual((self.raiz / "precio.txt").read_text(encoding="utf-8"), "vale \\1 $2 (o más)\n")
+
+    def test_una_regex_o_un_grupo_mal_escritos_no_tocan_nada(self):
+        with self.assertRaises(rp.PatronInvalido):
+            rp.buscar(self.raiz, "redondear(", "", regex=True)
+        antes = (self.raiz / "servicios" / "pedidos.py").read_text(encoding="utf-8")
+        with self.assertRaises(rp.PatronInvalido):
+            rp.aplicar(self.raiz, r"redondear\((\w)\)", r"round(\2)", regex=True)
+        self.assertEqual((self.raiz / "servicios" / "pedidos.py").read_text(encoding="utf-8"), antes)
+
     def test_deshacer_no_pisa_lo_tocado_despues(self):
         rp.aplicar(self.raiz, "redondear", "r")
         (self.raiz / "notas.md").write_text("otra cosa\n", encoding="utf-8")

@@ -41,6 +41,9 @@ ColumnLayout {
     property bool replaceMode: false
     property string replaceText: ""
     property bool wholeWord: false
+    //: Lo buscado es una expresión regular (sintaxis de Python, el mismo motor que busca y
+    //: reemplaza: `core/analysis/search.patron`); en el reemplazo, grupos con \1 o $1.
+    property bool regex: false
     //: {clave: true} de las coincidencias desmarcadas.
     property var excluded: ({})
     property bool canUndo: false
@@ -55,7 +58,18 @@ ColumnLayout {
 
     //: Lo buscado cuando se pidió (no lo que se está escribiendo ahora).
     property string _buscado: ""
-    onResultsChanged: root._buscado = root.searchQuery
+    //: El reemplazo con el que se calculó la vista previa: si se sigue escribiendo, lo de antes ya no vale.
+    property string _reemplazado: ""
+    onResultsChanged: { root._buscado = root.searchQuery; root._reemplazado = root.replaceText; }
+    //: Con regex, lo que entra depende de cada coincidencia (sus grupos): la vista previa se
+    //: recalcula al escribir el reemplazo, un momento después de parar.
+    Timer {
+        id: previaTimer
+        interval: 400
+        onTriggered: if (root.replaceMode && root.regex && searchField.text.length > 0)
+                         root.searchSubmitted(searchField.text)
+    }
+    onReplaceTextChanged: if (root.replaceMode && root.regex) previaTimer.restart()
     //: {ruta: true} de los archivos plegados en la lista.
     property var _plegados: ({})
 
@@ -124,9 +138,20 @@ ColumnLayout {
     function _html(s) {
         return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/ /g, "&nbsp;");
     }
-    //: El texto de una fila con lo buscado resaltado (sin distinguir mayúsculas
-    //: salvo que se pidiera).
-    function _resaltar(texto) {
+    //: El texto de una fila con lo buscado resaltado: por los tramos que da el motor (`spans`,
+    //: exactos también con regex o palabra completa); sin ellos, buscando el texto tal cual.
+    function _resaltar(texto, spans) {
+        if (spans && spans.length > 0) {
+            var trozos = "", hasta = 0;
+            for (var k = 0; k < spans.length; k++) {
+                var a = Math.max(hasta, spans[k][0]), b = Math.min(texto.length, spans[k][1]);
+                if (b <= a) continue;
+                trozos += root._html(texto.substring(hasta, a))
+                        + "<font color='" + theme.accent + "'><b>" + root._html(texto.substring(a, b)) + "</b></font>";
+                hasta = b;
+            }
+            return trozos + root._html(texto.substring(hasta));
+        }
         var q = root._buscado;
         if (!root.searchable || q.length < 1) return root._html(texto);
         var hay = root.caseSensitive ? texto : texto.toLowerCase();
@@ -233,12 +258,25 @@ ColumnLayout {
                 }
             }
             BotonPanel {
-                visible: root.replaceMode
+                visible: root.searchable
                 text: "ab"
                 active: root.wholeWord
                 tip: root.wholeWord ? "Sólo palabras completas" : "También dentro de otras palabras"
                 onClicked: {
                     root.wholeWord = !root.wholeWord;
+                    if (searchField.text.length > 0)
+                        root.searchSubmitted(searchField.text);
+                }
+            }
+            BotonPanel {
+                visible: root.searchable
+                text: ".*"
+                active: root.regex
+                tip: root.regex
+                     ? "Expresión regular (como en Python): \\d+, ^def, (a|b)…  En el reemplazo, grupos con \\1 o $1"
+                     : "Texto tal cual  ·  pulsa para buscar con una expresión regular"
+                onClicked: {
+                    root.regex = !root.regex;
                     if (searchField.text.length > 0)
                         root.searchSubmitted(searchField.text);
                 }
@@ -276,7 +314,8 @@ ColumnLayout {
                 id: replaceField
                 HoverHandler { cursorShape: Qt.IBeamCursor }
                 Layout.fillWidth: true
-                placeholderText: "reemplazar por…  (Intro aplica)"
+                placeholderText: root.regex ? "reemplazar por…  (grupos: \\1 o $1 · Intro aplica)"
+                                            : "reemplazar por…  (Intro aplica)"
                 placeholderTextColor: theme.ink_faint
                 text: root.replaceText
                 color: theme.ink
@@ -517,6 +556,11 @@ ColumnLayout {
             readonly property color _badgeColor: modelData.badgeColor !== undefined
                                                  ? modelData.badgeColor : theme.accent
             readonly property bool _marcada: root.replaceMode && !root.excluded[modelData.key]
+            //: Lo que entra en esta coincidencia: con regex, el del motor (con sus grupos) mientras
+            //: el reemplazo siga siendo el de la vista previa; si no, lo escrito tal cual.
+            readonly property string _nuevo: root.regex && modelData.nuevo !== undefined
+                                             && root.replaceText === root._reemplazado
+                                             ? modelData.nuevo : root.replaceText
             width: parent ? parent.width : 0
             height: 24
             color: rHover.containsMouse ? theme.raised : "transparent"
@@ -576,7 +620,7 @@ ColumnLayout {
                     visible: !root.replaceMode
                     Layout.fillWidth: true
                     textFormat: Text.StyledText
-                    text: root._resaltar(String(rowDelegate.modelData.text || "").trim())
+                    text: root._resaltar(String(rowDelegate.modelData.text || "").trim(), rowDelegate.modelData.spans)
                     elide: Text.ElideRight
                     color: theme.ink_dim
                     font.pixelSize: theme.small
@@ -596,7 +640,7 @@ ColumnLayout {
                         : root._html(rowDelegate.modelData.before)
                           + (rowDelegate._marcada
                              ? "<s><font color='" + theme.danger + "'>" + root._html(rowDelegate.modelData.match) + "</font></s>"
-                               + "<font color='" + theme.positive + "'>" + root._html(root.replaceText) + "</font>"
+                               + "<font color='" + theme.positive + "'>" + root._html(rowDelegate._nuevo) + "</font>"
                              : "<font color='" + theme.ink_dim + "'>" + root._html(rowDelegate.modelData.match) + "</font>")
                           + root._html(rowDelegate.modelData.after)
                 }

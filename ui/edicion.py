@@ -83,6 +83,10 @@ class EditorTools(QObject):
         self._bloques = 0
         self._palabras: list[str] = []
         self._ediciones = 0
+        #: Ajuste de línea: una línea larga ocupa varias filas en pantalla, y el margen, el
+        #: plegado y las marcas hablan de FILAS. (bloques visibles, su primera fila, filas totales).
+        self._ajuste = False
+        self._filas_mapa: tuple[list[int], list[int], int] | None = None
 
     # ── el documento ────────────────────────────────────────────────────────
     def _set_text_document(self, qdoc) -> None:
@@ -115,6 +119,7 @@ class EditorTools(QObject):
 
     def _cambio(self, posicion=0, quitados=0, puestos=0):
         self._sucio = True
+        self._filas_mapa = None
         if quitados or puestos:
             self._ediciones += 1
         if self._doc is None:
@@ -174,6 +179,37 @@ class EditorTools(QObject):
             siguiente = siguiente.next()
         return (numero + 1, fin) if fin is not None else None
 
+    # ── ajuste de línea ─────────────────────────────────────────────────────
+    @Slot(bool)
+    def ponerAjuste(self, ajuste: bool) -> None:
+        self._ajuste = bool(ajuste)
+        self._filas_mapa = None
+
+    @Slot()
+    def invalidarFilas(self) -> None:
+        """Al volver a partir las líneas (otro ancho) cambian las filas sin cambiar el texto."""
+        self._filas_mapa = None
+
+    def _mapa_filas(self) -> tuple[list[int], list[int], int] | None:
+        """Con ajuste: (bloques visibles, primera fila de cada uno, filas en total); si no, None.
+        Una pasada por los bloques: sólo cuando cambia el texto, el ancho o lo plegado."""
+        if not self._ajuste or self._doc is None:
+            return None
+        if self._filas_mapa is None:
+            bloques, primeras, fila = [], [], 1
+            bloque = self._doc.begin()
+            while bloque.isValid():
+                if bloque.isVisible():
+                    bloques.append(bloque.blockNumber())
+                    primeras.append(fila)
+                    # Del `QTextLayout` del bloque: `QTextBlock.lineCount()` da 1 con la maquetación
+                    # del TextEdit de QML aunque la línea ocupe varias filas.
+                    maqueta = bloque.layout()
+                    fila += max(1, maqueta.lineCount() if maqueta is not None else 1)
+                bloque = bloque.next()
+            self._filas_mapa = (bloques, primeras, fila - 1)
+        return self._filas_mapa
+
     def _mostrar(self, desde: int, hasta: int, visible: bool) -> None:
         doc = self._doc
         primero = doc.findBlockByNumber(desde)
@@ -186,6 +222,7 @@ class EditorTools(QObject):
             bloque = bloque.next()
         doc.markContentsDirty(primero.position(), ultimo.position() + ultimo.length() - primero.position())
         self._sucio = True
+        self._filas_mapa = None
         if not visible:
             self._hay_ocultos = True
 
@@ -196,6 +233,10 @@ class EditorTools(QObject):
 
     @Slot(int, result=int)
     def lineOfRow(self, fila: int) -> int:
+        filas = self._mapa_filas()
+        if filas is not None:
+            bloques, primeras, _total = filas
+            return bloques[max(0, bisect_right(primeras, fila) - 1)] + 1 if bloques else 1
         visibles = self._mapa()
         if visibles is None:
             return fila
@@ -203,7 +244,11 @@ class EditorTools(QObject):
 
     @Slot(int, result=int)
     def rowOfLine(self, linea: int) -> int:
-        """La fila donde se ve una línea; si está plegada, la de su cabecera."""
+        """La fila donde se ve una línea (la primera, si está partida); si está plegada, la de su cabecera."""
+        filas = self._mapa_filas()
+        if filas is not None:
+            bloques, primeras, _total = filas
+            return primeras[max(0, bisect_right(bloques, linea - 1) - 1)] if bloques else 1
         visibles = self._mapa()
         if visibles is None:
             return linea
@@ -211,14 +256,27 @@ class EditorTools(QObject):
 
     @Slot(int, int, result="QVariantList")
     def rows(self, primera_fila: int, cuantas: int) -> list:
-        """Para el margen: número de línea, si se puede plegar y si lo está."""
+        """Para el margen: número de línea, si se puede plegar y si lo está; con el ajuste de
+        línea, `cont` en las filas que continúan una línea partida (no llevan número)."""
         if self._doc is None:
             return []
+        filas = self._mapa_filas()
         visibles = self._mapa()
-        total = self._doc.blockCount() if visibles is None else len(visibles)
+        if filas is not None:
+            total = filas[2]
+        else:
+            total = self._doc.blockCount() if visibles is None else len(visibles)
         salida = []
         for fila in range(max(1, primera_fila), min(total, primera_fila + cuantas - 1) + 1):
-            numero = (fila - 1) if visibles is None else visibles[fila - 1]
+            if filas is not None:
+                k = max(0, bisect_right(filas[1], fila) - 1)
+                numero = filas[0][k]
+                if fila != filas[1][k]:
+                    salida.append({"row": fila, "line": numero + 1, "foldable": False, "folded": False,
+                                   "hidden": 0, "end": -1, "cont": True})
+                    continue
+            else:
+                numero = (fila - 1) if visibles is None else visibles[fila - 1]
             bloque = self._doc.findBlockByNumber(numero)
             plegada = bloque.next().isValid() and not bloque.next().isVisible()
             ocultas = 0
@@ -229,7 +287,7 @@ class EditorTools(QObject):
                     siguiente = siguiente.next()
             salida.append({"row": fila, "line": numero + 1, "foldable": plegada or self._plegable(bloque),
                            "folded": plegada, "hidden": ocultas,
-                           "end": bloque.position() + max(0, bloque.length() - 1)})
+                           "end": bloque.position() + max(0, bloque.length() - 1), "cont": False})
         return salida
 
     @Slot(int, result="QVariantList")

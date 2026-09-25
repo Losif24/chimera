@@ -490,6 +490,17 @@ def _run(p: QPainterPath) -> None:
     p.closeSubpath()
 
 
+def _build(p: QPainterPath) -> None:
+    """Compilar: un martillo (mango en diagonal y cabeza), el de los botones de construir."""
+    _line(p, 5, 19.5, 13.5, 11)
+    p.moveTo(10.5, 5.5)
+    p.lineTo(15.5, 4.5)
+    p.lineTo(19.5, 8.5)
+    p.lineTo(16, 12)
+    p.lineTo(12, 8)
+    p.closeSubpath()
+
+
 def _pause(p: QPainterPath) -> None:
     """Pausar: dos barras."""
     _rect(p, 7, 5, 3.5, 14, 1)
@@ -626,6 +637,7 @@ ICONS: dict[str, Draw] = {
     "panel-bottom": _panel_bottom, "panel-right": _panel_right,
     "expand": _expand, "compress": _compress, "link": _link,
     "scatter": _scatter, "share": _share, "histogram": _histogram, "history": _history,
+    "build": _build,
 }
 
 #: Los que se rellenan en vez de trazarse.  Un icono de carpeta con relleno se

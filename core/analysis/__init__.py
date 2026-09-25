@@ -359,9 +359,10 @@ class ProjectView:
         return _references.possible_method_uses(self, class_path, method_name)
 
     # ── búsqueda de texto completo ───────────────────────────────────────────
-    def search_text(self, query: str, *, case_sensitive: bool = False
-                    ) -> tuple[list[Hit], int]:
-        return _search.search_text(self, query, case_sensitive=case_sensitive)
+    def search_text(self, query: str, *, case_sensitive: bool = False, whole_word: bool = False,
+                    regex: bool = False) -> tuple[list[Hit], int]:
+        return _search.search_text(self, query, case_sensitive=case_sensitive,
+                                   whole_word=whole_word, regex=regex)
 
     # ── mover un archivo a otra capa ─────────────────────────────────────────
     def move_plan(self, path: str, new_layer: str) -> MovePlan:

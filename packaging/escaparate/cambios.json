@@ -164,5 +164,11 @@
   ],
   "1.13.1": [
     "Fix: Desborde de la card en biblioteca"
+  ],
+  "1.13.2": [
+    "Nuevas Implementaciones en CODE",
+    "Expresiones regulares en buscar y reemplazar",
+    "Ir a línea (Ctrl+G)",
+    "Ajuste de línea (Alt+Z o menú Ver)"
   ]
 }

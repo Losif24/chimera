@@ -13,6 +13,8 @@ import os
 import re
 from pathlib import Path
 
+from ..core.analysis.search import PatronInvalido, patron  # noqa: F401  (el motor, compartido)
+
 #: Carpetas que no se recorren: dependencias, compilados y herramientas.
 IGNORADAS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", ".idea", ".vs", ".mypy_cache",
                        ".pytest_cache", ".gradle", ".next", ".dart_tool", "dist", "build", "out", "bin", "obj",
@@ -24,11 +26,23 @@ _CODIFICACIONES = ("utf-8-sig", "utf-8", "cp1252")
 _ULTIMO: dict[str, tuple[bytes, bytes]] = {}
 
 
-def patron(consulta: str, mayusculas: bool = False, palabra: bool = False) -> re.Pattern:
-    cuerpo = re.escape(consulta)
-    if palabra:
-        cuerpo = rf"(?<!\w){cuerpo}(?!\w)"
-    return re.compile(cuerpo, 0 if mayusculas else re.IGNORECASE)
+_DOLAR = re.compile(r"\$(?:(\$)|(\d+)|\{(\w+)\})")
+
+
+def plantilla(reemplazo: str) -> str:
+    r"""El reemplazo de una expresión regular con los grupos también como en VS Code: `$1`,
+    `${nombre}` y `$$` (un dólar) pasan a `\g<1>`, `\g<nombre>` y `$`; `\1` sigue valiendo."""
+    return _DOLAR.sub(lambda m: "$" if m.group(1) else f"\\g<{m.group(2) or m.group(3)}>", reemplazo)
+
+
+def _nuevo(m: re.Match, reemplazo: str, regex: bool) -> str:
+    """Lo que queda en lugar de una coincidencia: el texto tal cual o, con regex, con sus grupos."""
+    if not regex:
+        return reemplazo
+    try:
+        return m.expand(reemplazo)
+    except (re.error, IndexError) as error:
+        raise PatronInvalido(f"en el reemplazo: {error}") from error
 
 
 def _leer(ruta: Path) -> tuple[str, str, bytes] | None:
@@ -57,7 +71,7 @@ def archivos(raiz: str | Path):
 
 
 def _coincidencias(texto: str, expresion: re.Pattern):
-    """(línea desde 1, columna, inicio, fin, texto de la línea) de cada coincidencia."""
+    """(línea desde 1, columna, coincidencia, texto de la línea) de cada coincidencia no vacía."""
     linea, inicio_linea = 1, 0
     for m in expresion.finditer(texto):
         if m.start() == m.end():
@@ -66,22 +80,24 @@ def _coincidencias(texto: str, expresion: re.Pattern):
         inicio_linea = texto.rfind("\n", 0, m.start()) + 1
         fin_linea = texto.find("\n", m.start())
         contenido = texto[inicio_linea:fin_linea if fin_linea >= 0 else len(texto)].rstrip("\r")
-        yield linea, m.start() - inicio_linea, m.start(), m.end(), contenido
+        yield linea, m.start() - inicio_linea, m, contenido
 
 
 def buscar(raiz: str | Path, consulta: str, reemplazo: str = "", mayusculas: bool = False,
-           palabra: bool = False, limite: int = 1000) -> dict:
-    """Las coincidencias con su vista previa (antes, lo encontrado, después)."""
+           palabra: bool = False, limite: int = 1000, regex: bool = False) -> dict:
+    """Las coincidencias con su vista previa (antes, lo encontrado, lo nuevo, después).
+    Una regex o un reemplazo mal escritos lanzan `PatronInvalido`."""
     salida = {"hits": [], "total": 0, "files": 0, "truncated": False}
     if not consulta or not raiz or not Path(raiz).is_dir():
         return salida
-    expresion = patron(consulta, mayusculas, palabra)
+    expresion = patron(consulta, mayusculas, palabra, regex)
+    reemplazo = plantilla(reemplazo) if regex else reemplazo
     for ruta in archivos(raiz):
         leido = _leer(ruta)
         if leido is None:
             continue
         en_archivo = 0
-        for linea, columna, inicio, fin, contenido in _coincidencias(leido[0], expresion):
+        for linea, columna, m, contenido in _coincidencias(leido[0], expresion):
             en_archivo += 1
             salida["total"] += 1
             if len(salida["hits"]) >= limite:
@@ -89,11 +105,17 @@ def buscar(raiz: str | Path, consulta: str, reemplazo: str = "", mayusculas: boo
                 continue
             rel = ruta.relative_to(raiz).as_posix()
             recorte = max(0, columna - 40)
+            # Una coincidencia que sigue en otras líneas (regex con \n) se ve hasta el fin de la suya;
+            # `span`, sobre `text` (la línea sin sangría), para resaltarla en el panel.
+            visible = min(m.end() - m.start(), len(contenido) - columna)
+            sangria = len(contenido) - len(contenido.lstrip())
             salida["hits"].append({
                 "path": ruta.as_posix(), "rel": rel, "line": linea, "col": columna,
                 "key": f"{rel}:{linea}:{columna}", "text": contenido.strip(),
                 "before": ("…" if recorte else "") + contenido[recorte:columna].lstrip(),
-                "match": leido[0][inicio:fin], "after": contenido[columna + fin - inicio:][:80],
+                "match": m.group(0), "nuevo": _nuevo(m, reemplazo, regex),
+                "after": contenido[columna + visible:][:80],
+                "span": [max(0, columna - sangria), max(0, columna + visible - sangria)],
             })
         if en_archivo:
             salida["files"] += 1
@@ -101,15 +123,17 @@ def buscar(raiz: str | Path, consulta: str, reemplazo: str = "", mayusculas: boo
 
 
 def aplicar(raiz: str | Path, consulta: str, reemplazo: str, mayusculas: bool = False, palabra: bool = False,
-            excluidas=(), saltar=()) -> dict:
+            excluidas=(), saltar=(), regex: bool = False) -> dict:
     """Reemplaza las coincidencias salvo las claves `excluidas` y los archivos
-    `saltar` (rutas; los abiertos con cambios sin guardar)."""
+    `saltar` (rutas; los abiertos con cambios sin guardar).  Con `regex`, el
+    reemplazo admite grupos (`\\1`, `$1`, `${nombre}`)."""
     resultado = {"files": 0, "count": 0, "changed": [], "skipped": []}
     if not consulta or not raiz or not Path(raiz).is_dir():
         return resultado
     excluidas = set(excluidas)
     saltar = {os.path.normcase(os.path.abspath(s)) for s in saltar}
-    expresion = patron(consulta, mayusculas, palabra)
+    expresion = patron(consulta, mayusculas, palabra, regex)
+    reemplazo = plantilla(reemplazo) if regex else reemplazo
     _ULTIMO.clear()
     for ruta in archivos(raiz):
         leido = _leer(ruta)
@@ -118,12 +142,12 @@ def aplicar(raiz: str | Path, consulta: str, reemplazo: str, mayusculas: bool = 
         texto, codificacion, crudo = leido
         rel = ruta.relative_to(raiz).as_posix()
         partes, ultimo, cuantas = [], 0, 0
-        for linea, columna, inicio, fin, _ in _coincidencias(texto, expresion):
+        for linea, columna, m, _ in _coincidencias(texto, expresion):
             if f"{rel}:{linea}:{columna}" in excluidas:
                 continue
-            partes.append(texto[ultimo:inicio])
-            partes.append(reemplazo)
-            ultimo, cuantas = fin, cuantas + 1
+            partes.append(texto[ultimo:m.start()])
+            partes.append(_nuevo(m, reemplazo, regex))
+            ultimo, cuantas = m.end(), cuantas + 1
         if not cuantas:
             continue
         if os.path.normcase(os.path.abspath(ruta)) in saltar:
