@@ -213,6 +213,44 @@ def _import_names(text: str, spec) -> list[str]:
     return out
 
 
+def imports_con_posicion(text: str, ext: str) -> list[tuple[str, int, int, int]]:
+    """Los imports de un texto que no está en disco, cada uno con (línea, columna, largo) de lo
+    escrito: el editor los subraya donde están.  Mismas reglas que `_import_names`."""
+    spec = langs.of(ext)
+    if spec is None:
+        return []
+    if spec.name == "Python":
+        text = _sin_bloques_de_tipos(text)
+    out: list[tuple[str, int, int, int]] = []
+    for rx in spec.imports:
+        for m in rx.finditer(text):
+            # Como `findall` en `_import_names`: con dos grupos, (módulo, nombres); si no, uno solo.
+            grupo = 2 if m.re.groups >= 2 else 1
+            head = (m.group(1) or "").strip() if grupo == 2 else ""
+            if m.group(grupo) is None:
+                continue
+            inicio, trozo = m.start(grupo), m.group(grupo)
+            desde = 0
+            for piece in trozo.split(","):
+                limpio = piece.strip().split(" ")[0]
+                sitio = inicio + trozo.find(limpio, desde)
+                desde += len(piece) + 1
+                if not limpio:
+                    continue
+                raw = limpio.replace("\\", "/")
+                if head:
+                    raw = head + raw if head.endswith(spec.module_sep) else head + spec.module_sep + raw
+                # `from vista import v`: se subraya desde el módulo hasta el nombre («vista import v»),
+                # no una letra suelta; si el módulo está en otra línea (paréntesis), sólo el nombre.
+                fin = sitio + len(limpio)
+                if head and "\n" not in text[m.start(1):sitio]:
+                    sitio = m.start(1)
+                linea = text.count("\n", 0, sitio) + 1
+                columna = sitio - (text.rfind("\n", 0, sitio) + 1)
+                out.append((raw, linea, columna, fin - sitio))
+    return out
+
+
 def symbols_of_text(text: str, ext: str) -> list[Symbol]:
     """Las declaraciones de un texto que no está en disco (el del editor, a medio escribir)."""
     spec = langs.of(ext)

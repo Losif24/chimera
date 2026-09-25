@@ -153,7 +153,10 @@ ApplicationWindow {
     //: Los paneles de los lados crecen con la ventana, con suelo y techo: en
     //: una pantalla grande el código gana el sitio, en una pequeña no se ahoga.
     readonly property int _sidebarAncho: Math.round(Math.max(190, Math.min(260, root.width * 0.14)))
-    readonly property int _outlineAncho: Math.round(Math.max(180, Math.min(250, root.width * 0.12)))
+    //: La historia pide más sitio que el esquema: el mensaje de cada commit tiene que leerse.
+    readonly property int _outlineAncho: root.panelDerecho === "historia" && !root._panelDepuracion
+                                         ? Math.round(Math.max(260, Math.min(340, root.width * 0.2)))
+                                         : Math.round(Math.max(180, Math.min(250, root.width * 0.12)))
     //: El esquema se aparta solo si no cabe (y no hay nada que enseñar sin
     //: carpeta); vuelve al ensanchar. El árbol, sólo en ventanas muy estrechas.
     readonly property bool _outlineVisible: (root.outlineOpen && !root._nothingOpen && root.width >= 1080)
@@ -782,7 +785,12 @@ ApplicationWindow {
         target: app
         function onGitStatusReady(base, info) {
             // Sin cambios, sin reasignar: el árbol no se repinta cada 5 s.
-            if (base === root._openFolderPath() && info.stamp !== root.gitInfo.stamp) root.gitInfo = info;
+            if (base === root._openFolderPath() && info.stamp !== root.gitInfo.stamp) {
+                root.gitInfo = info;
+                // Un commit hecho en la terminal cambia el estado: si movió HEAD, la historia se relee
+                // (la misma: archivo o función).
+                if (root._historiaVisible) historiaArchivo.refrescar();
+            }
         }
     }
     Timer {
@@ -814,11 +822,13 @@ ApplicationWindow {
     }
 
     function refreshProblems() {
+        // Las formas del margen del editor: ■ regla, ▲ capas, ◆ ciclo; huecas si son deducidas.
         var items = app.projectDiagnostics().map(function(d) {
-            var cycle = d.kinds.indexOf("ciclo") >= 0;
-            return { path: d.path, line: d.line, text: d.message,
-                     badge: cycle ? "◆" : "▲",
-                     badgeColor: cycle ? theme.info : theme.warning };
+            var tipo = d.kinds.indexOf("regla") >= 0 ? "regla" : d.kinds.indexOf("capa") >= 0 ? "capa" : "ciclo";
+            var forma = tipo === "regla" ? (d.seguro ? "■" : "□")
+                      : tipo === "capa" ? (d.seguro ? "▲" : "△") : (d.seguro ? "◆" : "◇");
+            return { path: d.path, line: d.line, text: d.message, badge: forma,
+                     badgeColor: tipo === "regla" ? theme.danger : tipo === "capa" ? theme.warning : theme.info };
         });
         root.showResults(items.length + " problema" + (items.length === 1 ? "" : "s")
                          + " en el proyecto", items, {mode: "problems"});
@@ -889,6 +899,7 @@ ApplicationWindow {
             autosave: root.autosaveEnabled ? "true" : "false",
             terminalProfile: root.terminalProfile ? "true" : "false",
             usos: root.mostrarUsos ? "true" : "false",
+            autoria: root.mostrarAutoria ? "true" : "false",
         });
     }
 
@@ -965,6 +976,7 @@ ApplicationWindow {
     Shortcut { sequences: root.atajo("archivo.nuevoEnCarpeta"); onActivated: if (!root._nothingOpen) root._newEntry("file") }
     Shortcut { sequences: root.atajo("ventana.nueva"); onActivated: ipc.send("code", { cmd: "newWindow" }) }
     Shortcut { sequences: root.atajo("analisis.ver"); onActivated: root.openInAnalysis() }
+    Shortcut { sequences: root.atajo("historia.ver"); onActivated: if (root.path !== "") root.toggleHistoria() }
     Shortcut { sequences: root.atajo("archivo.abrir"); onActivated: root.showOpenFile() }
     Shortcut { sequences: root.atajo("carpeta.abrir"); onActivated: openFolderDialog.open() }
     Shortcut { sequences: root.atajo("pestana.reabrir"); onActivated: root.reopenClosedTab() }
@@ -977,25 +989,25 @@ ApplicationWindow {
     Shortcut { sequences: root.atajo("pestana.anterior"); onActivated: root._cycleTab(-1) }
     // Mismas teclas que casi cualquier editor de código: no hay nada que
     // aprender de nuevo aquí a propósito.
-    Shortcut { sequences: root.atajo("codigo.definicion"); onActivated: { var p = root._activePane(); if (p) p.goToDefinition(); } }
-    Shortcut { sequences: root.atajo("codigo.referencias"); onActivated: { var p = root._activePane(); if (p) p.findReferences(); } }
-    Shortcut { sequences: root.atajo("codigo.usos"); onActivated: { var p = root._activePane(); if (p) p.possibleUses(); } }
-    Shortcut { sequences: root.atajo("codigo.renombrar"); onActivated: { var p = root._activePane(); if (p) p.renameSymbol(); } }
+    Shortcut { sequences: root.atajo("codigo.definicion"); onActivated: { var p = root._paneEditable(); if (p) p.goToDefinition(); } }
+    Shortcut { sequences: root.atajo("codigo.referencias"); onActivated: { var p = root._paneEditable(); if (p) p.findReferences(); } }
+    Shortcut { sequences: root.atajo("codigo.usos"); onActivated: { var p = root._paneEditable(); if (p) p.possibleUses(); } }
+    Shortcut { sequences: root.atajo("codigo.renombrar"); onActivated: { var p = root._paneEditable(); if (p) p.renameSymbol(); } }
     Shortcut { sequences: root.atajo("buscar.proyecto"); onActivated: root.openSearch() }
     // Buscar/reemplazar DENTRO del archivo abierto — distinto de
     // Ctrl+Mayús+F, que busca en el proyecto entero y no toca el cursor.
-    Shortcut { sequences: root.atajo("buscar.archivo"); onActivated: { var p = root._activePane(); if (p) p.openFind(); } }
-    Shortcut { sequences: root.atajo("linea.comentar"); onActivated: { var p = root._activePane(); if (p) p.toggleComment(); } }
-    Shortcut { sequences: root.atajo("linea.duplicar"); onActivated: { var p = root._activePane(); if (p) p.duplicateLine(); } }
-    Shortcut { sequences: root.atajo("linea.subir"); onActivated: { var p = root._activePane(); if (p) p.moveLineUp(); } }
-    Shortcut { sequences: root.atajo("linea.bajar"); onActivated: { var p = root._activePane(); if (p) p.moveLineDown(); } }
-    Shortcut { sequences: root.atajo("codigo.plegar"); onActivated: { var p = root._activePane(); if (p) p.fold(); } }
-    Shortcut { sequences: root.atajo("codigo.desplegar"); onActivated: { var p = root._activePane(); if (p) p.unfold(); } }
-    Shortcut { sequences: root.atajo("codigo.plegarTodo"); onActivated: { var p = root._activePane(); if (p) p.foldAll(); } }
-    Shortcut { sequences: root.atajo("codigo.desplegarTodo"); onActivated: { var p = root._activePane(); if (p) p.unfoldAll(); } }
-    Shortcut { sequences: root.atajo("cursor.arriba"); onActivated: { var p = root._activePane(); if (p) p.addCursorVertical(-1); } }
-    Shortcut { sequences: root.atajo("cursor.abajo"); onActivated: { var p = root._activePane(); if (p) p.addCursorVertical(1); } }
-    Shortcut { sequences: root.atajo("cursor.apariciones"); onActivated: { var p = root._activePane(); if (p) p.cursorsAtOccurrences(); } }
+    Shortcut { sequences: root.atajo("buscar.archivo"); onActivated: { var p = root._paneEditable(); if (p) p.openFind(); } }
+    Shortcut { sequences: root.atajo("linea.comentar"); onActivated: { var p = root._paneEditable(); if (p) p.toggleComment(); } }
+    Shortcut { sequences: root.atajo("linea.duplicar"); onActivated: { var p = root._paneEditable(); if (p) p.duplicateLine(); } }
+    Shortcut { sequences: root.atajo("linea.subir"); onActivated: { var p = root._paneEditable(); if (p) p.moveLineUp(); } }
+    Shortcut { sequences: root.atajo("linea.bajar"); onActivated: { var p = root._paneEditable(); if (p) p.moveLineDown(); } }
+    Shortcut { sequences: root.atajo("codigo.plegar"); onActivated: { var p = root._paneEditable(); if (p) p.fold(); } }
+    Shortcut { sequences: root.atajo("codigo.desplegar"); onActivated: { var p = root._paneEditable(); if (p) p.unfold(); } }
+    Shortcut { sequences: root.atajo("codigo.plegarTodo"); onActivated: { var p = root._paneEditable(); if (p) p.foldAll(); } }
+    Shortcut { sequences: root.atajo("codigo.desplegarTodo"); onActivated: { var p = root._paneEditable(); if (p) p.unfoldAll(); } }
+    Shortcut { sequences: root.atajo("cursor.arriba"); onActivated: { var p = root._paneEditable(); if (p) p.addCursorVertical(-1); } }
+    Shortcut { sequences: root.atajo("cursor.abajo"); onActivated: { var p = root._paneEditable(); if (p) p.addCursorVertical(1); } }
+    Shortcut { sequences: root.atajo("cursor.apariciones"); onActivated: { var p = root._paneEditable(); if (p) p.cursorsAtOccurrences(); } }
     Shortcut { sequences: root.atajo("buscar.reemplazarProyecto"); onActivated: root.openReplace() }
     Shortcut { sequences: root.atajo("ejecutar.depurar"); onActivated: root.continuarOEjecutar() }
     Shortcut { sequences: root.atajo("ejecutar.seguido"); onActivated: if (!root.depurando) root.ejecutarPython("seguido") }
@@ -1004,7 +1016,7 @@ ApplicationWindow {
     Shortcut { sequences: root.atajo("ejecutar.salir"); onActivated: root.ordenDepuracion("salir") }
     Shortcut { sequences: root.atajo("ejecutar.detener"); onActivated: root.detenerPython() }
     Shortcut { sequences: root.atajo("ejecutar.reiniciar"); onActivated: root.reiniciarPython() }
-    Shortcut { sequences: root.atajo("ejecutar.punto"); onActivated: { var p = root._activePane(); if (p) p.toggleBreakpointHere(); } }
+    Shortcut { sequences: root.atajo("ejecutar.punto"); onActivated: { var p = root._paneEditable(); if (p) p.toggleBreakpointHere(); } }
 
     function _cycleTab(direction) {
         if (openTabsModel.count < 2) return;
@@ -1118,6 +1130,58 @@ ApplicationWindow {
     function toggleUsos() {
         root.mostrarUsos = !root.mostrarUsos;
         root._saveColors();
+    }
+
+    // ── historia del archivo (ver `ui/historia.py`) ──────────────────────────
+    // Una para toda la ventana: el panel enseña la del archivo activo y cada pestaña le pide
+    // sus comparaciones y la autoría de su línea.
+    HistoriaArchivo { id: historiaArchivo }
+    //: Qué enseña la columna derecha: «esquema» o «historia» (DEPURACIÓN manda sobre las dos).
+    property string panelDerecho: "esquema"
+    readonly property bool _historiaVisible: root._outlineVisible && !root._panelDepuracion
+                                             && root.panelDerecho === "historia"
+    onPanelDerechoChanged: root._syncPanelWidths()
+    function verPanelDerecho(cual) {
+        root.panelDerecho = cual;
+        root.outlineOpen = true;
+    }
+    function toggleHistoria() {
+        if (root._historiaVisible) root.outlineOpen = false;
+        else root.verPanelDerecho("historia");
+    }
+    //: Guardada por commit de HEAD en `HistoriaArchivo`: volver a un archivo no relanza git.
+    function _cargarHistoria() {
+        if (root._historiaVisible && root.rutaDisco) historiaArchivo.cargar(root.rutaDisco, false);
+    }
+    on_HistoriaVisibleChanged: root._cargarHistoria()
+    onRutaDiscoChanged: root._cargarHistoria()
+    //: La autoría de una línea abre su commit: el panel, y las diferencias en esa misma línea.
+    function verCommit(commit, linea) {
+        var p = root._activePane();
+        if (!p || !commit) return;
+        root.verPanelDerecho("historia");
+        p.abrirComparacion(commit, "commit", linea);
+        historiaPanel.mostrar(commit.hash);
+    }
+    //: La función del cursor, para «ƒ nombre» en el panel: {nombre, linea} (sin títulos de Markdown).
+    readonly property var _funcionActual: {
+        var ruta = root._rutaSimbolos;
+        if (!ruta.length) return null;
+        var s = ruta[ruta.length - 1];
+        if (/^título/.test(s.kind || "")) return null;
+        return {nombre: root.partesDeSimbolo(s).nombre, linea: s.symbolLine !== undefined ? s.symbolLine : s.line};
+    }
+    //: Quién escribió la línea del cursor, al final de ella. Encendido de fábrica.
+    property bool mostrarAutoria: root._savedColors.autoria !== "false"
+    function toggleAutoria() {
+        root.mostrarAutoria = !root.mostrarAutoria;
+        root._saveColors();
+    }
+    //: Las órdenes de edición van a la pestaña sólo si se está editando: con una comparación
+    //: delante, Ctrl+D o F2 tocarían el texto de debajo sin que se viera.
+    function _paneEditable() {
+        var p = root._activePane();
+        return p && !p.comparando ? p : null;
     }
     //: Sube con cada reindexado: lo que sale del índice (quién depende del archivo) se vuelve a pedir.
     property int _reindexados: 0
@@ -1960,7 +2024,7 @@ ApplicationWindow {
                             text: "Buscar en el archivo"
                             hint: root.textoAtajo("buscar.archivo")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.openFind(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.openFind(); }
                         }
                         MenuAction { text: "Buscar en el proyecto"; hint: root.textoAtajo("buscar.proyecto"); onTriggered: root.openSearch() }
                         MenuAction {
@@ -1974,76 +2038,76 @@ ApplicationWindow {
                             text: "Comentar línea"
                             hint: root.textoAtajo("linea.comentar")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.toggleComment(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.toggleComment(); }
                         }
                         MenuAction {
                             text: "Duplicar línea"
                             hint: root.textoAtajo("linea.duplicar")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.duplicateLine(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.duplicateLine(); }
                         }
                         MenuAction {
                             text: "Subir línea"
                             hint: root.textoAtajo("linea.subir")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.moveLineUp(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.moveLineUp(); }
                         }
                         MenuAction {
                             text: "Bajar línea"
                             hint: root.textoAtajo("linea.bajar")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.moveLineDown(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.moveLineDown(); }
                         }
                         MenuLine {}
                         MenuAction {
                             text: "Plegar bloque"
                             hint: root.textoAtajo("codigo.plegar")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.fold(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.fold(); }
                         }
                         MenuAction {
                             text: "Desplegar bloque"
                             hint: root.textoAtajo("codigo.desplegar")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.unfold(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.unfold(); }
                         }
                         MenuAction {
                             text: "Plegar todo"
                             hint: root.textoAtajo("codigo.plegarTodo")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.foldAll(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.foldAll(); }
                         }
                         MenuAction {
                             text: "Desplegar todo"
                             hint: root.textoAtajo("codigo.desplegarTodo")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.unfoldAll(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.unfoldAll(); }
                         }
                         MenuLine {}
                         MenuAction {
                             text: "Añadir cursor arriba"
                             hint: root.textoAtajo("cursor.arriba")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.addCursorVertical(-1); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.addCursorVertical(-1); }
                         }
                         MenuAction {
                             text: "Añadir cursor abajo"
                             hint: root.textoAtajo("cursor.abajo")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.addCursorVertical(1); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.addCursorVertical(1); }
                         }
                         MenuAction {
                             text: "Un cursor en cada aparición"
                             hint: root.textoAtajo("cursor.apariciones")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.cursorsAtOccurrences(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.cursorsAtOccurrences(); }
                         }
                         MenuLine {}
                         MenuAction {
                             text: "Renombrar símbolo…"
                             hint: root.textoAtajo("codigo.renombrar")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.renameSymbol(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.renameSymbol(); }
                         }
                     }
 
@@ -2090,6 +2154,20 @@ ApplicationWindow {
                             checked: root.mostrarUsos
                             onTriggered: root.toggleUsos()
                         }
+                        MenuAction {
+                            text: "Historia del archivo"
+                            hint: root.textoAtajo("historia.ver")
+                            checkable: true
+                            checked: root._historiaVisible
+                            enabled: root.path !== ""
+                            onTriggered: root.toggleHistoria()
+                        }
+                        MenuAction {
+                            text: "Quién escribió la línea actual"
+                            checkable: true
+                            checked: root.mostrarAutoria
+                            onTriggered: root.toggleAutoria()
+                        }
                         MenuLine {}
                         MenuAction { text: "Acercar"; hint: root.textoAtajo("vista.acercar"); onTriggered: root.zoomIn() }
                         MenuAction { text: "Alejar"; hint: root.textoAtajo("vista.alejar"); onTriggered: root.zoomOut() }
@@ -2107,19 +2185,19 @@ ApplicationWindow {
                             text: "Ir a la definición"
                             hint: root.textoAtajo("codigo.definicion")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.goToDefinition(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.goToDefinition(); }
                         }
                         MenuAction {
                             text: "Buscar referencias"
                             hint: root.textoAtajo("codigo.referencias")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.findReferences(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.findReferences(); }
                         }
                         MenuAction {
                             text: "Posibles usos"
                             hint: root.textoAtajo("codigo.usos")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.possibleUses(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.possibleUses(); }
                         }
                         MenuLine {}
                         MenuAction {
@@ -2189,7 +2267,7 @@ ApplicationWindow {
                             text: "Poner o quitar punto de parada"
                             hint: root.textoAtajo("ejecutar.punto")
                             enabled: root.path !== ""
-                            onTriggered: { var p = root._activePane(); if (p) p.toggleBreakpointHere(); }
+                            onTriggered: { var p = root._paneEditable(); if (p) p.toggleBreakpointHere(); }
                         }
                         MenuAction {
                             text: "Quitar todos los puntos de parada"
@@ -2316,6 +2394,14 @@ ApplicationWindow {
                         active: root.referencesOpen && root.referencesMode === "problems"
                         tip: "Problemas del proyecto: violaciones de capas y ciclos"
                         onClicked: root.toggleProblems()
+                    }
+                    BarButton {
+                        iconName: "history"
+                        visible: root.path !== ""
+                        active: root._historiaVisible
+                        tip: "Historia del archivo: quién lo cambió, cuándo y qué"
+                             + (root.textoAtajo("historia.ver") ? "  (" + root.textoAtajo("historia.ver") + ")" : "")
+                        onClicked: root.toggleHistoria()
                     }
                     BarButton {
                         iconName: "settings"
@@ -3773,6 +3859,9 @@ ApplicationWindow {
                                     isActive: index === root.currentIndex
                                     autosaveEnabled: root.autosaveEnabled
                                     lentesVisibles: root.mostrarUsos
+                                    historia: historiaArchivo
+                                    autoriaVisible: root.mostrarAutoria
+                                    onHistoriaPedida: function(commit, linea) { root.verCommit(commit, linea); }
                                     onAutosaveRequested: {
                                         // Guarda ESTA pestaña, sea o no la
                                         // activa —ver el porqué en la propia
@@ -3879,19 +3968,50 @@ ApplicationWindow {
 
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
 
-                    Text {
+                    // Dos pestañas: lo que declara el archivo y su historia; la elegida, en bloque blanco.
+                    Row {
                         anchors.left: parent.left
-                        anchors.leftMargin: theme.space_3
+                        anchors.leftMargin: 6
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "ESQUEMA"
-                        color: theme.ink_dim
-                        font.pixelSize: theme.tiny
-                        font.family: theme.ui
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 1.1
+                        spacing: 2
+                        Repeater {
+                            model: [{id: "esquema", texto: "ESQUEMA", tip: "Lo que declara el archivo"},
+                                    {id: "historia", texto: "HISTORIA",
+                                     tip: "Quién cambió el archivo, cuándo y qué  (" + root.textoAtajo("historia.ver") + ")"}]
+                            delegate: Rectangle {
+                                id: pestanaDerecha
+                                required property var modelData
+                                readonly property bool elegida: root.panelDerecho === modelData.id
+                                width: pestanaDerechaTexto.implicitWidth + 14
+                                height: 18
+                                radius: theme.radius_small
+                                color: elegida ? theme.accent : pestanaDerechaMouse.containsMouse ? theme.raised : "transparent"
+                                Text {
+                                    id: pestanaDerechaTexto
+                                    anchors.centerIn: parent
+                                    text: pestanaDerecha.modelData.texto
+                                    color: pestanaDerecha.elegida ? theme.ink_inverse
+                                         : pestanaDerechaMouse.containsMouse ? theme.ink : theme.ink_dim
+                                    font.pixelSize: theme.tiny
+                                    font.family: theme.ui
+                                    font.weight: Font.DemiBold
+                                    font.letterSpacing: 1.1
+                                }
+                                MouseArea {
+                                    id: pestanaDerechaMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.verPanelDerecho(pestanaDerecha.modelData.id)
+                                }
+                                ToolTip.visible: pestanaDerechaMouse.containsMouse
+                                ToolTip.delay: 700
+                                ToolTip.text: pestanaDerecha.modelData.tip
+                            }
+                        }
                     }
                     Text {
-                        visible: outline.count > 0
+                        visible: root.panelDerecho === "esquema" && outline.count > 0
                         anchors.right: parent.right
                         anchors.rightMargin: theme.space_3
                         anchors.verticalCenter: parent.verticalCenter
@@ -3900,11 +4020,39 @@ ApplicationWindow {
                         font.pixelSize: theme.tiny
                         font.family: theme.mono
                     }
+                    BarButton {
+                        visible: root.panelDerecho === "historia" && root.rutaDisco !== ""
+                        anchors.right: parent.right
+                        anchors.rightMargin: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        iconName: "refresh"
+                        tip: "Volver a leer la historia"
+                        onClicked: historiaArchivo.cargar(root.rutaDisco, true)
+                    }
+                }
+
+                HistoriaPanel {
+                    id: historiaPanel
+                    visible: !root._panelDepuracion && root.panelDerecho === "historia"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    historia: historiaArchivo
+                    pane: root._activePane()
+                    ruta: root.rutaDisco
+                    funcion: root._funcionActual
+                    onAbrir: function(commit, modo) {
+                        var p = root._activePane();
+                        if (p) p.abrirComparacion(commit, modo, modo === "local" ? p.currentLine : 0);
+                    }
+                    onRestaurar: function(commit) {
+                        var p = root._activePane();
+                        if (p) p.abrirComparacion(commit, "ahora", 0, true);
+                    }
                 }
 
                 ListView {
                     id: outline
-                    visible: !root._panelDepuracion
+                    visible: !root._panelDepuracion && root.panelDerecho === "esquema"
                     Layout.topMargin: theme.space_1
                     boundsBehavior: Flickable.StopAtBounds
                     flickDeceleration: 3000

@@ -71,6 +71,14 @@ def _deducidas(graph, path: str) -> int:
             + sum((u, path) in graph.probables for u in graph.used_by(path)))
 
 
+def _diagnostico(d, fuera) -> dict:
+    """Un aviso del editor para QML; `reglas` es la ruta de `chimera.reglas` (su marcador lo abre)."""
+    from ..core.analysis.reglas import ARCHIVO
+    return {"line": d.line, "kinds": list(d.kinds), "message": d.message, "seguro": d.seguro,
+            "col": d.col, "largo": d.largo, "destino": fuera(d.destino) if d.destino else "",
+            "regla": d.regla, "reglas": fuera(ARCHIVO)}
+
+
 def _lang_icon_url(lang: str) -> str:
     """La dirección del logo de un lenguaje, o `""` si no hay.
 
@@ -3034,11 +3042,24 @@ class Bridge(QObject):
         """Violaciones de capas y ciclos que salen de `path`, con su línea
         —el margen del editor, para no tener que abrir Capas/Ciclos aparte
         a mirar si lo que se acaba de escribir rompe algo—."""
-        view, rel, _fuera = self._en_indice(path)
+        view, rel, fuera = self._en_indice(path)
         if view is None or not rel:
             return []
-        return [{"line": d.line, "kinds": list(d.kinds), "message": d.message}
-                for d in view.file_diagnostics(rel)]
+        return [_diagnostico(d, fuera) for d in view.file_diagnostics(rel)]
+
+    @Slot(str, str, result="QVariantList")
+    def diagnosticosEnVivo(self, path: str, texto: str) -> list:
+        """Los avisos del TEXTO del editor (capas, ciclos, `chimera.reglas`), resueltos al momento:
+        un `#include` que rompe algo se marca al escribirlo, sin guardar ni reindexar."""
+        view, rel, fuera = self._en_indice(path)
+        if view is None or not rel:
+            return []
+        try:
+            return [_diagnostico(d, fuera) for d in view.diagnosticos_en_vivo(rel, texto)]
+        except Exception:  # noqa: BLE001 — un aviso que falla no puede tumbar el editor
+            import traceback
+            traceback.print_exc()
+            return []
 
     @Slot(str, result="QVariantList")
     def projectDiagnostics(self) -> list:
@@ -3048,7 +3069,8 @@ class Bridge(QObject):
         if view is None:
             return []
         return [{"path": d.path, "line": d.line, "kinds": list(d.kinds),
-                 "message": d.message} for d in view.project_diagnostics()]
+                 "message": d.message, "seguro": d.seguro, "regla": d.regla}
+                for d in view.project_diagnostics()]
 
     @Slot(str, str, result="QVariantList")
     def possibleMethodUses(self, classPath: str, methodName: str) -> list:

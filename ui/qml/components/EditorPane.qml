@@ -239,26 +239,47 @@ Item {
         }
     }
 
-    // ── margen: violaciones de capas y ciclos ────────────────────────────
-    // Sale de `app.fileDiagnostics` —el índice ya construido—, y se pide al
-    // ABRIR y al GUARDAR, nunca en cada tecla. Entre medias el margen enseña
-    // el estado del último guardado, no el del buffer a medio escribir — la
-    // única foto que tiene sentido: `fileDiagnostics` localiza la línea
-    // BUSCANDO TEXTO en el archivo del disco, así que preguntarle sobre un
-    // buffer que ha movido líneas por encima daría un número que ya no
-    // corresponde a nada.
+    // ── margen: reglas, capas y ciclos ───────────────────────────────────
+    // Sale del TEXTO del editor (`app.diagnosticosEnVivo`): los imports se leen
+    // con su línea y columna y se resuelven con el mismo resolver del índice, así
+    // que un `#include` que rompe `chimera.reglas`, va contra las capas o
+    // cerraría un ciclo se marca al escribirlo, sin guardar. Antes salía del
+    // índice y sólo al abrir y guardar: lo recién escrito no avisaba hasta el
+    // siguiente reindexado. Sólo en la pestaña activa y 600 ms tras teclear.
     //
     // Git va aparte (`gitMarks`, más abajo). La franja de antes lanzaba un
     // `git diff` en cada apertura y guardado (275 ms en `MainWindow.cpp`);
     // ahora `git show HEAD:` se lee una vez por commit y lo demás es comparar
     // en memoria, sólo en la pestaña activa y 400 ms después de escribir.
-    property var diagnostics: []      //: [{line, kinds, message}]
+    //: [{line, kinds, message, seguro, col, largo, destino, regla, reglas}]
+    property var diagnostics: []
 
     function refreshDiagnostics() {
         pane.refrescarLentes();
+        pane.refrescarAvisos();
+    }
+    function refrescarAvisos() {
         if (!pane.path || pane.untitled || pane.esImagen) { pane.diagnostics = []; return; }
         // Con la ruta en disco: una pestaña de otro proyecto pregunta a SU índice.
-        pane.diagnostics = app.fileDiagnostics(pane.diskPath);
+        pane.diagnostics = app.diagnosticosEnVivo(pane.diskPath, editor.text);
+    }
+    Timer {
+        id: avisosTimer
+        interval: 600
+        onTriggered: pane.refrescarAvisos()
+    }
+    //: El aviso que manda en una línea: regla, luego capas, luego ciclo (su forma y su color).
+    function _avisoPrincipal(d) {
+        return d.kinds.indexOf("regla") >= 0 ? "regla" : d.kinds.indexOf("capa") >= 0 ? "capa" : "ciclo";
+    }
+    function _colorAviso(d) {
+        var k = pane._avisoPrincipal(d);
+        return k === "regla" ? theme.danger : k === "capa" ? theme.warning : theme.info;
+    }
+    //: Un clic en el aviso: la regla rota en `chimera.reglas`, o el archivo al que apunta.
+    function abrirAviso(d) {
+        if (d.regla > 0) pane.openRequested(d.reglas, d.regla);
+        else if (d.destino) pane.openRequested(d.destino, 1);
     }
 
     //: Quién usa cada declaración de este archivo, según el índice: [{line, name, col, tabs, chars, count, files}].
@@ -278,6 +299,156 @@ Item {
         id: lentesTimer
         interval: 700
         onTriggered: pane.refrescarLentes()
+    }
+
+    // ── historia: otra versión encima del texto y quién escribió cada línea ──
+    //: El `HistoriaArchivo` de la ventana (uno para todas las pestañas).
+    property var historia: null
+    //: La comparación abierta encima del texto, o null: {modo, commit, pedido, listo, resumen,
+    //: cargando, completo, deshechos, lineaFoco, restaurar}. Sólo lo pequeño: las filas y los
+    //: bloques se quedan en `historia` (pedido `listo`), porque una propiedad `var` los copiaba
+    //: enteros en cada reasignación. Es de la pestaña: al volver a ella sigue ahí.
+    property var comparacion: null
+    readonly property bool comparando: pane.comparacion !== null
+    signal historiaPedida(var commit, int lineaOrigen)
+
+    //: `modo`: «commit» (qué cambió), «ahora» (esa versión frente a esto) o «local» (lo sin confirmar).
+    //: Con `restaurar`, en cuanto llega la comparación se aplica entera (y se ve que quedó igual).
+    function abrirComparacion(commit, modo, lineaFoco, restaurar) {
+        if (!pane.historia || pane.untitled || pane.esImagen || !pane.path) return;
+        var previa = pane.comparacion;
+        pane.gitPeek = null;
+        // Lo de antes sigue delante (con una raya de «recalculando») hasta que llega lo nuevo.
+        pane.comparacion = {modo: modo, commit: commit || null, pedido: 0,
+                            listo: previa ? previa.listo : 0, resumen: previa ? previa.resumen : null,
+                            cargando: true, completo: previa ? previa.completo : false, deshechos: ({}),
+                            lineaFoco: lineaFoco || 0, restaurar: restaurar === true};
+        pane._pedirComparacion();
+    }
+    //: [cabecera, última] del bloque que abre `linea` (una función, por su sangría), o [].
+    function rangoDe(linea) { return tools.foldRange(linea); }
+    function _pedirComparacion() {
+        var c = pane.comparacion;
+        if (!c) return;
+        var pedido = pane.historia.pedirDiferencias(pane.diskPath, c.commit || ({}), c.modo, editor.text, c.completo);
+        pane.comparacion = Object.assign({}, c, {pedido: pedido, cargando: true});
+    }
+    function cerrarComparacion() {
+        pane.comparacion = null;
+        editor.forceActiveFocus();
+    }
+    Connections {
+        target: pane.historia
+        function onDiferenciasListas(pedido, resumen) {
+            var c = pane.comparacion;
+            if (!c || c.pedido !== pedido) return;
+            pane.comparacion = Object.assign({}, c, {resumen: resumen, listo: pedido, cargando: false,
+                                                     restaurar: false});
+            if (c.restaurar && resumen.estado === "ok" && !resumen.iguales) pane.restaurarComparacion();
+        }
+        function onAutoriaLista(ruta) {
+            if (ruta === pane.diskPath && pane.isActive) pane.refrescarAutoria();
+        }
+    }
+    //: El botón de un bloque. En «commit» se busca dónde está HOY lo que hizo ese commit
+    //: (puede haberse movido); en los otros dos, el bloque ya está en líneas del editor.
+    function aplicarBloque(k) {
+        var c = pane.comparacion;
+        if (!c || !c.listo) return;
+        var cambio;
+        if (c.modo === "commit") {
+            cambio = pane.historia.ubicarCambio(c.listo, k, editor.text);
+            if (!cambio.ok) {
+                pane.notify("Ese trozo ya no está como lo dejó el commit: míralo «Frente a lo mío» y tráelo de ahí");
+                return;
+            }
+        } else {
+            var b = pane.historia.bloque(c.listo, k);
+            if (b.k === undefined) return;
+            cambio = {linea: b.b0, cuantas: b.nb, texto: b.antes, nuevas: b.na};
+        }
+        pane._aplicarCambios([cambio]);
+        if (c.modo === "commit") {
+            var hechos = Object.assign({}, c.deshechos);
+            hechos[k] = true;
+            pane.comparacion = Object.assign({}, c, {deshechos: hechos});
+        } else {
+            pane._pedirComparacion();
+        }
+        pane.notify("Hecho, sin guardar  ·  Ctrl+Z lo devuelve");
+    }
+    function restaurarComparacion() {
+        var c = pane.comparacion;
+        if (!c || !c.listo) return;
+        pane._aplicarCambios(pane.historia.cambiosParaRestaurar(c.listo));
+        pane.notify((c.modo === "local" ? "Como en el último commit" : "Como en " + c.commit.corto)
+                    + ", sin guardar  ·  Ctrl+Z lo devuelve");
+        pane._pedirComparacion();
+    }
+    //: Todo en un paso de deshacer (`EditorTools.reemplazarLineas`), con lo plegado abierto.
+    function _aplicarCambios(cambios) {
+        if (!cambios || cambios.length === 0) return;
+        pane.clearCursors();
+        if (pane._hidden > 0) { tools.unfoldAll(); pane._remaquetar(); }
+        var pos = tools.reemplazarLineas(cambios);
+        if (pos >= 0) editor.cursorPosition = Math.min(pos, editor.length);
+        pane.refreshGit();
+    }
+    //: Ctrl+Z sin salir de la comparación: deshace en el editor y vuelve a comparar.
+    function deshacerDesdeComparacion() {
+        if (!editor.canUndo) return;
+        editor.undo();
+        pane.refreshGit();
+        var c = pane.comparacion;
+        if (c && c.modo !== "commit") pane._pedirComparacion();
+        else if (c) pane.comparacion = Object.assign({}, c, {deshechos: ({})});
+    }
+
+    //: Quién escribió la línea del cursor ({} mientras no se sabe). Sale del `git blame` de HEAD
+    //: cruzado con las marcas de git del margen: lo escrito sin confirmar no tiene autor.
+    property bool autoriaVisible: true
+    property var autoria: ({})
+    property int _lineaAutoria: 0
+    property real _autoriaX: 0
+    onAutoriaVisibleChanged: pane.refrescarAutoria()
+    onCurrentLineChanged: {
+        if (pane.autoria.estado !== undefined) pane.autoria = ({});
+        if (pane.isActive && pane.autoriaVisible) autoriaTimer.restart();
+    }
+    Timer {
+        id: autoriaTimer
+        //: Más que el de git (400 ms): así las marcas que se cruzan ya son las del texto de ahora.
+        interval: 450
+        onTriggered: pane.refrescarAutoria()
+    }
+    TextMetrics {
+        id: autoriaMedida
+        font.pixelSize: Math.max(10, pane.fontPx - 2)
+        font.family: theme.ui
+    }
+    function refrescarAutoria() {
+        if (!pane.historia || !pane.autoriaVisible || !pane.isActive || pane.untitled || pane.esImagen
+                || !pane.path || pane.loadError) {
+            pane.autoria = ({});
+            return;
+        }
+        var linea = pane.currentLine;
+        var datos = pane.historia.autoriaDe(pane.diskPath, linea, pane.gitMarks);
+        if (!datos || datos.estado !== "ok") { pane.autoria = ({}); return; }
+        // Al final de la línea; si lleva la lente «usado en N», detrás de ella.
+        var fila = tools.rows(pane.currentRow, 1);
+        if (!fila.length) { pane.autoria = ({}); return; }
+        var x = editor.positionToRectangle(fila[0].end).x + 28;
+        for (var i = 0; i < pane.lentes.length; i++) {
+            if (pane.lentes[i].line === linea) {
+                autoriaMedida.text = "usado en " + pane.lentes[i].count + (pane.lentes[i].count === 1 ? " archivo" : " archivos");
+                x += autoriaMedida.advanceWidth + 22;
+                break;
+            }
+        }
+        pane._autoriaX = x;
+        pane._lineaAutoria = linea;
+        pane.autoria = datos;
     }
 
     // Si un reindexado llegó mientras esta pestaña NO se veía, se anota y
@@ -305,6 +476,7 @@ Item {
 
     onIsActiveChanged: {
         if (!pane.isActive) return;
+        autoriaTimer.restart();
         if (pane._diagnosticsStale) {
             pane._diagnosticsStale = false;
             pane.refreshDiagnostics();
@@ -388,8 +560,12 @@ Item {
         pane.diskStamp = app.fileStamp(pane.diskPath);
     }
 
-    function undo() { editor.undo(); }
-    function redo() { editor.redo(); }
+    //: Con una comparación delante, deshacer también la vuelve a calcular (si no, enseñaría lo de antes).
+    function undo() { if (pane.comparando) pane.deshacerDesdeComparacion(); else editor.undo(); }
+    function redo() {
+        editor.redo();
+        if (pane.comparando) { pane.refreshGit(); if (pane.comparacion.modo !== "commit") pane._pedirComparacion(); }
+    }
     function focusEditor() { editor.forceActiveFocus(); }
 
     // Vuelve a leer el archivo del disco y sustituye el texto — para cuando
@@ -1729,17 +1905,18 @@ Item {
                 Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
             }
 
-            // El aviso de capas/ciclos: un triángulo si rompe el orden de
-            // capas, un rombo si es parte de un ciclo —los mismos dos
-            // colores que ya usa el resto de la ventana para lo mismo—,
-            // con el porqué exacto en la propia burbuja al pasar por
-            // encima, para no tener que abrir Capas/Ciclos a comprobarlo.
+            // El aviso: un cuadrado si rompe `chimera.reglas`, un triángulo si
+            // va contra las capas, un rombo si es parte de un ciclo —los
+            // colores del resto de la ventana para lo mismo—, HUECO si la
+            // flecha es deducida (el proyecto no confirma adónde apunta, como
+            // los trazos del mapa). El porqué, en la burbuja; un clic abre la
+            // regla rota o el archivo al que apunta.
             Repeater {
                 model: pane.diagnostics
                 delegate: Item {
                     id: diagMarker
                     required property var modelData
-                    readonly property bool _cycle: modelData.kinds.indexOf("ciclo") >= 0
+                    readonly property string _tipo: pane._avisoPrincipal(modelData)
                     x: 2
                     y: pane._yForLine(modelData.line)
                     width: 8
@@ -1747,19 +1924,26 @@ Item {
 
                     Text {
                         anchors.centerIn: parent
-                        text: diagMarker._cycle ? "◆" : "▲"
+                        text: diagMarker._tipo === "regla" ? (diagMarker.modelData.seguro ? "■" : "□")
+                            : diagMarker._tipo === "capa" ? (diagMarker.modelData.seguro ? "▲" : "△")
+                            : (diagMarker.modelData.seguro ? "◆" : "◇")
                         font.pixelSize: 8
-                        color: diagMarker._cycle ? theme.info : theme.warning
+                        color: pane._colorAviso(diagMarker.modelData)
+                        opacity: diagMarker.modelData.seguro ? 1.0 : 0.75
                     }
                     MouseArea {
                         id: diagHover
                         anchors.fill: parent
                         anchors.margins: -3
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pane.abrirAviso(diagMarker.modelData)
                     }
                     ToolTip.visible: diagHover.containsMouse
                     ToolTip.delay: 300
                     ToolTip.text: diagMarker.modelData.message
+                                  + (diagMarker.modelData.regla > 0 ? "\nClic: abrir la regla"
+                                     : diagMarker.modelData.destino ? "\nClic: abrir el archivo" : "")
                 }
             }
 
@@ -2206,6 +2390,9 @@ Item {
                     minimapSyncTimer.restart();
                     guidesTimer.restart();
                     gitTimer.restart();
+                    if (pane.isActive) avisosTimer.restart();
+                    if (pane.autoria.estado !== undefined) pane.autoria = ({});
+                    if (pane.isActive && pane.autoriaVisible) autoriaTimer.restart();
                     if (pane.autosaveEnabled) autosaveTimer.restart();
                     if (!pane._moviendoCursores && pane.extraCursors.length > 0) pane.extraCursors = [];
                     if (pane.gitPeek !== null) pane.gitPeek = null;
@@ -2547,6 +2734,65 @@ Item {
                 }
             }
 
+            // El subrayado del aviso bajo lo escrito —el nombre del import—: ondulado si es seguro,
+            // a trazos si es deducido, del color de su marca. La caja ocupa el renglón entero para que
+            // pasar el ratón enseñe el porqué; `HoverHandler` no se queda los clics, que siguen al texto.
+            Repeater {
+                model: pane.diagnostics
+                delegate: Item {
+                    id: onda
+                    required property var modelData
+                    readonly property int fila: { pane._foldRevision; return pane._rowOf(modelData.line); }
+                    readonly property bool aLaVista: modelData.col >= 0 && modelData.largo > 0
+                        && (pane._hidden === 0 || tools.lineOfRow(fila) === modelData.line)
+                    readonly property rect desde: {
+                        pane._foldRevision; pane.lineHeight;
+                        return editor.positionToRectangle(pane._offsetOfLine(modelData.line) + modelData.col);
+                    }
+                    readonly property rect hasta: {
+                        pane._foldRevision; pane.lineHeight;
+                        return editor.positionToRectangle(pane._offsetOfLine(modelData.line)
+                                                          + modelData.col + modelData.largo);
+                    }
+                    readonly property color tinta: pane._colorAviso(modelData)
+                    visible: aLaVista && pane.path !== "" && hasta.x > desde.x
+                    x: editor.x + desde.x
+                    y: editor.y + pane._rowTop(fila)
+                    width: hasta.x - desde.x
+                    height: pane.lineHeight
+                    Canvas {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 4
+                        onWidthChanged: requestPaint()
+                        onPaint: {
+                            var ctx = getContext("2d");
+                            ctx.reset();
+                            ctx.strokeStyle = onda.tinta;
+                            ctx.lineWidth = 1;
+                            ctx.globalAlpha = onda.modelData.seguro ? 0.95 : 0.7;
+                            ctx.beginPath();
+                            if (onda.modelData.seguro) {
+                                ctx.moveTo(0, 3);
+                                for (var x = 2; x <= width + 2; x += 2)
+                                    ctx.lineTo(x, (x / 2) % 2 === 0 ? 3 : 0.5);
+                            } else {
+                                for (var d = 0; d < width; d += 5) {
+                                    ctx.moveTo(d, 2.5);
+                                    ctx.lineTo(Math.min(width, d + 3), 2.5);
+                                }
+                            }
+                            ctx.stroke();
+                        }
+                    }
+                    HoverHandler { id: ondaHover }
+                    ToolTip.visible: ondaHover.hovered
+                    ToolTip.delay: 350
+                    ToolTip.text: onda.modelData.message
+                }
+            }
+
             // «usado en N archivos» al final de cada declaración que otros usan: se sabe
             // qué se rompe antes de tocarla. Un clic abre cada uso (lo mismo que Mayús+F12).
             Repeater {
@@ -2602,6 +2848,56 @@ Item {
                     ToolTip.text: "«" + modelData.name + "» lo usan: " + modelData.files.join(", ")
                                   + (modelData.count > modelData.files.length ? "…" : "")
                                   + "\nClic: cada uso, línea a línea  (Mayús+F12)"
+                }
+            }
+
+            // Quién escribió la línea del cursor, al final y en tenue: el porqué de una línea
+            // está en su commit, y un clic lo abre en esa misma línea. No sale al seleccionar
+            // (se lee lo seleccionado) ni mientras se escribe (vuelve en la pausa).
+            Item {
+                id: autoriaEtiqueta
+                readonly property var a: pane.autoria
+                visible: a.estado === "ok" && pane._lineaAutoria === pane.currentLine && pane.isActive
+                         && editor.selectionStart === editor.selectionEnd && pane.path !== ""
+                x: editor.x + pane._autoriaX
+                y: editor.y + pane._rowTop(pane.currentRow) + Math.round((pane.lineHeight - height) / 2)
+                width: autoriaTexto.implicitWidth
+                height: autoriaTexto.implicitHeight
+                Text {
+                    id: autoriaTexto
+                    text: {
+                        var a = autoriaEtiqueta.a;
+                        if (a.estado !== "ok") return "";
+                        if (a.sinConfirmar) return "Sin confirmar";
+                        var asunto = a.asunto.length > 64 ? a.asunto.substring(0, 63) + "…" : a.asunto;
+                        return (a.tuyo ? "Tú" : a.autor) + ", " + a.cuando + "  ·  " + asunto;
+                    }
+                    color: autoriaMouse.containsMouse ? theme.ink : theme.ink_faint
+                    opacity: autoriaMouse.containsMouse ? 1 : 0.7
+                    font.pixelSize: Math.max(10, pane.fontPx - 2)
+                    font.family: theme.ui
+                    font.underline: autoriaMouse.containsMouse
+                }
+                MouseArea {
+                    id: autoriaMouse
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        var a = autoriaEtiqueta.a;
+                        if (a.sinConfirmar) pane.abrirComparacion(null, "local", pane.currentLine);
+                        else pane.historiaPedida(a, a.lineaOrigen || 0);
+                    }
+                }
+                ToolTip.visible: autoriaMouse.containsMouse
+                ToolTip.delay: 400
+                ToolTip.text: {
+                    var a = autoriaEtiqueta.a;
+                    if (a.estado !== "ok") return "";
+                    if (a.sinConfirmar) return "Esta línea aún no está en ningún commit.\nClic: ver todo lo sin confirmar";
+                    return a.corto + "  ·  " + a.autor + "  ·  " + a.fechaLarga + "\n" + a.asunto
+                           + "\n\nClic: qué cambió en ese commit, en esta línea";
                 }
             }
 
@@ -3092,6 +3388,41 @@ Item {
                     enabled: pane._findPositions.length > 0
                     onClicked: pane.replaceAll(replaceField.text)
                 }
+            }
+        }
+    }
+
+    //: Otra versión del archivo, encima del texto (que sigue debajo, intacto y editable al volver).
+    Loader {
+        id: comparacionLoader
+        anchors.fill: parent
+        z: 90
+        active: pane.comparando
+        onLoaded: item.forceActiveFocus()
+        sourceComponent: Component {
+            DiffVista {
+                historia: pane.historia
+                comparacion: pane.comparacion
+                fontFamily: pane.fontFamily
+                fontPx: pane.fontPx
+                language: pane.language
+                conditionalColor: pane.conditionalColor
+                keywordColorValue: pane.keywordColorValue
+                commentColorValue: pane.commentColorValue
+                stringColorValue: pane.stringColorValue
+                numberColorValue: pane.numberColorValue
+                functionColorValue: pane.functionColorValue
+                decoratorColorValue: pane.decoratorColorValue
+                onCerrar: pane.cerrarComparacion()
+                onCambiarModo: function(modo) { pane.abrirComparacion(pane.comparacion.commit, modo, 0); }
+                onAlternarCompleto: {
+                    pane.comparacion = Object.assign({}, pane.comparacion, {completo: !pane.comparacion.completo});
+                    pane._pedirComparacion();
+                }
+                onAplicar: function(k) { pane.aplicarBloque(k); }
+                onRestaurarTodo: pane.restaurarComparacion()
+                onIrALinea: function(linea) { pane.cerrarComparacion(); pane.jumpTo(linea); }
+                onDeshacer: pane.deshacerDesdeComparacion()
             }
         }
     }

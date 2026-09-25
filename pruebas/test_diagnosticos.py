@@ -102,6 +102,81 @@ class Diagnosticos(ProyectoTemporal):
         self.assertEqual(proyecto, con_avisos)
 
 
+class EnVivo(ProyectoTemporal):
+    """Los avisos del texto del EDITOR, sin guardar: `motor` está por debajo de `vista` (la vista
+    usa el motor) y `chimera.reglas` prohíbe que el motor tire de la vista o de `q`."""
+
+    archivos = {
+        "chimera.reglas": "motor !-> vista\na !-> q\n",
+        "motor/__init__.py": "",
+        "motor/a.py": "X = 1\n",
+        "motor/b.py": "from motor import a\n",
+        "vista/__init__.py": "",
+        "vista/v.py": "from motor import a\nfrom motor import b\n",
+        "vista/w.py": "Y = 2\n",
+        "app/main.py": "from vista import v\nfrom vista import w\n",
+        "a/b/c.cpp": "int c;\n",
+        "q/x.h": "#pragma once\n",
+    }
+
+    def avisos(self, path: str, texto: str):
+        return self.vista.diagnosticos_en_vivo(path, texto)
+
+    def test_lo_recien_escrito_avisa_sin_guardar(self):
+        texto = "from motor import a\nfrom vista import v\n"
+        [aviso] = self.avisos("motor/b.py", texto)
+        self.assertEqual(aviso.line, 2)
+        self.assertEqual(aviso.kinds, ("regla", "capa", "ciclo"))
+        self.assertIn("motor !-> vista", aviso.message)
+        self.assertIn("cierra un ciclo", aviso.message)          # v ya depende de b
+        self.assertTrue(aviso.seguro)
+        self.assertEqual(aviso.destino, "vista/v.py")
+        self.assertEqual(aviso.regla, 1)
+        # El subrayado cae sobre lo escrito: del módulo al nombre importado.
+        self.assertEqual(texto.splitlines()[1][aviso.col:aviso.col + aviso.largo], "vista import v")
+        self.assertEqual(self.avisos("motor/b.py", "from motor import a\n"), [])
+
+    def test_la_linea_es_la_del_texto_de_ahora(self):
+        [aviso] = self.avisos("motor/b.py", "\n\n\nfrom vista import v\n")
+        self.assertEqual(aviso.line, 4)
+
+    def test_sin_ciclo_si_el_destino_no_depende_de_mi(self):
+        [aviso] = self.avisos("motor/a.py", "from vista import w\n")
+        self.assertEqual(aviso.kinds, ("regla", "capa"))
+
+    def test_una_flecha_deducida_avisa_en_suave(self):
+        # `../zzz/x.h` no está junto a quien lo incluye: sólo se parece por el nombre.
+        [aviso] = self.avisos("a/b/c.cpp", '#include "../zzz/x.h"\n')
+        self.assertEqual(aviso.kinds[0], "regla")
+        self.assertFalse(aviso.seguro)
+        self.assertIn("deducida", aviso.message)
+
+    def test_cambiar_las_reglas_se_nota_sin_reindexar(self):
+        import os
+        archivo = self.carpeta / "chimera.reglas"
+        original = archivo.read_text(encoding="utf-8")
+        try:
+            archivo.write_text("a !-> q\n", encoding="utf-8")
+            sello = archivo.stat().st_mtime_ns + 10_000_000
+            os.utime(archivo, ns=(sello, sello))
+            [aviso] = self.avisos("motor/b.py", "from vista import v\n")
+            self.assertNotIn("regla", aviso.kinds)
+        finally:
+            archivo.write_text(original, encoding="utf-8")
+            sello = archivo.stat().st_mtime_ns + 20_000_000
+            os.utime(archivo, ns=(sello, sello))
+
+    def test_el_panel_del_proyecto_tambien_dice_reglas(self):
+        proyecto = self.vista.project_diagnostics()
+        self.assertFalse(any(d.path.startswith("motor/") for d in proyecto))   # en disco no hay nada roto
+
+    def test_los_imports_con_su_sitio(self):
+        from chimera.core.scan.scanner import imports_con_posicion
+        self.assertEqual(imports_con_posicion('#include "UI/Theme.hpp"\n  #include <x/y.h>\n', ".cpp"),
+                         [("UI/Theme.hpp", 1, 10, 12), ("x/y.h", 2, 12, 5)])
+        self.assertIn((".modelo.B", 1, 5, 19), imports_con_posicion("from .modelo import A, B as C\n", ".py"))
+
+
 class CambiosDeGit(unittest.TestCase):
 
     def test_una_carpeta_sin_git_no_revienta(self):

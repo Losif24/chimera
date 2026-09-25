@@ -52,6 +52,25 @@ def leer(raiz: Path) -> tuple[list[Regla], list[str]]:
     return analizar(texto)
 
 
+def de_la_vista(view) -> list[Regla]:
+    """Las reglas del proyecto de `view`, releídas sólo si `chimera.reglas` cambió en disco:
+    editarlas en CODE y guardar se nota en el acto, sin reindexar."""
+    raiz = getattr(view, "root", None)
+    if not raiz:
+        return []
+    archivo = Path(raiz) / ARCHIVO
+    try:
+        sello = archivo.stat().st_mtime_ns
+    except OSError:
+        sello = None
+    guardado = view.__dict__.get("_reglas_leidas")
+    if guardado is not None and guardado[0] == sello:
+        return guardado[1]
+    reglas = leer(raiz)[0] if sello is not None else []
+    view.__dict__["_reglas_leidas"] = (sello, reglas)
+    return reglas
+
+
 def analizar(texto: str) -> tuple[list[Regla], list[str]]:
     reglas: list[Regla] = []
     malas: list[str] = []

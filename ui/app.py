@@ -38,6 +38,7 @@ from . import depuracion  # noqa: F401
 from . import edicion  # noqa: F401
 from . import graphitem  # noqa: F401
 from . import highlighter  # noqa: F401
+from . import historia  # noqa: F401
 from . import terminal  # noqa: F401
 
 QML_DIR = Path(__file__).resolve().parent / "qml"

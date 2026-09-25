@@ -592,6 +592,73 @@ class EditorTools(QObject):
         cursor.endEditBlock()
         return inicio
 
+    # ── la historia: traer bloques de otra versión ──────────────────────────
+    @Slot("QVariantList", result=int)
+    def reemplazarLineas(self, cambios) -> int:
+        """Cada cambio {linea (desde 1), cuantas, texto, nuevas} cambia `cuantas` líneas enteras
+        por las `nuevas` líneas de `texto` (con `cuantas` 0, las mete ANTES de `linea`; con
+        `nuevas` 0, las quita). `nuevas` va aparte porque `texto` vacío es también UNA línea
+        vacía. De abajo arriba —los números de los de arriba siguen valiendo— y en UN paso de
+        deshacer: restaurar una versión entera se deshace con un solo Ctrl+Z.
+        Devuelve dónde empieza el de más arriba (-1 si ninguno cuadra)."""
+        doc = self._doc
+        if doc is None or not cambios:
+            return -1
+        orden, salto = [], None
+        for c in cambios:
+            if c.get("salto") is not None and c.get("linea") is None:
+                salto = bool(c["salto"])            # {salto}: que termine (o no) en salto de línea
+                continue
+            texto = str(c.get("texto", ""))
+            nuevas = int(c["nuevas"]) if c.get("nuevas") is not None else (texto.count("\n") + 1 if texto else 0)
+            orden.append((int(c.get("linea", 0)), int(c.get("cuantas", 0)), texto, nuevas))
+        orden.sort(key=lambda c: c[0], reverse=True)
+        vacio = doc.characterCount() <= 1
+        cursor = QTextCursor(doc)
+        cursor.beginEditBlock()
+        primero = -1
+        for linea, cuantas, texto, nuevas in orden:
+            if linea < 1 or (cuantas == 0 and nuevas == 0):
+                continue
+            if cuantas > 0:
+                ini, fin_b = doc.findBlockByNumber(linea - 1), doc.findBlockByNumber(linea + cuantas - 2)
+                if not ini.isValid() or not fin_b.isValid():
+                    continue
+                inicio, fin, nuevo = ini.position(), fin_b.position() + fin_b.length() - 1, texto
+                if nuevas == 0:                  # quitar líneas enteras: también su salto
+                    if fin_b.next().isValid():
+                        fin = fin_b.next().position()
+                    elif inicio > 0:
+                        inicio -= 1
+            elif vacio:
+                inicio = fin = 0
+                nuevo = texto
+            elif linea <= doc.blockCount():
+                inicio = fin = doc.findBlockByNumber(linea - 1).position()
+                nuevo = texto + "\n"
+            else:                                # detrás de la última línea (sin salto final)
+                ultimo = doc.lastBlock()
+                inicio = fin = ultimo.position() + ultimo.length() - 1
+                nuevo = "\n" + texto
+            cursor.setPosition(inicio)
+            cursor.setPosition(fin, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(nuevo)
+            primero = inicio
+        # {salto}: la comparación sabe cómo terminaba cada lado y sólo lo manda si difieren; aquí
+        # no se adivina (mirando el documento, «acaba en salto» y «la última línea está vacía»
+        # son lo mismo), se pone o se quita el del final.
+        if salto is not None:
+            ultimo = doc.lastBlock()
+            if salto:
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                cursor.insertText("\n")
+            elif doc.blockCount() > 1 and ultimo.length() == 1:
+                cursor.setPosition(ultimo.position() - 1)
+                cursor.setPosition(ultimo.position(), QTextCursor.MoveMode.KeepAnchor)
+                cursor.removeSelectedText()
+        cursor.endEditBlock()
+        return primero
+
     # ── leer un bloque, no el documento ─────────────────────────────────────
     # Un enlace de QML que lee `editor.text` se evalúa en plena pulsación, y ahí
     # convertir el documento entero costaba ~150 ms por tecla en un .hpp de 4.500

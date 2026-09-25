@@ -875,9 +875,7 @@ def marcar_reglas(scene: Scene, view: ProjectView) -> Scene:
     """Las dependencias que rompen una regla de `chimera.reglas` van en rojo, como las que van
     contra las capas: el mapa y `ch comprobar` dicen lo mismo."""
     from ..core.analysis import reglas as R
-    if "_reglas" not in view.__dict__:
-        view.__dict__["_reglas"] = R.leer(view.root)[0] if getattr(view, "root", None) else []
-    reglas = view.__dict__["_reglas"]
+    reglas = R.de_la_vista(view)
     if not reglas:
         return scene
     rotas = {(i.src, i.dst) for i in R.infracciones(reglas, view.simple_edges)}

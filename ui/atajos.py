@@ -63,6 +63,7 @@ FABRICA: dict[str, tuple[str, str, list[str]]] = {
     "vista.restablecer": ("Vista", "Restablecer el zoom", ["Ctrl+0"]),
     "vista.arbol": ("Vista", "Mostrar / ocultar el árbol de archivos", ["Ctrl+B"]),
     "analisis.ver": ("Vista", "Ver en ANÁLISIS", ["Ctrl+Alt+A"]),
+    "historia.ver": ("Vista", "Historia del archivo", ["Ctrl+Alt+H"]),
 }
 
 

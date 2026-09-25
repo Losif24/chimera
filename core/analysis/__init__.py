@@ -347,6 +347,10 @@ class ProjectView:
     def project_diagnostics(self) -> list[ProjectDiagnostic]:
         return _diagnostics.project_diagnostics(self)
 
+    def diagnosticos_en_vivo(self, path: str, texto: str) -> list[Diagnostic]:
+        """Los avisos del texto que se está escribiendo (`diagnostics.en_vivo`)."""
+        return _diagnostics.en_vivo(self, path, texto)
+
     def git_line_changes(self, path: str) -> dict[int, str]:
         return _churn.git_line_changes(self.root, path)
 
