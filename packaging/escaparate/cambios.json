@@ -155,5 +155,8 @@
   ],
   "1.11.0": [
     "Mejoras en GUI de analisis"
+  ],
+  "1.12.0": [
+    "Mejoras en la UX de analisis"
   ]
 }

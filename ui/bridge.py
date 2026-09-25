@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import (Property, QObject, QPoint, QThread, QTimer, QUrl,
@@ -40,16 +41,19 @@ from ..core.scan.scanner import symbols_of_text
 from ..core.scan.walker import walk
 from ..core.store import Repository, registry
 from ..render import ColorScheme
-from ..render.layout import LAYOUTS, RESPONSIVE, concept_map, layers, neighbourhood
-from ..render.painter import (CLIPBOARD_BUDGET, CLIPBOARD_MAX_SIDE, LANG_ICONS, _LANG_ICON_DIR,
-                              render_to_image)
+from ..render.charts import evolucion
+from ..render.layout import (LAYOUTS, RESPONSIVE, concept_map, layers, marcar_probables,
+                             marcar_reglas, neighbourhood)
+from ..render.modulos import carpeta_de, es_modulo, rama_de
+from ..render.painter import (CLIPBOARD_BUDGET, CLIPBOARD_MAX_SIDE, FORMATOS_VECTOR, LANG_ICONS,
+                              _LANG_ICON_DIR, render_to_image, render_to_vector)
 from ..render.theme import ROLE_COLORS, SINTAXIS_CODE, THEME, with_alpha
 from ..report import as_markdown, as_text, reports
 from ..report.cuaderno import CuadernoRenderer
 from ..report.html import HtmlRenderer
 from ..report.ipynb import como_ipynb, nombre_archivo, texto_ipynb
 from . import archivos_proyecto as archivos
-from . import git_lineas, ipc, reemplazar
+from . import git_lineas, ipc, paleta, reemplazar
 from .models import FileListModel, role_options
 
 #: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
@@ -59,6 +63,14 @@ from .models import FileListModel, role_options
 #: panel de informes, invisibles y sin manera de llegar a ellas con el ratón.
 #: La barra pone una fila por familia (ver `GraphCanvas.qml`), así que el
 #: reparto de aquí es también el que decide que no se desborde.
+def _deducidas(graph, path: str) -> int:
+    """Cuántas flechas de este archivo (de ida o de vuelta) son deducidas y no confirmadas."""
+    if not graph.probables:
+        return 0
+    return (sum((path, d) in graph.probables for d in graph.depends_on(path))
+            + sum((u, path) in graph.probables for u in graph.used_by(path)))
+
+
 def _lang_icon_url(lang: str) -> str:
     """La dirección del logo de un lenguaje, o `""` si no hay.
 
@@ -129,7 +141,14 @@ MODES = [
     {"id": "lineas", "label": "Tamaños", "icon": "histogram", "group": "grafica",
      "hint": "Cuántos archivos hay de cada tamaño, y de qué zona son. La "
              "última columna son los que ya no se leen de una vez."},
+    {"id": "historia", "label": "Historia", "icon": "history", "group": "grafica",
+     "hint": "La arquitectura commit a commit: archivos, dependencias, grupos "
+             "enredados y lo que va contra las capas. Cada commit se calcula "
+             "una vez y queda guardado."},
 ]
+
+#: Commits que muestrea la vista Historia (los guardados no se vuelven a indexar).
+HISTORIA_COMMITS = 10
 
 TABS = [
     {"id": "resumen", "label": "Resumen", "icon": "info"},
@@ -204,6 +223,12 @@ class _IndexWorker(QObject):
 #: de verdad —el que se está tocando, aquel de donde se copia una idea y el que
 #: sirve de ejemplo— sin dejar media docena de índices agarrados.
 OPEN_PROJECTS = 3
+
+#: Desde cuántos archivos las escenas se maquetan en otro hilo (y se precalientan las demás vistas):
+#: en Qt Creator una vista tardaba hasta 1,7 s y congelaba la ventana. Por debajo, al instante y sin hilos.
+ASINCRONO_DESDE = 1500
+#: Entrar o salir de un módulo: lo que dura el acercamiento de la cámara antes de cambiar de escena.
+ENTRAR_MS = 150
 
 
 class Session(QObject):
@@ -584,6 +609,12 @@ class GraphBridge(QObject):
     modeChanged = Signal()
     historyChanged = Signal()
     statusChanged = Signal()
+    construyendoChanged = Signal()
+    #: Una escena hecha en otro hilo: (escena, generación, conservar encuadre).
+    _escenaLista = Signal(object, int, bool)
+    #: La historia, de su hilo: el progreso («3 de 10 · a1b2c3d4 …») y el resultado (fotos o error).
+    _historiaProgreso = Signal(str)
+    _historiaLista = Signal(str, object)
 
     def __init__(self, session: Session):
         super().__init__()
@@ -594,6 +625,9 @@ class GraphBridge(QObject):
         self._only_backward = False
         #: Sin pruebas, ejemplos ni documentación (`ProjectView.enfocada`).
         self._enfoque = False
+        #: La carpeta abierta en la rama por módulos: None = recién abierto (se saltan los envoltorios),
+        #: "" = la raíz pedida a mano.
+        self._rama_raiz: str | None = None
         self._role_focus = ""
         self._hops = 1
         self._selected = ""
@@ -604,6 +638,18 @@ class GraphBridge(QObject):
         self._navigating = False
         self._cache: dict[tuple, object] = {}
         self._pendiente = ""
+        #: Cada petición de dibujo sube la generación: una escena que llega tarde de otro hilo se descarta.
+        self._generacion = 0
+        self._construyendo = False
+        #: Cambia con el proyecto: el precalentamiento del anterior se para solo.
+        self._proyecto_gen = 0
+        self._escenaLista.connect(self._al_estar_lista)
+        #: La historia por proyecto (raíz → fotos, o el texto de por qué no hay), y la que se calcula.
+        self._fotos: dict[str, object] = {}
+        self._historia_en_marcha: set[str] = set()
+        self._historia_texto = ""
+        self._historiaProgreso.connect(self._al_progresar_historia)
+        self._historiaLista.connect(self._al_estar_la_historia)
 
     # ── enganche con el lienzo ──────────────────────────────────────────────
     @Slot(QObject)
@@ -628,6 +674,9 @@ class GraphBridge(QObject):
 
     def reset(self) -> None:
         self._cache.clear()
+        self._proyecto_gen += 1                     # el precalentamiento del proyecto anterior se para
+        self.__dict__["_calentar"] = True
+        self._rama_raiz = None
         self.__dict__.pop("_vacias_de", None)
         self._selected = self._anchor = self._hovered = ""
         self._history.clear()
@@ -655,6 +704,8 @@ class GraphBridge(QObject):
             return
         self._cache.clear()
         self.__dict__.pop("_vacias_de", None)
+        self._proyecto_gen += 1
+        self.__dict__["_calentar"] = True
         if self._selected and self._selected not in view.by_path:
             self._selected = ""
             self.selectionChanged.emit("")
@@ -767,11 +818,75 @@ class GraphBridge(QObject):
         self.modeChanged.emit()
         self.rebuild()
 
+    def _get_rama_raiz(self) -> str:
+        return self._rama_raiz or ""
+
+    ramaRaiz = Property(str, _get_rama_raiz, notify=modeChanged)
+
+    def _get_migas(self) -> list:
+        """Las migas de la rama por módulos: [{nombre, ruta}], del proyecto a la carpeta abierta ([] si no hay)."""
+        escena = self._item.scene if self._item is not None else None
+        if self._mode != "rama" or escena is None or not hasattr(escena, "_raiz"):
+            return []
+        migas = [{"nombre": self._session.name, "ruta": ""}]
+        partes = [p for p in (self._rama_raiz or "").split("/") if p]
+        for i, parte in enumerate(partes):
+            migas.append({"nombre": "archivos sueltos" if parte == "*" else parte,
+                          "ruta": "/".join(partes[:i + 1])})
+        return migas
+
+    ramaMigas = Property("QVariantList", _get_migas, notify=modeChanged)
+
+    def _get_resumen(self) -> str:
+        escena = self._item.scene if self._item is not None else None
+        return getattr(escena, "_resumen", "") if self._mode == "rama" else ""
+
+    ramaResumen = Property(str, _get_resumen, notify=modeChanged)
+
+    def _get_hay_deducidas(self) -> bool:
+        """Si el dibujo lleva alguna flecha a trazos: sólo entonces la leyenda la explica."""
+        escena = self._item.scene if self._item is not None else None
+        if escena is None:
+            return False
+        if not hasattr(escena, "_hay_deducidas"):
+            escena._hay_deducidas = any(link.probable for link in escena.links)
+        return escena._hay_deducidas
+
+    hayDeducidas = Property(bool, _get_hay_deducidas, notify=sceneChanged)
+
+    @Slot(str)
+    def abrirCarpeta(self, ruta: str) -> None:
+        """Entra en esa carpeta de la rama por módulos ("" = la raíz del proyecto)."""
+        ruta = ruta.strip("/")
+        if ruta == self._rama_raiz:
+            return
+        self._rama_raiz = ruta
+        self.modeChanged.emit()
+        self.rebuild(keep_view=False)
+
+    @Slot()
+    def subirNivel(self) -> None:
+        """De la carpeta abierta a la que la contiene (alejando la cámara antes de cambiar)."""
+        if not self._rama_raiz:
+            return
+        padre = self._rama_raiz.rsplit("/", 1)[0] if "/" in self._rama_raiz else ""
+        if self._item is not None:
+            self._item.alejar()
+        QTimer.singleShot(ENTRAR_MS, lambda: self.abrirCarpeta(padre))
+
+    def _entrar(self, path: str) -> None:
+        """Doble clic en un módulo: la cámara se acerca a él y, a medio camino, se entra."""
+        if self._item is not None:
+            self._item.acercar_a(path)
+        QTimer.singleShot(ENTRAR_MS, lambda: self.abrirCarpeta(carpeta_de(path)))
+
     @Slot(bool)
     def setEnfoque(self, value: bool) -> None:
         if value == self._enfoque:
             return
         self._enfoque = value
+        if not self._rama_raiz:
+            self._rama_raiz = None                   # en la raíz: se vuelven a saltar los envoltorios
         self.modeChanged.emit()
         self.rebuild(keep_view=False)
         self.statusChanged.emit()
@@ -794,7 +909,7 @@ class GraphBridge(QObject):
         if path and not self._navigating:
             self._push(path)
         if self._item is not None:
-            self._item.select(path)
+            self._item.select(self._en_escena(path))
         if self._mode == "vecindario":
             self.rebuild(keep_view=False)
         self.selectionChanged.emit(path)
@@ -802,7 +917,10 @@ class GraphBridge(QObject):
 
     @Slot(str)
     def activate(self, path: str) -> None:
-        """Doble clic: centrar el grafo en ese archivo."""
+        """Doble clic: centrar el grafo en ese archivo; en un módulo, entrar en él."""
+        if self._mode == "rama" and es_modulo(path):
+            self._entrar(path)
+            return
         self.select(path)
         if self._item is not None:
             self._item.centre_on(path)
@@ -871,51 +989,213 @@ class GraphBridge(QObject):
 
     # ── dibujar ─────────────────────────────────────────────────────────────
     @Slot()
+    def _get_construyendo(self) -> bool:
+        return self._construyendo
+
+    construyendo = Property(bool, _get_construyendo, notify=construyendoChanged)
+
+    def _estado(self, *, exportar: bool = False, modo: str | None = None) -> dict:
+        """Lo que decide la escena, copiado: así se puede maquetar en otro hilo sin leer esto a medias."""
+        modo = modo or self._mode
+        medida = None if exportar or (modo not in RESPONSIVE and modo != "vecindario") else self._medida()
+        return {"modo": modo, "por_papel": self._by_role, "solo_atras": self._only_backward,
+                "enfoque": self._enfoque, "elegido": self._selected, "saltos": self._hops,
+                "raiz": self._rama_raiz, "medida": medida}
+
     def rebuild(self, keep_view: bool = True) -> None:
         view = self._session.view
         if view is None or self._item is None:
             return
-        scene = self._scene_for(view)
-        self._item.set_scene(scene, keep_view=keep_view and
-                             self._mode != "vecindario")
-        self._item.select(self._selected)
+        estado = self._estado()
+        self._generacion += 1
+        if len(view.files) >= ASINCRONO_DESDE and self._clave(view, estado) not in self._cache:
+            # Proyecto grande y escena por hacer: se maqueta en otro hilo y la ventana sigue viva.
+            generacion = self._generacion
+            self._set_construyendo(True)
+
+            def trabajo() -> None:
+                try:
+                    escena = self._scene_for(view, estado=estado)
+                except Exception:  # noqa: BLE001 — un fallo de maquetación no tumba la ventana
+                    import traceback
+                    traceback.print_exc()
+                    escena = None
+                self._escenaLista.emit(escena, generacion, keep_view)
+
+            threading.Thread(target=trabajo, name="escena", daemon=True).start()
+            return
+        self._poner(self._scene_for(view, estado=estado), keep_view)
+
+    def _al_estar_lista(self, escena, generacion: int, keep_view: bool) -> None:
+        if generacion != self._generacion:
+            return                                  # llegó tarde: ya se pidió otra (queda en la caché)
+        self._set_construyendo(False)
+        if escena is not None and self._item is not None:
+            self._poner(escena, keep_view)
+        if self.__dict__.pop("_calentar", False):
+            self._precalentar()
+
+    def _poner(self, escena, keep_view: bool) -> None:
+        # La rama por módulos dice a qué carpeta llegó (al abrir se saltan los envoltorios).
+        raiz = getattr(escena, "_raiz", None)
+        if self._mode == "rama" and raiz is not None and raiz != self._rama_raiz:
+            self._rama_raiz = raiz
+        self._item.set_scene(escena, keep_view=keep_view and self._mode != "vecindario")
+        self._item.select(self._en_escena(self._selected))
         self._item.set_anchor(self._anchor)
         self.sceneChanged.emit()
+        if self._mode == "rama":
+            self.modeChanged.emit()                  # las migas
 
-    def _scene_for(self, view: ProjectView, *, exportar: bool = False):
-        """La escena de la vista actual, reutilizando la anterior si vale (el vecindario no se guarda).
+    def _en_escena(self, path: str) -> str:
+        """Lo que se enciende al elegir `path`: él mismo o, en la rama por módulos, el módulo que lo contiene."""
+        escena = self._item.scene if self._item is not None else None
+        if not path or escena is None or escena.node(path) is not None or not getattr(escena, "_modulos", False):
+            return path
+        carpeta = path.rsplit("/", 1)[0]
+        mejor = ""
+        for nodo in escena.nodes:
+            p = nodo.path
+            dentro = ((p.endswith("*/") and carpeta == p[:-3]) or (p.endswith("/") and path.startswith(p))
+                      or (p.startswith("fuera:") and path.startswith(p[len("fuera:"):] + "/")))
+            if dentro and len(p) > len(mejor):
+                mejor = p
+        return mejor or path
+
+    def _set_construyendo(self, valor: bool) -> None:
+        if valor != self._construyendo:
+            self._construyendo = valor
+            self.construyendoChanged.emit()
+
+    def _precalentar(self) -> None:
+        """En un proyecto grande, las demás vistas se maquetan de fondo, una tras otra: cambiar de
+        vista pasa a ser instantáneo. Se para si cambia el proyecto."""
+        view = self._session.view
+        if view is None or len(view.files) < ASINCRONO_DESDE:
+            return
+        self._proyecto_gen += 1
+        propia = self._proyecto_gen
+        estados = [self._estado(modo=m["id"]) for m in MODES
+                   if m["id"] not in (self._mode, "vecindario", "historia")]
+
+        def trabajo() -> None:
+            for estado in estados:
+                if propia != self._proyecto_gen:
+                    return
+                try:
+                    self._scene_for(view, estado=estado)
+                except Exception:  # noqa: BLE001
+                    return
+
+        threading.Thread(target=trabajo, name="precalentar", daemon=True).start()
+
+    def _clave(self, view: ProjectView, estado: dict) -> tuple:
+        vista = view.enfocada if estado["enfoque"] and view.enfocada is not None else view
+        return (estado["modo"], estado["por_papel"], estado["solo_atras"], vista.name, estado["medida"],
+                estado["enfoque"], estado["raiz"] if estado["modo"] == "rama" else "")
+
+    def _scene_for(self, view: ProjectView, *, exportar: bool = False, estado: dict | None = None):
+        """La escena de la vista pedida, reutilizando la anterior si vale (el vecindario no se guarda).
 
         Las vistas a medida se maquetan al hueco del lienzo; al exportar, a su tamaño grande de siempre."""
-        if self._enfoque and view.enfocada is not None:
+        estado = estado or self._estado(exportar=exportar)
+        modo, medida = estado["modo"], estado["medida"]
+        clave = self._clave(view, estado)
+        if estado["enfoque"] and view.enfocada is not None:
             view = view.enfocada
-        scheme = ColorScheme(view, self._by_role)
-        if self._mode == "vecindario":
-            medida = None if exportar else self._medida()
-            scene = neighbourhood(view, scheme, self._selected, self._hops, size=medida)
+        scheme = ColorScheme(view, estado["por_papel"])
+        if modo == "vecindario":
+            scene = neighbourhood(view, scheme, estado["elegido"], estado["saltos"], size=medida)
+            scene._medida = medida
+            return marcar_reglas(marcar_probables(scene, view), view)
+        if modo == "historia":
+            # No se guarda en la caché: mientras se calcula es un aviso, y dibujarla cuesta nada.
+            scene = self._historia(view, medida)
             scene._medida = medida
             return scene
 
-        medida = None if exportar or self._mode not in RESPONSIVE else self._medida()
-        key = (self._mode, self._by_role, self._only_backward, view.name, medida, self._enfoque)
-        cached = self._cache.get(key)
+        cached = self._cache.get(clave)
         if cached is not None:
             return cached
         # `capas` lleva su interruptor; un modo desconocido cae en la rama antes que en blanco.
-        if self._mode == "capas":
-            scene = layers(view, scheme, self._only_backward, size=medida)
-        elif self._mode == "rama":
-            scene = concept_map(view, scheme, vacias=self._vacias(view))
-        elif self._mode in RESPONSIVE:
-            scene = LAYOUTS[self._mode](view, scheme, size=medida)
+        if modo == "capas":
+            scene = layers(view, scheme, estado["solo_atras"], size=medida)
+        elif modo == "rama":
+            scene = self._rama(view, scheme, estado["raiz"])
+        elif modo in RESPONSIVE:
+            scene = LAYOUTS[modo](view, scheme, size=medida)
         else:
-            scene = LAYOUTS.get(self._mode, concept_map)(view, scheme)
+            scene = LAYOUTS.get(modo, concept_map)(view, scheme)
+        marcar_reglas(marcar_probables(scene, view), view)
         scene._medida = medida
+        scene.bounds()                    # medido aquí (quizá en el hilo de fondo) y no al encajar
         if medida is not None:
             # Una sola medida viva por vista: arrastrar el divisor no llena la caché.
-            for viejo in [k for k in self._cache if k[0] == self._mode and k[4] not in (None, medida)]:
-                del self._cache[viejo]
-        self._cache[key] = scene
+            for viejo in [k for k in list(self._cache) if k[0] == modo and k[4] not in (None, medida)]:
+                self._cache.pop(viejo, None)
+        self._cache[clave] = scene
         return scene
+
+    # ── la historia ─────────────────────────────────────────────────────────
+    def _historia(self, view: ProjectView, medida):
+        """La gráfica si ya está; si no, un aviso con el progreso y el cálculo en marcha de fondo."""
+        clave = str(view.root)
+        fotos = self._fotos.get(clave)
+        if isinstance(fotos, list):
+            return evolucion(fotos, view.name, size=medida,
+                             aviso="" if len(fotos) > 1 else "Hace falta más de un commit para ver una tendencia.")
+        if isinstance(fotos, str):                           # el error, dicho una vez
+            return evolucion([], view.name, size=medida, aviso=fotos)
+        self._pedir_historia(view)
+        return evolucion([], view.name, size=medida,
+                         aviso=self._historia_texto or "Leyendo el historial de git…")
+
+    def _pedir_historia(self, view: ProjectView) -> None:
+        clave = str(view.root)
+        if clave in self._historia_en_marcha:
+            return
+        self._historia_en_marcha.add(clave)
+        self._set_construyendo(True)
+        raiz = Path(view.root)
+
+        def trabajo() -> None:
+            from .. import __version__
+            from ..core import tiempo
+            from ..core.store import registry
+            try:
+                fotos = tiempo.historia(raiz, HISTORIA_COMMITS,
+                                        registry.HOME / "tiempo" / registry.slug(raiz), __version__,
+                                        log=self._historiaProgreso.emit)
+            except tiempo.ErrorDeGit:
+                fotos = "Este proyecto no tiene historial de git: no hay commits que comparar."
+            except Exception:  # noqa: BLE001 — un commit ilegible no tumba la ventana
+                import traceback
+                traceback.print_exc()
+                fotos = "No se pudo reconstruir la historia (el detalle está en la consola)."
+            self._historiaLista.emit(clave, fotos)
+
+        threading.Thread(target=trabajo, name="historia", daemon=True).start()
+
+    def _al_progresar_historia(self, texto: str) -> None:
+        self._historia_texto = texto
+        if self._mode == "historia":
+            self.rebuild(keep_view=False)
+
+    def _al_estar_la_historia(self, clave: str, fotos) -> None:
+        self._historia_en_marcha.discard(clave)
+        self._fotos[clave] = fotos
+        self._historia_texto = ""
+        self._set_construyendo(False)
+        if self._mode == "historia":
+            self.rebuild(keep_view=False)
+
+    def _rama(self, view: ProjectView, scheme: ColorScheme, raiz: str | None):
+        """La rama de siempre (todos los archivos); por módulos cuando el proyecto es grande."""
+        def clasica(vista: ProjectView):
+            if vista is view:
+                return concept_map(view, scheme, vacias=self._vacias(view))
+            return concept_map(vista, ColorScheme(vista, scheme.by_role))
+        return rama_de(view, scheme, raiz, clasica)
 
     def _vacias(self, view: ProjectView) -> list[str]:
         """Las carpetas vacías del proyecto: en la rama salen como bloques donde soltar archivos.
@@ -959,16 +1239,29 @@ class GraphBridge(QObject):
             entry = view.entry
             ciclos = "sin ciclos" if not summary.cycles else (
                 "1 ciclo" if summary.cycles == 1 else f"{summary.cycles} ciclos")
+            deducidas = len(view.graph.probables)
+            rotas = getattr(self._item.scene if self._item is not None else None, "_reglas_rotas", 0)
             return (f"{reports.num(summary.files)} archivos · {reports.num(view.graph.edge_count)} "
-                    f"dependencias · {ciclos} · arranque en {entry.name if entry else '—'}"
+                    f"dependencias"
+                    + (f" ({reports.num(deducidas)} deducidas)" if deducidas else "")
+                    + (f" · {rotas} {'rompe' if rotas == 1 else 'rompen'} chimera.reglas" if rotas else "")
+                    + f" · {ciclos} · arranque en {entry.name if entry else '—'}"
                     + (" · sin pruebas ni ejemplos" if enfocada else ""))
         row = view.by_path.get(path)
         if row is None:
+            if es_modulo(path):
+                carpeta = carpeta_de(path)
+                dentro = sum(1 for f in view.files if f.path.startswith(carpeta + "/"))
+                que = "fuera de aquí" if path.startswith("fuera:") else "módulo"
+                return f"{carpeta}   ·   {que}   ·   {reports.num(dentro)} archivos   ·   doble clic para entrar"
             return ""
+        deducidas = _deducidas(view.graph, path)
         pieces = [row.name, row.role.value, row.layer,
                   f"usado por {len(view.graph.used_by(path))}",
                   f"depende de {len(view.graph.depends_on(path))}",
                   f"{row.lines} líneas"]
+        if deducidas:
+            pieces.insert(5, f"{deducidas} deducida{'s' if deducidas > 1 else ''}")
         if self._anchor:
             pieces.append(f"anclado: {self._anchor.rsplit('/', 1)[-1]}")
         if self._history:
@@ -991,16 +1284,24 @@ class GraphBridge(QObject):
 
     @Slot(str, result=str)
     def savePng(self, folder: str) -> str:
+        return self.exportar("png", folder)
+
+    @Slot(str, str, result=str)
+    def exportar(self, formato: str, folder: str) -> str:
+        """La vista entera a `folder` en PNG, SVG o PDF; devuelve la ruta escrita o ""."""
         scene = self._export_scene()
-        if scene is None:
+        if scene is None or formato not in ("png", *FORMATOS_VECTOR):
             return ""
         target = _local_path(folder)
         if target is None:
             return ""
         if target.is_dir():
-            target = target / f"{self._session.name}_{self._mode}.png"
-        image = render_to_image(scene)
-        return str(target) if image.save(str(target)) else ""
+            target = target / f"{self._session.name}_{self._mode}.{formato}"
+        if formato == "png":
+            image = render_to_image(scene)
+            return str(target) if image.save(str(target)) else ""
+        titulo = f"{self._session.name} · {self._mode}"
+        return str(target) if render_to_vector(scene, target, formato, titulo=titulo) else ""
 
 
 # ── los informes ────────────────────────────────────────────────────────────
@@ -1586,6 +1887,10 @@ class Bridge(QObject):
     @Slot(str)
     def copyText(self, text: str) -> None:
         QGuiApplication.clipboard().setText(text)
+
+    @Slot(result=str)
+    def textoPortapapeles(self) -> str:
+        return QGuiApplication.clipboard().text()
 
     @Slot(str)
     def revealInExplorer(self, path: str) -> None:
@@ -2523,6 +2828,56 @@ class Bridge(QObject):
         hwnd = int(ventana.winId()) if ventana is not None else 0
         return self._tocar(lambda raiz: archivos.a_papelera(raiz, rel, hwnd) or "")
 
+    # ── la paleta (Ctrl+K) y los enlaces a una vista ────────────────────────
+    @Slot(str, result="QVariantList")
+    def paleta(self, consulta: str) -> list:
+        """Las filas de Ctrl+K: archivos, símbolos, carpetas, vistas, informes y órdenes."""
+        view = self.session.view
+        if view is None:
+            return paleta.buscar(consulta, vistas=MODES, informes=TABS)
+        return paleta.buscar(
+            consulta, archivos=[f.path for f in view.files],
+            simbolos=lambda q: view.repo.find_symbols(q, 20),
+            carpetas=sorted({f.folder for f in view.files if f.folder and f.folder != "(raíz)"}),
+            vistas=MODES, informes=TABS, nombre_de=view.nombre)
+
+    @Slot(result=str)
+    def enlaceVista(self) -> str:
+        """`chimera://…` con el proyecto, la vista, el elegido, los ajustes y el encuadre de ahora."""
+        grafo = self._graph
+        estado = {"vista": grafo._mode, "archivo": grafo._selected, "enfoque": grafo._enfoque,
+                  "porPapel": grafo._by_role, "carpeta": grafo._rama_raiz}
+        if grafo._mode == "vecindario":
+            estado["saltos"] = grafo._hops
+        if grafo._item is not None:
+            estado["zoom"], estado["x"], estado["y"] = grafo._item.camara()
+        return paleta.enlace(self.session.name, estado)
+
+    @Slot(str, result=str)
+    def abrirEnlace(self, texto: str) -> str:
+        """Abre la vista que guarda un enlace `chimera://`; devuelve "" o por qué no se pudo."""
+        datos = paleta.leer_enlace(texto)
+        if datos is None:
+            return "Eso no es un enlace de Chimera."
+        if datos["proyecto"] != self.session.name and not self._projects.open(datos["proyecto"]):
+            return f"No encuentro el proyecto «{datos['proyecto']}»."
+        grafo = self._graph
+        if "enfoque" in datos:
+            grafo.setEnfoque(datos["enfoque"])
+        if "porPapel" in datos:
+            grafo.setByRole(datos["porPapel"])
+        if "saltos" in datos:
+            grafo.setHops(datos["saltos"])
+        if datos.get("vista") in {m["id"] for m in MODES}:
+            grafo.setMode(datos["vista"])
+        if "carpeta" in datos:
+            grafo.abrirCarpeta(datos["carpeta"])
+        if datos.get("archivo"):
+            grafo.select(datos["archivo"])
+        if "zoom" in datos and grafo._item is not None:
+            grafo._item.poner_camara(datos["zoom"], datos.get("x", 0.0), datos.get("y", 0.0))
+        return ""
+
     @Slot(str, result=str)
     def uiPref(self, key: str) -> str:
         return str(_load_analisis_prefs().get(key, ""))
@@ -2551,6 +2906,7 @@ class Bridge(QObject):
             "doc": row.doc[:220],
             "usedBy": len(view.graph.used_by(path)),
             "dependsOn": len(view.graph.depends_on(path)),
+            "deducidas": _deducidas(view.graph, path),
             "depth": view.depths.get(path, -1),
             "inCycle": path in view.graph.cyclic_nodes,
         }
@@ -2611,7 +2967,11 @@ class Bridge(QObject):
         view = self.session.view
         if view is None:
             return []
-        out = []
+        # Una vez por índice: el explorador lo pedía en cada cambio de vista (820 ms en Qt Creator).
+        hecho = view.__dict__.get("_ciclos_qml")
+        if hecho is not None:
+            return hecho
+        out = view.__dict__["_ciclos_qml"] = []
         for cycle in view.graph.cycles:
             palabra = reports.palabra_enlace(view, cycle.members)
             edges = []

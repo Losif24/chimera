@@ -45,7 +45,8 @@ class IndexWriter:
     def write(self, files: list[FileFacts], edges: list[Edge],
               meta: dict[str, object],
               stats: dict[str, tuple[float, int]] | None = None,
-              churn: dict[str, int] | None = None) -> None:
+              churn: dict[str, int] | None = None,
+              recientes: dict[str, int] | None = None) -> None:
         """Vuelca el índice.  `stats` es la fecha y el tamaño de cada archivo.
 
         Van aquí y no dentro de los hechos porque no son un hecho DEL archivo
@@ -73,12 +74,12 @@ class IndexWriter:
             [(f.path, s.name, s.kind, s.line, s.doc, s.sig, " ".join(s.bases))
              for f in files for s in f.symbols])
         con.executemany(
-            "INSERT INTO edges VALUES (?,?,?,?,?)",
-            [(e.src, e.dst, e.kind.value, e.detail, int(e.resolved))
+            "INSERT INTO edges VALUES (?,?,?,?,?,?)",
+            [(e.src, e.dst, e.kind.value, e.detail, int(e.resolved), int(e.seguro))
              for e in edges])
         con.executemany(
-            "INSERT INTO churn VALUES (?,?)",
-            list((churn or {}).items()))
+            "INSERT INTO churn VALUES (?,?,?)",
+            [(p, n, (recientes or {}).get(p, 0)) for p, n in (churn or {}).items()])
         con.executemany(
             "INSERT INTO meta VALUES (?,?)",
             [(k, str(v)) for k, v in {

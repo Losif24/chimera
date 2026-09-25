@@ -11,7 +11,7 @@ Ventanita {
             ["← ↑ → ↓", "al archivo más cercano en esa dirección"],
             ["/  ·  Ctrl+F", "buscar; ↑↓ recorren resultados, Intro vuelve al mapa"],
             ["Alt+← / Alt+→", "atrás / adelante en lo visitado"],
-            ["1 … 7", "cambiar de vista"],
+            ["1 … 8", "cambiar de vista"],
             ["F  ·  + / −  ·  F11", "encajar, acercar/alejar, pantalla completa"],
             ["L", "cómo se lee: qué es cada color y cada línea"] ] },
         { titulo: "EL ARCHIVO ELEGIDO", teclas: [

@@ -408,6 +408,17 @@ def _histogram(p: QPainterPath) -> None:
     _rect(p, 14.9, 11, 3.6, 9.5, 1.0)
 
 
+def _history(p: QPainterPath) -> None:
+    """Una línea que pasa por cuatro commits sobre el suelo: la historia."""
+    _line(p, 3.5, 20.5, 20.5, 20.5)
+    p.moveTo(4.5, 15.5)
+    p.lineTo(9.5, 12)
+    p.lineTo(14, 14)
+    p.lineTo(19.5, 6.5)
+    for x, y in ((4.5, 15.5), (9.5, 12), (14, 14), (19.5, 6.5)):
+        _circle(p, x, y, 1.3)
+
+
 def _fit(p: QPainterPath) -> None:
     p.moveTo(3.5, 9)
     p.lineTo(3.5, 3.5)
@@ -614,7 +625,7 @@ ICONS: dict[str, Draw] = {
     "win-restore": _win_restore, "panel-left": _panel_left,
     "panel-bottom": _panel_bottom, "panel-right": _panel_right,
     "expand": _expand, "compress": _compress, "link": _link,
-    "scatter": _scatter, "share": _share, "histogram": _histogram,
+    "scatter": _scatter, "share": _share, "histogram": _histogram, "history": _history,
 }
 
 #: Los que se rellenan en vez de trazarse.  Un icono de carpeta con relleno se

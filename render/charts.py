@@ -1,16 +1,18 @@
-"""charts.py — las tres vistas que no son un grafo, con las mismas piezas de escena y sin Qt.
+"""charts.py — las vistas que no son un grafo, con las mismas piezas de escena y sin Qt.
 
 CALOR ¿qué archivo me va a doler tocar? · REPARTO ¿en qué se ha gastado el proyecto? · TAMAÑOS ¿cómo se reparten los tamaños?
+· HISTORIA ¿hacia dónde va la arquitectura?
 """
 from __future__ import annotations
 
 import math
+import zlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..core.analysis import GIANT_LINES, ProjectView
 from ..core.model import ROLE_ORDER, ZONE_ORDER
-from .scene import Frame, Label, Node, NodeShape, Scene, files_text, text_width
+from .scene import Frame, Label, Link, Node, NodeShape, Scene, files_text, text_width
 from .theme import ROLE_COLORS, THEME
 
 if TYPE_CHECKING:                       # pragma: no cover - sólo para tipos
@@ -20,12 +22,20 @@ if TYPE_CHECKING:                       # pragma: no cover - sólo para tipos
 PLOT_W = 1180.0
 PLOT_H = 620.0
 
-#: Diámetro de un punto del mapa de calor y paso de la rejilla que los reparte.
+#: Diámetro máximo de un punto del mapa de calor; con cientos de archivos encoge (`_diametro`).
 DOT = 11.0
-DOT_STEP = 13.0
 
-#: Celdas que como mucho se aparta un punto ocupado: más lejos mentiría sobre sus coordenadas.
-SPREAD_REACH = 3
+#: Radio y opacidad del halo que deja cada archivo: los halos se suman, así que donde se
+#: amontonan brilla más.  Es el «calor» del mapa, sin celdas que no caen en ningún valor.
+HALO = 13.0
+HALO_ALFA = 0.075
+#: Con muchos archivos, cada halo más tenue: si no, trescientos en la misma columna son una
+#: mancha blanca que tapa los puntos (la luz total se reparte entre todos).
+HALO_LUZ = 8.0
+
+#: Margen interior de los ejes del mapa de calor: el archivo de 1 commit o de 1 línea queda
+#: dentro del área y no sobre la raya del borde.
+MARGEN_EJE = 0.045
 
 #: Marcas de cada eje, sin contar el cero.
 TICKS = 5
@@ -92,6 +102,23 @@ def _decades(top: float, bottom: float = 0.0) -> list[float]:
     return marcas
 
 
+def _marcas_log(top: float, bottom: float, largo: float) -> list[float]:
+    """Las potencias de diez y, si sobra sitio, el 2 y el 5 de cada una: con dos décadas en
+    quinientos píxeles, «1 · 10 · 77» no dejaba leer si un punto está en 3 o en 30."""
+    marcas = _decades(top, bottom)
+    if largo / max(1, len(marcas)) < 150.0:
+        return marcas
+    extra = []
+    paso = max(1.0, bottom)
+    while paso < top:
+        for k in (2.0, 5.0):
+            v = paso * k
+            if bottom < v < top * 0.8:
+                extra.append(v)
+        paso *= 10.0
+    return sorted(set(marcas) | set(extra))
+
+
 def _tick_text(value: float) -> str:
     """El número de una marca de eje, sin decimales de adorno."""
     if value >= 1000 and value == int(value):
@@ -154,38 +181,20 @@ def _bar(scene: Scene, x: float, y: float, width: float, height: float,
     scene.frames.append(Frame(x=x, y=y, width=width, height=height, color=color, fill=strength))
 
 
-def _free_cell(taken: set[tuple[int, int]], col: int, row: int,
-               cols: int, rows: int) -> tuple[int, int]:
-    """La celda pedida o la libre más cercana: espiral de orden fijo, dentro del área y con tope."""
-    col = max(0, min(cols - 1, col))
-    row = max(0, min(rows - 1, row))
-    if (col, row) not in taken:
-        return col, row
-
-    def _ok(candidate: tuple[int, int]) -> bool:
-        return 0 <= candidate[0] < cols and 0 <= candidate[1] < rows and candidate not in taken
-
-    for ring in range(1, SPREAD_REACH + 1):
-        for delta in range(-ring, ring + 1):
-            for candidate in ((col + delta, row - ring), (col + delta, row + ring)):
-                if _ok(candidate):
-                    return candidate
-        for delta in range(-ring + 1, ring):
-            for candidate in ((col - ring, row + delta), (col + ring, row + delta)):
-                if _ok(candidate):
-                    return candidate
-    return col, row
-
-
 def _axes(scene: Scene, caja: _Caja, x_top: float, y_top: float, x_title: str, y_title: str,
           log: bool = False, x_bottom: float = 0.0, y_bottom: float = 0.0,
-          x_title_max: float = 0.0) -> None:
+          x_title_max: float = 0.0, margen: float = 0.0) -> None:
     """Rejilla, marcas y nombres de eje; ningún texto dentro del área de datos.
 
-    `x_title_max` fija el ancho del título del eje X cuando a su lado hay algo en lo que no debe crecer."""
+    `x_title_max` fija el ancho del título del eje X cuando a su lado hay algo en lo que no debe crecer.
+    `margen`: la parte de cada eje que queda libre en los extremos (ver `MARGEN_EJE`)."""
     if log:
-        verticales = [(v, _log_pos(v, y_top, y_bottom)) for v in _decades(y_top, y_bottom)]
-        horizontales = [(v, _log_pos(v, x_top, x_bottom)) for v in _decades(x_top, x_bottom)]
+        def dentro(t: float) -> float:
+            return margen + (1.0 - 2.0 * margen) * t
+        verticales = [(v, dentro(_log_pos(v, y_top, y_bottom)))
+                      for v in _marcas_log(y_top, y_bottom, caja.h)]
+        horizontales = [(v, dentro(_log_pos(v, x_top, x_bottom)))
+                        for v in _marcas_log(x_top, x_bottom, caja.w)]
     else:
         verticales = [(y_top * i / TICKS, i / TICKS) for i in range(TICKS + 1)]
         horizontales = [(x_top * i / TICKS, i / TICKS) for i in range(TICKS + 1)]
@@ -217,9 +226,24 @@ def _axes(scene: Scene, caja: _Caja, x_top: float, y_top: float, x_title: str, y
 
 
 # ── 5 · el mapa de calor ────────────────────────────────────────────────────
+def _diametro(archivos: int) -> float:
+    """Con cientos de puntos, más finos: el fondo ya dice dónde se amontonan."""
+    return DOT if archivos <= 60 else 8.0 if archivos <= 200 else 6.0
+
+
+def _azar(path: str, sal: str) -> float:
+    """Un número de −1 a 1 que depende sólo de la ruta: el mismo proyecto da el mismo dibujo."""
+    return (zlib.crc32(f"{sal}:{path}".encode("utf-8")) % 20001) / 10000.0 - 1.0
+
+
 def hotspot_map(view: ProjectView, painter: ColorScheme,
                 size: tuple[float, float] | None = None) -> Scene:
-    """Cada archivo, un punto: cuánto cambia contra cuánto mide; sin git, de cuántos depende."""
+    """Cada archivo, un punto EN SU VALOR: cuánto cambia contra cuánto mide; sin git, de cuántos
+    depende.  Debajo, el calor: cuántos archivos caen en cada trozo del plano.
+
+    Antes los puntos empatados se apartaban en espiral a la celda libre más cercana, y con 355
+    archivos en trece filas de celdas eso los mandaba lejos: uno de 423 líneas salía en la fila de
+    las diez mil.  Ahora un punto sólo se mueve dentro de la franja de su propio valor."""
     scene = Scene(mode="calor")
     files = [f for f in view.files if f.lines > 0]
     churn = view.churn
@@ -250,6 +274,13 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
     y_top = float(max(f.lines for f in files))
     x_bottom = _log_floor(min(_x_of(f.path) for f in files))
     y_bottom = _log_floor(min(f.lines for f in files))
+    util_w, util_h = caja.w * (1.0 - 2.0 * MARGEN_EJE), caja.h * (1.0 - 2.0 * MARGEN_EJE)
+
+    def px_de(valor: float) -> float:
+        return caja.w * MARGEN_EJE + util_w * _log_pos(valor, x_top, x_bottom)
+
+    def py_de(valor: float) -> float:
+        return caja.h - caja.h * MARGEN_EJE - util_h * _log_pos(valor, y_top, y_bottom)
 
     x_title = ("veces que ha cambiado  ·  commits que lo tocan" if by_commits else
                "cuántos archivos dependen de él  ·  el historial de git no los distingue" if historial else
@@ -259,16 +290,17 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
         "Los dos ejes van en potencias de diez: con escala lineal, dos "
         "archivos de diecisiete mil líneas aplastan a los otros trescientos "
         "contra el suelo y no se ve nada. Las dos rayas son las medianas.",
-        "cada punto es un archivo  ·  azul = está en un grupo enredado  ·  "
-        "rojo = tiene una dependencia contra las capas  ·  los que caen en "
-        "el mismo sitio se apartan una celda para no taparse",
+        "cada punto es un archivo, en su valor  ·  el resplandor, más claro donde se amontonan  ·  "
+        "azul = está en un grupo enredado  ·  rojo = tiene una dependencia contra las capas",
         width=caja.w if size is None else size[0] - 40.0, lift=8.0)
+
     _axes(scene, caja, x_top, y_top, x_title, "líneas del archivo ↑", log=True,
-          x_bottom=x_bottom, y_bottom=y_bottom, x_title_max=caja.w + 100.0 if side else 0.0)
+          x_bottom=x_bottom, y_bottom=y_bottom, x_title_max=caja.w + 100.0 if side else 0.0,
+          margen=MARGEN_EJE)
 
     if GIANT_LINES <= y_top:
         # La raya de los gigantes: se ve cuántos pasan del umbral sin contarlos en una lista.
-        giant_y = caja.h - caja.h * _log_pos(GIANT_LINES, y_top, y_bottom)
+        giant_y = py_de(GIANT_LINES)
         _grid_line(scene, 0.0, giant_y, caja.w, 1.0, THEME.palette.ink_dim)
         scene.labels.append(Label(
             text=f"{GIANT_LINES} líneas", x=caja.w + 12.0, y=giant_y,
@@ -279,25 +311,43 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
     cyclic = view.graph.cyclic_nodes
     breaking = {v.src for v in view.architecture.violations}
 
-    # Las medianas parten el mapa en cuatro: arriba a la derecha es lo que importa.
+    # Las medianas parten el mapa en cuatro: arriba a la derecha, sombreado, es lo que importa.
     medio_x = sorted(_x_of(f.path) for f in files)[len(files) // 2]
     medio_y = sorted(f.lines for f in files)[len(files) // 2]
+    qx, qy = px_de(medio_x), py_de(medio_y)
     if 0 < medio_x < x_top:
-        _grid_line(scene, caja.w * _log_pos(medio_x, x_top, x_bottom), 0.0, 1.0, caja.h,
-                   THEME.palette.border_strong)
+        _grid_line(scene, qx, 0.0, 1.0, caja.h, THEME.palette.border_strong)
     if 0 < medio_y < y_top:
-        _grid_line(scene, 0.0, caja.h - caja.h * _log_pos(medio_y, y_top, y_bottom), caja.w, 1.0,
-                   THEME.palette.border_strong)
+        _grid_line(scene, 0.0, qy, caja.w, 1.0, THEME.palette.border_strong)
+    # Sólo si las dos medianas separan de verdad: con la mitad de los archivos en 1 commit, la
+    # mediana es el mínimo y la «zona caliente» era medio mapa.
+    if x_bottom < medio_x < x_top and y_bottom < medio_y < y_top:
+        scene.frames.append(Frame(x=qx, y=0.0, width=caja.w - qx, height=qy, color=THEME.palette.danger,
+                                  fill=0.05, borde=False))
+        rotulo = "sombreado: más grande y más movido que la mitad"
+        scene.labels.append(Label(text=rotulo, x=caja.w, y=-24.0, color=THEME.palette.ink_faint,
+                                  size=THEME.typography.tiny, align="right",
+                                  max_width=text_width(rotulo, THEME.typography.tiny), grow=True))
 
-    # De mayor a menor: el grande conserva su celda y se apartan los pequeños.
-    cols, rows = int(caja.w // DOT_STEP), int(caja.h // DOT_STEP)
-    taken: set[tuple[int, int]] = set()
-    for row in sorted(files, key=lambda f: (-f.lines, f.path)):
+    # Cada punto en su valor; los empatados se reparten DENTRO de la franja de su valor (hasta
+    # medio camino del siguiente), nunca en la de otro.  De mayor a menor: los grandes, encima.
+    diametro = _diametro(len(files))
+    radio = diametro / 2
+    luz = _clamp(HALO_LUZ / len(files), 0.02, HALO_ALFA)
+    donde: dict[str, tuple[float, float]] = {}
+    for row in sorted(files, key=lambda f: (f.lines, f.path)):
         x_value = _x_of(row.path)
-        px = caja.w * _log_pos(x_value, x_top, x_bottom)
-        py = caja.h - caja.h * _log_pos(row.lines, y_top, y_bottom)
-        cell = _free_cell(taken, int(px // DOT_STEP), int(py // DOT_STEP), cols, rows)
-        taken.add(cell)
+        px, py = px_de(x_value), py_de(row.lines)
+        hueco = min(abs(px_de(x_value + 1) - px) * 0.42, 14.0)
+        px += _azar(row.path, "x") * hueco
+        py += _azar(row.path, "y") * 2.5
+        px = _clamp(px, radio, caja.w - radio)
+        py = _clamp(py, radio, caja.h - radio)
+        donde[row.path] = (px, py)
+        # El halo: suma luz con los vecinos; recortado al área para no pintar sobre los ejes.
+        halo = min(HALO, px, py, caja.w - px, caja.h - py) + radio
+        scene.frames.append(Frame(x=px - halo, y=py - halo, width=2 * halo, height=2 * halo,
+                                  color=THEME.palette.ink, fill=luz, borde=False, redondo=True))
         # El color dice el ESTADO, no el papel: con los colores de papel la leyenda mentiría.
         if row.path in cyclic:
             color = THEME.palette.info
@@ -306,20 +356,32 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
         else:
             color = THEME.palette.ink_faint
         scene.add_node(Node(
-            path=row.path, label=view.nombre(row.path),
-            x=cell[0] * DOT_STEP + DOT_STEP / 2, y=cell[1] * DOT_STEP + DOT_STEP / 2,
-            color=color, shape=NodeShape.DOT, width=DOT, height=DOT, radius=DOT / 2,
+            path=row.path, label=view.nombre(row.path), x=px, y=py,
+            color=color, shape=NodeShape.DOT, width=diametro, height=diametro, radius=radio,
             group=row.layer, role=row.role.value, lang=row.lang,
             detail=f"{row.lines} líneas · {x_value}"))
 
-    _worst(scene, caja, files, _x_of, x_top, y_top, by_commits, cyclic, breaking, side, fila, view.nombre)
+    recientes = view.repo.churn_reciente if by_commits else {}
+    dias = view.ventana_dias
+
+    def _tendencia(path: str) -> str:
+        """Si se está calentando o se ha enfriado: lo caro que además se mueve ahora es lo urgente."""
+        t = view.tendencia(path) if by_commits and dias else 0
+        if t > 0:
+            return f"▲ {recientes.get(path, 0)} en {dias} días"
+        return f"▼ quieto {dias} días" if t < 0 else ""
+
+    _worst(scene, caja, files, _x_of, x_top, y_top, by_commits, cyclic, breaking, side, fila,
+           view.nombre, _tendencia, donde)
     return scene.index()
 
 
 def _worst(scene: Scene, caja: _Caja, files, x_of, x_top: float, y_top: float,
            by_commits: bool, cyclic, breaking, side: bool, fila: float = NAME_ROW,
-           nombre=lambda p: p.rsplit("/", 1)[-1]) -> None:
-    """Los más arriba a la derecha, con nombre: la gráfica pasa de describir a señalar."""
+           nombre=lambda p: p.rsplit("/", 1)[-1], tendencia=lambda p: "",
+           donde: dict[str, tuple[float, float]] | None = None) -> None:
+    """Los más arriba a la derecha, con nombre y con su número también SOBRE el mapa: la gráfica
+    pasa de describir a señalar, y la lista se lee contra los puntos."""
     if not files:
         return
     ranking = sorted(
@@ -353,9 +415,22 @@ def _worst(scene: Scene, caja: _Caja, files, x_of, x_top: float, y_top: float,
         scene.labels.append(Label(
             text=texto, x=x0, y=y, color=color, size=small, max_width=detalle_x - x0 - 12.0))
         detalle = f"{row.lines} líneas · {x_of(row.path)} {unidad}" + (f" · {marca}" if marca else "")
+        pulso = tendencia(row.path)
+        if pulso:
+            detalle += f" · {pulso}"
         scene.labels.append(Label(
             text=detalle, x=detalle_x, y=y, color=THEME.palette.ink_dim, size=tiny,
             max_width=text_width(detalle, tiny), grow=True))
+        if donde and row.path in donde:
+            # Un aro y el mismo número junto a su punto, del lado que tenga sitio y dentro del área.
+            px, py = donde[row.path]
+            scene.frames.append(Frame(x=px - 8.0, y=py - 8.0, width=16.0, height=16.0, color=color,
+                                      fill=0.0001, redondo=True))
+            izquierda = px > caja.w - 30.0
+            scene.labels.append(Label(
+                text=str(i + 1), x=px - 12.0 if izquierda else px + 12.0, y=max(8.0, py - 10.0),
+                color=color, size=tiny, bold=True, align="right" if izquierda else "left",
+                max_width=text_width(str(i + 1), tiny, True), grow=True))
 
 
 # ── 6 · el reparto ──────────────────────────────────────────────────────────
@@ -540,8 +615,195 @@ def size_histogram(view: ProjectView, painter: ColorScheme,
     return scene.index()
 
 
+# ── 7 · la historia ─────────────────────────────────────────────────────────
+#: Las medidas de la historia, de arriba abajo: (campo de `tiempo.Foto`, nombre, tinta, unidad).
+#: El color dice el estado, como en el mapa de calor: azul enredado, rojo contra las capas.
+MEDIDAS = (
+    ("archivos", "Archivos", "ink", ""),
+    ("dependencias", "Dependencias", "ink", ""),
+    ("ciclos", "Grupos enredados", "info", ""),
+    ("atras", "Contra las capas", "danger", ""),
+    ("salud", "Salud de las capas", "ink", "%"),
+)
+FILA_H = 92.0
+#: Lo que ocupa, a la izquierda del trazo, la escala (mínimo y máximo de cada fila).
+ESCALA_W = 58.0
+CIFRA_W = 150.0
+#: La columna «fecha  huella» de la lista de commits.
+COMMIT_W = 150.0
+
+
+def evolucion(fotos, nombre: str, size: tuple[float, float] | None = None,
+              aviso: str = "") -> Scene:
+    """Una fila por medida y un punto por commit: sube, baja o se queda, sin ejes que leer.
+
+    `fotos` son `tiempo.Foto` del más viejo al último.  Sin fotos se dibuja el esqueleto —las
+    filas vacías— con `aviso` en medio (calculando, sin historial de git…): la vista no salta
+    de tamaño cuando llegan los datos."""
+    scene = Scene(mode="historia")
+    ancho = PLOT_W if size is None else _clamp(size[0] - 80.0, 480.0, PLOT_W)
+    # El nombre de cada medida va ENCIMA de su línea: en un lienzo estrecho, una columna de
+    # nombres a la izquierda se comía la mitad del trazo y los cortaba («Grupos enred…»).
+    cifra_w = _clamp(ancho * 0.16, 90.0, CIFRA_W)
+    # En la ventana, las filas se llevan dos tercios del alto y la lista de commits lo que sobre
+    # (sólo los últimos que quepan): con todo, la gráfica se alejaba y la letra se hacía ilegible.
+    if size is None:
+        fila_h, en_lista = FILA_H, len(fotos or ())
+    else:
+        disponible = size[1] - 200.0
+        fila_h = _clamp(disponible * 0.66 / len(MEDIDAS), 66.0, FILA_H)
+        en_lista = int((disponible - fila_h * len(MEDIDAS) - 50.0) // 20.0)
+        en_lista = en_lista if en_lista >= 3 else 0
+    trazo_h = fila_h - 50.0
+    x0, x1 = ESCALA_W, ancho - cifra_w
+    tiny, small = THEME.typography.tiny, THEME.typography.small
+
+    if fotos:
+        titulo = (f"{nombre}: {len(fotos)} commits, del {_dia(fotos[0].fecha)} al {_dia(fotos[-1].fecha)}. "
+                  "Cada fila es una medida con su propia escala; a la derecha, su valor en el último "
+                  "commit y cuánto cambió desde el primero.")
+        unidades = aviso or ("cada punto es un commit, en su fecha  ·  azul = grupos de archivos enredados  ·  "
+                             "rojo = dependencias que van contra las capas")
+    else:
+        titulo = (f"{nombre}: la arquitectura commit a commit, medida con las mismas reglas que el mapa. "
+                  "Cada commit se indexa una vez y queda guardado.")
+        unidades = ""
+    _heading(scene, "HISTORIA DE LA ARQUITECTURA", titulo, unidades, width=ancho)
+
+    for fila, (_campo, rotulo, _tinta, _unidad) in enumerate(MEDIDAS):
+        top = fila * fila_h
+        _grid_line(scene, x0, top + trazo_h + 34.0, x1 - x0, 1.0)
+        scene.labels.append(Label(text=rotulo, x=0.0, y=top, color=THEME.palette.ink_dim, size=small,
+                                  max_width=text_width(rotulo, small), grow=True))
+    if not fotos:
+        # El esqueleto: las filas sin datos y, en medio, qué está pasando.
+        medio = len(MEDIDAS) * fila_h / 2 - 20.0
+        for i, renglon in enumerate(_wrap(aviso or "Sin commits que comparar.", small, x1 - x0 - 40.0)[:3]):
+            scene.labels.append(Label(text=renglon, x=(x0 + x1) / 2, y=medio + i * 20.0,
+                                      color=THEME.palette.ink if i == 0 else THEME.palette.ink_dim,
+                                      size=small, align="center", max_width=x1 - x0 - 20.0))
+        return scene.index()
+
+    fechas = [f.fecha for f in fotos]
+    span = (max(fechas) - min(fechas)) or 1
+
+    def x_de(fecha: int) -> float:
+        return x0 + (x1 - x0) * (fecha - min(fechas)) / span if len(fotos) > 1 else (x0 + x1) / 2
+
+    for fila, (campo, _rotulo, tinta, unidad) in enumerate(MEDIDAS):
+        top = fila * fila_h + 24.0              # bajo el nombre de la medida
+        color = getattr(THEME.palette, tinta)
+        valores = [float(getattr(f, campo)) * (100.0 if unidad == "%" else 1.0) for f in fotos]
+        bajo, alto = min(valores), max(valores)
+
+        def y_de(v: float) -> float:
+            if alto == bajo:
+                return top + trazo_h / 2
+            return top + trazo_h - trazo_h * (v - bajo) / (alto - bajo)
+        puntos = [(x_de(f.fecha), y_de(v)) for f, v in zip(fotos, valores)]
+        for (xa, ya), (xb, yb) in zip(puntos, puntos[1:]):
+            scene.add_link(Link(src="", dst="", color=color, width=1.4, alfa=0.85,
+                                points=(xa, ya, xa + (xb - xa) / 3, ya + (yb - ya) / 3,
+                                        xa + 2 * (xb - xa) / 3, ya + 2 * (yb - ya) / 3, xb, yb)))
+        for i, (px, py) in enumerate(puntos):
+            ultimo = i == len(puntos) - 1
+            lado = 7.0 if ultimo else 4.0
+            scene.frames.append(Frame(x=px - lado / 2, y=py - lado / 2, width=lado, height=lado,
+                                      color=color, fill=1.0 if ultimo else 0.8))
+        # Los extremos de la escala, en gris: sin ellos una fila plana y una que dobla se parecen.
+        for v in {bajo, alto}:
+            scene.labels.append(Label(text=_cifra(v, unidad), x=x0 - 10.0, y=y_de(v), color=THEME.palette.ink_faint,
+                                      size=tiny, align="right", max_width=ESCALA_W - 10.0, grow=True))
+        ultimo, primero = valores[-1], valores[0]
+        scene.labels.append(Label(text=_cifra(ultimo, unidad), x=x1 + 22.0, y=top + trazo_h / 2 - 8.0,
+                                  color=THEME.palette.ink, size=THEME.typography.medium, bold=True,
+                                  max_width=cifra_w - 24.0, grow=True))
+        cambio = ultimo - primero
+        if cambio:
+            texto = ("+" if cambio > 0 else "−") + _cifra(abs(cambio), " pt" if unidad else "")
+            scene.labels.append(Label(text=texto, x=x1 + 22.0, y=top + trazo_h / 2 + 13.0,
+                                      color=THEME.palette.ink_faint, size=tiny, max_width=cifra_w - 24.0,
+                                      grow=True))
+
+    # Las fechas, abajo: la primera, la última y las de en medio que quepan sin pisarse.
+    base = len(MEDIDAS) * fila_h + 4.0
+    ultima_x = -1e9
+    for i, f in enumerate(fotos):
+        px = x_de(f.fecha)
+        extremo = i in (0, len(fotos) - 1)
+        if not extremo and (px - ultima_x < 90.0 or x_de(fotos[-1].fecha) - px < 90.0):
+            continue
+        scene.labels.append(Label(text=_dia(f.fecha), x=px, y=base, color=THEME.palette.ink_faint,
+                                  size=tiny, align="center", max_width=86.0))
+        ultima_x = px
+
+    # Qué commit es cada punto: fecha, huella y asunto, del último hacia atrás (los que quepan).
+    if not en_lista:
+        return scene.index()
+    y = base + 44.0
+    scene.labels.append(Label(text="LOS COMMITS", x=0.0, y=y, color=THEME.palette.ink_faint, size=tiny,
+                              bold=True, max_width=text_width("LOS COMMITS", tiny, True), grow=True))
+    mostrados = list(reversed(fotos))[:en_lista]
+    if len(mostrados) < len(fotos):
+        resto = f"y {len(fotos) - len(mostrados)} más, en «ch historia»"
+        scene.labels.append(Label(text=resto, x=COMMIT_W, y=y, color=THEME.palette.ink_faint, size=tiny,
+                                  max_width=text_width(resto, tiny), grow=True))
+    for f in mostrados:
+        y += 20.0
+        scene.labels.append(Label(text=f"{_dia(f.fecha)}  {f.sha[:7]}", x=0.0, y=y,
+                                  color=THEME.palette.ink_dim, size=tiny, max_width=COMMIT_W - 8.0, grow=True))
+        # `grow`: al alejarse la letra crece para seguir legible, y el recorte de rutas del pintor
+        # dejaba «…/Feat…» en los asuntos con una barra.
+        scene.labels.append(Label(text=_recorta(f.asunto or "—", ancho - COMMIT_W, tiny), x=COMMIT_W, y=y,
+                                  color=THEME.palette.ink, size=tiny, max_width=ancho - COMMIT_W, grow=True))
+    return scene.index()
+
+
+def _recorta(texto: str, ancho: float, size: float) -> str:
+    """Un asunto de commit se lee por el principio: se corta por la derecha, no por el medio."""
+    # Con margen: `text_width` estima, y si se queda corta el pintor recorta por el medio.
+    ancho *= 0.88
+    if text_width(texto, size) <= ancho:
+        return texto
+    while texto and text_width(texto + "…", size) > ancho:
+        texto = texto[:-1]
+    return texto.rstrip() + "…"
+
+
+def historia_guardada(view: ProjectView, painter: "ColorScheme",
+                      size: tuple[float, float] | None = None) -> Scene:
+    """La historia que ya se calculó de este proyecto, sin indexar nada (la de `ch historia` o
+    la de la ventana): dibujar no puede costar minutos de git."""
+    from pathlib import Path
+
+    from .. import __version__
+    from ..core import tiempo
+    from ..core.store import registry
+    fotos = tiempo.guardadas(registry.HOME / "tiempo" / registry.slug(Path(view.root)), __version__)
+    return evolucion(fotos, view.name, size=size,
+                     aviso="" if fotos else "Todavía no se ha calculado: ábrela en ANÁLISIS o usa «ch historia».")
+
+
+def _dia(fecha: int) -> str:
+    """dd/mm/aa en la hora de Bogotá (el reloj del usuario, no UTC)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    try:
+        zona = ZoneInfo("America/Bogota")
+    except Exception:                                   # sin base de zonas: UTC−5 fijo
+        from datetime import timedelta, timezone
+        zona = timezone(timedelta(hours=-5))
+    return datetime.fromtimestamp(fecha, zona).strftime("%d/%m/%y")
+
+
+def _cifra(v: float, unidad: str = "") -> str:
+    texto = f"{v:,.0f}".replace(",", ".") if abs(v) >= 10 or v == int(v) else f"{v:.1f}".replace(".", ",")
+    return texto + (" %" if unidad == "%" else unidad)
+
+
 CHARTS = {
     "calor": hotspot_map,
     "reparto": zone_bars,
     "lineas": size_histogram,
+    "historia": historia_guardada,
 }

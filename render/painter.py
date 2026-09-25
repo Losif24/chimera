@@ -20,6 +20,8 @@ from .theme import THEME
 MUTED_ALPHA = 0.13
 #: Una ramita de carpeta: menos todavía que una arista apagada.
 BRANCH_ALPHA = 0.15
+#: Una dependencia deducida por parecido (`Link.probable`): trazo de 4 y hueco de 3 (en grosores).
+TRAZOS = [4.0, 3.0]
 NORMAL_ALPHA = 0.42
 LIVE_ALPHA = 0.95
 
@@ -62,6 +64,8 @@ MARCA_W = 11.0
 DOMINANT_EXT = 0.7
 #: Lado de la celda de la rejilla que evita que dos etiquetas se pisen, en píxeles.
 LABEL_CELL = 96.0
+#: Cuántos nombres, de más a menos importante, prueban sitio fuera de su tarjeta.
+MAX_CANDIDATOS = 600
 
 #: Por debajo de esto (px en pantalla) una tarjeta se pinta como tesela maciza del color de su papel.
 TILE_MIN_W = 18.0
@@ -113,7 +117,9 @@ _STYLES: dict[Emphasis, EmphasisStyle] = {
 class ScenePainter:
     """Dibuja escenas.  Se crea una vez y se reutiliza en cada fotograma."""
 
-    def __init__(self):
+    def __init__(self, vectorial: bool = False):
+        #: Pinta en SVG/PDF: lo que en pantalla es un truco de píxeles, ahí va como geometría.
+        self.vectorial = vectorial
         self._colors: dict[tuple[str, int], QColor] = {}
         self._fonts: dict[tuple[int, bool], QFont] = {}
         self._metrics: dict[tuple[int, bool], QFontMetricsF] = {}
@@ -147,14 +153,16 @@ class ScenePainter:
         return self._icons[lang]
 
     def pen(self, colour: str, alpha: float, width: float,
-            cosmetic: bool = True, cap=Qt.RoundCap) -> QPen:
+            cosmetic: bool = True, cap=Qt.RoundCap, trazos: bool = False) -> QPen:
         """Una pluma reutilizada por (color, opacidad, grosor): nadie la modifica después."""
-        key = (colour, round(alpha * 255), width, cosmetic, cap)
+        key = (colour, round(alpha * 255), width, cosmetic, cap, trazos)
         cached = self._pens.get(key)
         if cached is None:
             cached = QPen(self.color(colour, alpha), width)
             cached.setCosmetic(cosmetic)
-            cached.setCapStyle(cap)
+            cached.setCapStyle(Qt.FlatCap if trazos else cap)
+            if trazos:
+                cached.setDashPattern(TRAZOS)
             self._pens[key] = cached
         return cached
 
@@ -285,6 +293,8 @@ class ScenePainter:
             return
 
         lit_nodes: list[tuple[Node, Emphasis]] = []
+        # Las teselas apagadas van en lote, un `drawRects` por color: en Qt Creator eran 31.000 llamadas.
+        teselas: dict[tuple[str, float], list[QRectF]] = {}
         for node in scene.nodes:
             emphasis = node.emphasis if force is None else force
             live = emphasis in _LIVE or node.anchored
@@ -295,7 +305,17 @@ class ScenePainter:
             if live and not only_live:
                 lit_nodes.append((node, emphasis))
                 continue
+            if (node.shape is NodeShape.CARD and emphasis in TILE_ALPHA
+                    and (node.width * zoom < TILE_MIN_W or node.height * zoom < TILE_MIN_H)):
+                teselas.setdefault((node.color, TILE_ALPHA[emphasis]), []).append(
+                    QRectF(node.left, node.top, node.width, node.height))
+                continue
             self._card(painter, node, emphasis, zoom)
+        if teselas:
+            painter.setPen(Qt.NoPen)
+            for (colour, alpha), rects in teselas.items():
+                painter.setBrush(self.color(colour, alpha))
+                painter.drawRects(rects)
         for node, emphasis in lit_nodes:
             self._card(painter, node, emphasis, zoom)
 
@@ -318,22 +338,29 @@ class ScenePainter:
         rect = QRectF(frame.x, frame.y, frame.width, frame.height)
         fill = frame.fill if frame.fill > 0.0 else 0.05 + 0.03 * frame.depth
         painter.setBrush(self.color(frame.color, fill))
-        painter.setPen(QPen(self.color(frame.color, 0.55), 1.0, Qt.DashLine if frame.dashed else Qt.SolidLine))
-        painter.drawRoundedRect(rect, 3, 3)
+        if frame.borde:
+            painter.setPen(QPen(self.color(frame.color, 0.55), 1.0, Qt.DashLine if frame.dashed else Qt.SolidLine))
+        else:
+            painter.setPen(Qt.NoPen)
+        if frame.redondo:
+            painter.drawEllipse(rect)
+        else:
+            painter.drawRoundedRect(rect, 3, 3)
 
     def _link_style(self, link: Link, emphasis: Emphasis) -> tuple:
-        """(color, opacidad, grosor) de una arista; lo piden la suelta y la agrupada."""
+        """(color, opacidad, grosor, a trazos) de una arista; lo piden la suelta y la agrupada."""
+        trazos = link.probable
         if link.decorative:
-            return (link.color, BRANCH_ALPHA, link.width)
+            return (link.color, BRANCH_ALPHA, link.width, False)
         if link.alfa and emphasis is Emphasis.NORMAL:
-            return (link.color, link.alfa, link.width)
+            return (link.color, link.alfa, link.width, trazos)
         style = _STYLES[emphasis]
         if link.backward and emphasis is Emphasis.NORMAL:
             style = _STYLES[Emphasis.BACKWARD]
         colour = link.color if emphasis in (Emphasis.NORMAL, Emphasis.MUTED) else style.color
         if emphasis in _LIVE and self._damp < 1.0:
-            return (colour, style.alpha * self._damp, link.width * 1.1)
-        return (colour, style.alpha, link.width * style.width_scale)
+            return (colour, style.alpha * self._damp, link.width * 1.1, trazos)
+        return (colour, style.alpha, link.width * style.width_scale, trazos)
 
     def _links(self, painter: QPainter, links: list[tuple[Link, Emphasis]], arrows: bool) -> None:
         """Las apagadas de golpe: un `QPainterPath` por pluma, de la más tenue a la más viva."""
@@ -356,7 +383,7 @@ class ScenePainter:
 
         order.sort(key=lambda k: (k[1], k[2]))
         for key in order:
-            painter.setPen(self.pen(*key))
+            painter.setPen(self.pen(key[0], key[1], key[2], trazos=key[3]))
             painter.setBrush(Qt.NoBrush)
             painter.drawPath(strokes[key])
             # Puntas una a una: treinta sobre la misma tarjeta suman opacidad y dicen «de aquí depende medio proyecto».
@@ -370,8 +397,8 @@ class ScenePainter:
               emphasis: Emphasis | None = None, arrows: bool = True) -> None:
         if emphasis is None:
             emphasis = link.emphasis
-        colour, alpha, width = self._link_style(link, emphasis)
-        painter.setPen(self.pen(colour, alpha, width))
+        colour, alpha, width, trazos = self._link_style(link, emphasis)
+        painter.setPen(self.pen(colour, alpha, width, trazos=trazos))
         painter.setBrush(Qt.NoBrush)
         x0, y0, cx1, cy1, cx2, cy2, x1, y1 = link.points
         path = QPainterPath(QPointF(x0, y0))
@@ -406,6 +433,9 @@ class ScenePainter:
             emphasis = node.emphasis
         if node.shape is NodeShape.DOT:
             self._dot(painter, node, emphasis, zoom)
+            return
+        if node.shape is NodeShape.MODULE:
+            self._modulo(painter, node, emphasis, zoom)
             return
         if node.width * zoom < TILE_MIN_W or node.height * zoom < TILE_MIN_H:
             self._tile(painter, node, emphasis, zoom)
@@ -508,6 +538,84 @@ class ScenePainter:
         self._elided[key] = hecho
         return hecho
 
+    def _modulo(self, painter: QPainter, node: Node, emphasis: Emphasis, zoom: float) -> None:
+        """Una carpeta entera: nombre, cifras y el reparto de papeles en una raya; elegida, en bloque
+        invertido. Lo de fuera, en contorno discontinuo. La letra, a tamaño de pantalla."""
+        fuera = node.role == "fuera"
+        foco = emphasis is Emphasis.FOCUS
+        apagado = emphasis is Emphasis.MUTED
+        vivo = emphasis in (Emphasis.UPSTREAM, Emphasis.DOWNSTREAM)
+        rect = QRectF(node.left, node.top, node.width, node.height)
+        radio = 8.0
+        if foco:
+            painter.setBrush(self.color(THEME.palette.ink))
+            painter.setPen(Qt.NoPen)
+        elif fuera:
+            painter.setBrush(Qt.NoBrush)
+            pluma = QPen(self.color(THEME.palette.ink_faint, 0.35 if apagado else 0.8), 1.0, Qt.DashLine)
+            pluma.setCosmetic(True)
+            painter.setPen(pluma)
+        else:
+            painter.setBrush(self.color(THEME.palette.raised, 0.6 if apagado else 0.97))
+            borde = _STYLES[emphasis].color if vivo else THEME.palette.border_strong
+            painter.setPen(self.pen(borde, 0.4 if apagado else 1.0, 1.4 if vivo else 1.0, cap=Qt.SquareCap))
+        painter.drawRoundedRect(rect, radio, radio)
+
+        # El reparto de papeles, en una raya fina abajo: de qué está hecho sin abrirlo.
+        if node.reparto and not fuera:
+            x = rect.left() + 12.0
+            ancho = rect.width() - 24.0
+            y = rect.bottom() - 9.0
+            painter.setPen(Qt.NoPen)
+            for colour, parte in node.reparto:
+                trozo = ancho * parte
+                painter.setBrush(self.color(colour, 0.35 if apagado else 0.85))
+                painter.drawRect(QRectF(x, y, max(0.0, trozo - 1.0), 3.0))
+                x += trozo
+
+        ancho_px, alto_px = node.width * zoom, node.height * zoom
+        if ancho_px < 34 or alto_px < 14:
+            return
+        estrecha = ancho_px < 90 or alto_px < 26        # sólo el nombre: las cifras no caben
+        tinta = THEME.palette.ink_inverse if foco else (THEME.palette.ink_dim if fuera else THEME.palette.ink)
+        segunda = "#5C5C5C" if foco else THEME.palette.ink_faint
+        painter.save()
+        painter.scale(1.0 / zoom, 1.0 / zoom)
+        grande = int(min(15, max(11, round(alto_px * 0.2))))
+        chica = max(10, grande - 3)
+        izquierda = rect.left() * zoom + 11.0
+        disponible = ancho_px - 20.0 - (10.0 if not fuera and node.path.endswith("/") else 0.0)
+        centro = rect.center().y() * zoom - (4.0 if node.reparto else 0.0)
+        if estrecha:
+            grande = 10
+            izquierda = rect.left() * zoom + 6.0
+            disponible = ancho_px - 12.0
+            painter.setFont(self.font(grande, True))
+            painter.setPen(self.color(tinta, 0.45 if apagado else 1.0))
+            painter.drawText(QRectF(izquierda, rect.top() * zoom, disponible, alto_px),
+                             Qt.AlignLeft | Qt.AlignVCenter,
+                             self.elided(node.label, grande, True, disponible, Qt.ElideRight))
+            painter.restore()
+            return
+        painter.setFont(self.font(grande, True))
+        painter.setPen(self.color(tinta, 0.45 if apagado else 1.0))
+        painter.drawText(QRectF(izquierda, centro - grande * 1.25, disponible, grande * 1.3),
+                         Qt.AlignLeft | Qt.AlignVCenter,
+                         # Por la derecha: «middlew…» se reconoce; «mi…re» no.
+                         self.elided(node.label, grande, True, disponible, Qt.ElideRight))
+        painter.setFont(self.font(chica))
+        painter.setPen(self.color(segunda, 0.45 if apagado else 1.0))
+        detalle = ("fuera · " + node.detail) if fuera else node.detail
+        painter.drawText(QRectF(izquierda, centro + 1.0, disponible, chica * 1.4),
+                         Qt.AlignLeft | Qt.AlignVCenter, self.elided_path(detalle, chica, False, disponible))
+        if not fuera and node.path.endswith("/"):
+            # Se puede entrar: una flecha discreta a la derecha.
+            painter.setFont(self.font(grande))
+            painter.setPen(self.color(segunda, 0.45 if apagado else 0.9))
+            painter.drawText(QRectF(rect.right() * zoom - 17.0, rect.top() * zoom, 12.0, alto_px),
+                             Qt.AlignCenter, "›")
+        painter.restore()
+
     def _tile(self, painter: QPainter, node: Node, emphasis: Emphasis, zoom: float) -> None:
         """Una tarjeta que ya no se lee: tesela maciza del color de su papel (o del foco que la enciende)."""
         style = _STYLES[emphasis]
@@ -581,9 +689,14 @@ class ScenePainter:
             caja = QRectF(hub.x - radius, top, radius * 2, alto)
             painter.setFont(self.font(size, bold))
             # Un halo oscuro alrededor de la letra: se lee encima de cualquier color del logo.
-            painter.setPen(self.color(THEME.palette.canvas, 0.85))
-            for dx, dy in ((-halo, 0.0), (halo, 0.0), (0.0, -halo), (0.0, halo)):
-                painter.drawText(caja.translated(dx, dy), Qt.AlignCenter, texto)
+            if self.vectorial:
+                ancho = self.width(texto, size, bold)
+                self._halo_vector(painter, texto, size, bold, caja.center().x() - ancho / 2,
+                                  caja.center().y(), 0.85, halo * 2)
+            else:
+                painter.setPen(self.color(THEME.palette.canvas, 0.85))
+                for dx, dy in ((-halo, 0.0), (halo, 0.0), (0.0, -halo), (0.0, halo)):
+                    painter.drawText(caja.translated(dx, dy), Qt.AlignCenter, texto)
             painter.setPen(self.color(tinta))
             painter.drawText(caja, Qt.AlignCenter, texto)
 
@@ -679,7 +792,8 @@ class ScenePainter:
             candidatos.sort(key=lambda n: (n.emphasis is Emphasis.FOCUS, n.emphasis in _LIVE,
                                            n.rank if n.rank >= 0 else grados.get(n.path, 0), -len(n.label)),
                             reverse=True)
-            for node in candidatos:
+            # De lejos caben unas decenas: probar sitio para once mil costaba 1,5 s y no ponía ni una más.
+            for node in candidatos[:MAX_CANDIDATOS]:
                 bold = node.emphasis is Emphasis.FOCUS
                 texto = self._corto_actual(node.label)
                 ancho = self.width(texto, NAME_PX, bold) + 16
@@ -751,11 +865,11 @@ class ScenePainter:
         ocupadas = _Rejilla()
         dentro: set[str] = set()
         for n in scene.nodes:
-            if n.shape is not NodeShape.CARD:
+            if n.shape not in (NodeShape.CARD, NodeShape.MODULE):
                 continue
             caja = (n.left * zoom, n.top * zoom, (n.left + n.width) * zoom, (n.top + n.height) * zoom)
             ocupadas.poner(caja)
-            if self._cabe_dentro(n, zoom):
+            if n.shape is NodeShape.MODULE or self._cabe_dentro(n, zoom):
                 dentro.add(n.path)
                 rejilla.poner(caja)
         for label in scene.labels:
@@ -850,12 +964,27 @@ class ScenePainter:
             if not trozo:
                 continue
             caja = QRectF(x, rect.top(), max(1.0, rect.right() - x), rect.height())
-            painter.setPen(self.color(THEME.palette.canvas, 0.92))
-            for dx, dy in _HALO:
-                painter.drawText(caja.translated(dx, dy), flags, trozo)
+            if self.vectorial:
+                self._halo_vector(painter, trozo, size, label.bold, x, caja.center().y(), 0.92, 2.4)
+            else:
+                painter.setPen(self.color(THEME.palette.canvas, 0.92))
+                for dx, dy in _HALO:
+                    painter.drawText(caja.translated(dx, dy), flags, trozo)
             painter.setPen(self.color(tinta))
             painter.drawText(caja, flags, trozo)
             x += self.width(trozo, size, label.bold)
+
+    def _halo_vector(self, painter: QPainter, texto: str, size: int, bold: bool, x: float, centro_y: float,
+                     alfa: float, grosor: float) -> None:
+        """En SVG/PDF el halo es el contorno del trazo: copias desplazadas del texto ensuciaban el
+        documento («cccooorree// core/re/» al buscar o copiar)."""
+        metricas = self.metrics(size, bold)
+        contorno = QPainterPath()
+        contorno.addText(QPointF(x, centro_y + (metricas.ascent() - metricas.descent()) / 2),
+                         self.font(size, bold), texto)
+        pluma = QPen(self.color(THEME.palette.canvas, alfa), grosor)
+        pluma.setJoinStyle(Qt.RoundJoin)
+        painter.strokePath(contorno, pluma)
 
     def _etiqueta(self, painter: QPainter, rect: QRectF, texto: str,
                   emphasis: Emphasis, colour: str, nudo: bool = False) -> None:
@@ -971,3 +1100,54 @@ def render_to_image(scene: Scene, *, scale: float | None = None,
     finally:
         painter.end()
     return image
+
+
+#: Un PDF no admite páginas de más de 200 pulgadas por lado (14 400 puntos).
+PDF_MAX_PT = 14_000.0
+FORMATOS_VECTOR = ("svg", "pdf")
+
+
+def render_to_vector(scene: Scene, path: str | Path, formato: str, *, titulo: str = "",
+                     margin: float = 40.0) -> bool:
+    """La escena entera en SVG o PDF con el MISMO pintor, a zoom 1: cada tarjeta con su nombre dentro y
+    nítida a cualquier ampliación, para un documento, una presentación o la imprenta. Sin presupuesto de
+    píxeles: el PNG de Qt Creator se quedaba en un cuarto de su tamaño; el vector no."""
+    from PySide6.QtCore import QMarginsF, QSize, QSizeF
+
+    x, y, width, height = scene.bounds()
+    ancho, alto = width + margin * 2, height + margin * 2
+    if formato == "svg":
+        from PySide6.QtSvg import QSvgGenerator
+
+        destino = QSvgGenerator()
+        destino.setFileName(str(path))
+        destino.setSize(QSize(math.ceil(ancho), math.ceil(alto)))
+        destino.setViewBox(QRectF(0, 0, ancho, alto))
+        destino.setTitle(titulo)
+        destino.setDescription("Chimera · ANÁLISIS")
+        escala = 1.0
+    elif formato == "pdf":
+        from PySide6.QtGui import QPageSize, QPdfWriter
+
+        escala = min(1.0, PDF_MAX_PT / max(ancho, alto))
+        destino = QPdfWriter(str(path))
+        destino.setResolution(72)                   # una unidad de escena, un punto
+        destino.setPageSize(QPageSize(QSizeF(ancho * escala, alto * escala), QPageSize.Unit.Point,
+                                      titulo or "Chimera"))
+        destino.setPageMargins(QMarginsF(0, 0, 0, 0))
+        destino.setTitle(titulo)
+        destino.setCreator("Chimera")
+    else:
+        raise ValueError(f"formato vectorial desconocido: {formato}")
+
+    painter = QPainter(destino)
+    if not painter.isActive():
+        return False
+    try:
+        painter.fillRect(QRectF(0, 0, ancho * escala, alto * escala), QColor(THEME.palette.canvas))
+        painter.scale(escala, escala)
+        painter.translate(margin - x, margin - y)
+        ScenePainter(vectorial=True).paint(painter, scene, 1.0)
+    finally:
+        painter.end()
+    return Path(path).is_file()

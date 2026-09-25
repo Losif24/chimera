@@ -25,6 +25,11 @@ class NodeShape(str, Enum):
     CARD = "card"           # tarjeta rectangular con etiqueta dentro
     HUB = "hub"             # el nodo central del proyecto
     DOT = "dot"             # un punto de gráfica, sin texto
+    MODULE = "module"       # una carpeta entera en la rama por módulos: nombre, cifras y reparto
+
+
+#: Las formas que se tocan y se ocupan como rectángulo (no como círculo).
+RECTANGULARES = (NodeShape.CARD, NodeShape.MODULE)
 
 
 class Emphasis(str, Enum):
@@ -57,22 +62,24 @@ class Node:
     anchored: bool = False
     #: Cuánto importa su nombre cuando no caben todos (negativo = por sus conexiones).
     rank: float = -1.0
+    #: Un módulo: qué parte de sus archivos es de cada papel, ((color, fracción), …), para su barra.
+    reparto: tuple = ()
 
     @property
     def left(self) -> float:
-        if self.shape is NodeShape.CARD:
+        if self.shape in RECTANGULARES:
             return self.x - self.width / 2
         return self.x - self.radius
 
     @property
     def top(self) -> float:
-        if self.shape is NodeShape.CARD:
+        if self.shape in RECTANGULARES:
             return self.y - self.height / 2
         return self.y - self.radius
 
     def hit_radius(self) -> float:
         """Zona sensible al ratón: más grande que el dibujo en los puntos pequeños."""
-        if self.shape is NodeShape.CARD:
+        if self.shape in RECTANGULARES:
             return max(self.width, self.height) / 2
         if self.shape is NodeShape.HUB:
             return self.radius
@@ -99,6 +106,8 @@ class Link:
     oculta: bool = False
     #: Opacidad propia en reposo (0 = la de su estilo): un haz la lleva según cuántas agrupa.
     alfa: float = 0.0
+    #: Deducida por parecido, no confirmada por el proyecto (`Edge.seguro`): va a trazos.
+    probable: bool = False
 
 
 @dataclass(slots=True)
@@ -116,6 +125,10 @@ class Frame:
     fill: float = 0.0
     #: Contorno discontinuo: un hueco que espera algo (la carpeta vacía de la rama).
     dashed: bool = False
+    #: Sin contorno: una mancha de relleno (el halo del mapa de calor, la zona caliente).
+    borde: bool = True
+    #: Elipse en vez de rectángulo (halos y aros de la gráfica).
+    redondo: bool = False
 
 
 @dataclass(slots=True)
@@ -161,14 +174,17 @@ class Scene:
     def add_node(self, node: Node) -> Node:
         self.nodes.append(node)
         self._by_path[node.path] = node
+        self.__dict__.pop("_bounds", None)
         return node
 
     def add_link(self, link: Link) -> Link:
         self.links.append(link)
+        self.__dict__.pop("_bounds", None)
         return link
 
     def index(self) -> Scene:
         """Cuadrícula y adyacencia, una vez al terminar de construir."""
+        self.__dict__.pop("_bounds", None)
         self._grid.clear()
         for node in self.nodes:
             reach = node.hit_radius()
@@ -193,7 +209,7 @@ class Scene:
         best_distance = float("inf")
         for node in self._grid.get((int(x // CELL), int(y // CELL)), ()):
             distance = math.hypot(node.x - x, node.y - y)
-            if node.shape is NodeShape.CARD:
+            if node.shape in RECTANGULARES:
                 inside = (abs(node.x - x) <= node.width / 2
                           and abs(node.y - y) <= node.height / 2)
                 if not inside:
@@ -210,7 +226,15 @@ class Scene:
         return min(dentro, key=lambda z: (z[3] - z[1]) * (z[4] - z[2])) if dentro else None
 
     def bounds(self) -> tuple[float, float, float, float]:
-        """El rectángulo que lo contiene todo: (x, y, ancho, alto)."""
+        """El rectángulo que lo contiene todo: (x, y, ancho, alto).
+
+        Guardado hasta que cambie la escena: encajar lo recorría entero cada vez (75 ms en Qt Creator)."""
+        hecho = self.__dict__.get("_bounds")
+        if hecho is None:
+            hecho = self.__dict__["_bounds"] = self._medir()
+        return hecho
+
+    def _medir(self) -> tuple[float, float, float, float]:
         if not self.nodes and not self.frames and self.hub is None:
             return (0.0, 0.0, 1.0, 1.0)
         xs: list[float] = []

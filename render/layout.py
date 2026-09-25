@@ -179,7 +179,8 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
         else:
             link = _card_link(a, b, False)
             link.decorative = True
-        link.oculta = agrupar and a.group != b.group
+        # Agrupando, en reposo tampoco van las de dentro de cada carpeta: decenas de miles de adornos.
+        link.oculta = agrupar and (a.group != b.group or link.decorative)
         scene.add_link(link)
     # Sólo las arterias: con 939 carpetas (Qt Creator) salían 3.600 haces, otra maraña.
     adelante = sorted((c for c in haces.items() if not c[0][2]), key=lambda c: (-c[1], c[0]))[:HACES_MAX]
@@ -443,6 +444,9 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
             x += band + CARD_W + COLUMN_GAP_X
         top += alto + cab.gap
 
+    # Con decenas de miles, las que van en el sentido de las capas esperan a que se encienda su archivo:
+    # la pregunta de esta vista es lo rojo, y 60.000 grises en reposo sólo la tapaban (y costaban 1 s pintarlas).
+    ocultar = len(view.simple_edges) > CAPAS_OCULTAR_DESDE
     for src, dst in view.simple_edges:
         backward = view.is_backward(src, dst)
         if only_backward and not backward:
@@ -450,8 +454,14 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
         a, b = scene.node(src), scene.node(dst)
         if a is None or b is None:
             continue
-        scene.add_link(_card_link(a, b, backward))
+        link = _card_link(a, b, backward)
+        link.oculta = ocultar and not backward
+        scene.add_link(link)
     return _adelgazar_atras(scene).index()
+
+
+#: Desde cuántas dependencias las de Capas que respetan la arquitectura sólo salen al encenderse.
+CAPAS_OCULTAR_DESDE = 4000
 
 
 #: A partir de cuántas dependencias hacia atrás se afinan: cientos a 2,5 px son una mancha roja.
@@ -847,9 +857,38 @@ def _worst(total: float, row: list[tuple[object, float]], side: float) -> float:
 
 
 # Abajo y no arriba: `charts` sólo pide `ColorScheme` para anotar tipos, así no hay círculo.
-from .charts import hotspot_map, size_histogram, zone_bars  # noqa: E402
+from .charts import historia_guardada, hotspot_map, size_histogram, zone_bars  # noqa: E402
 
 #: Todas las vistas por nombre: la consultan la ventana y la línea de órdenes.
+def marcar_probables(scene: Scene, view: ProjectView) -> Scene:
+    """Las flechas que el proyecto no confirma (`DependencyGraph.probables`) van a trazos: la
+    rama, las capas o el vecindario no pueden presentar una deducción como un hecho."""
+    probables = view.graph.probables
+    if probables:
+        for link in scene.links:
+            if (link.src, link.dst) in probables:
+                link.probable = True
+    return scene
+
+
+def marcar_reglas(scene: Scene, view: ProjectView) -> Scene:
+    """Las dependencias que rompen una regla de `chimera.reglas` van en rojo, como las que van
+    contra las capas: el mapa y `ch comprobar` dicen lo mismo."""
+    from ..core.analysis import reglas as R
+    if "_reglas" not in view.__dict__:
+        view.__dict__["_reglas"] = R.leer(view.root)[0] if getattr(view, "root", None) else []
+    reglas = view.__dict__["_reglas"]
+    if not reglas:
+        return scene
+    rotas = {(i.src, i.dst) for i in R.infracciones(reglas, view.simple_edges)}
+    for link in scene.links:
+        if (link.src, link.dst) in rotas:
+            link.backward = True
+            link.color = THEME.palette.danger
+    scene._reglas_rotas = len(rotas)
+    return scene
+
+
 LAYOUTS = {
     "rama": concept_map,
     "capas": layers,
@@ -858,7 +897,8 @@ LAYOUTS = {
     "calor": hotspot_map,
     "reparto": zone_bars,
     "lineas": size_histogram,
+    "historia": historia_guardada,
 }
 
 #: Las que se maquetan a la medida del lienzo (reciben `size=(ancho, alto)` en píxeles).
-RESPONSIVE = frozenset({"capas", "vecindario", "peso", "calor", "reparto", "lineas"})
+RESPONSIVE = frozenset({"capas", "vecindario", "peso", "calor", "reparto", "lineas", "historia"})

@@ -27,6 +27,29 @@ from chimera.ui.bridge import MODES
 from .util import ProyectoTemporal
 
 
+class _Amontonada:
+    """300 archivos casi todos con 1 o 2 commits, como TradingTuff: donde la espiral fallaba."""
+
+    class _Fila:
+        def __init__(self, path: str, lines: int):
+            self.path, self.lines, self.layer, self.lang = path, lines, "capa", "Python"
+            self.role = type("R", (), {"value": "lógica"})()
+
+    def __init__(self):
+        self.files = [self._Fila(f"a/f{i}.py", 10 + (i * 37) % 2000) for i in range(300)]
+        self.churn = {f.path: 1 + (i % 7 == 0) + 20 * (i == 0) for i, f in enumerate(self.files)}
+        self.graph = type("G", (), {"fan_in": {}, "cyclic_nodes": frozenset()})()
+        self.architecture = type("A", (), {"violations": []})()
+        self.repo = type("Repo", (), {"churn_reciente": {}})()
+        self.ventana_dias = 0
+
+    def nombre(self, path: str) -> str:
+        return path
+
+    def tendencia(self, _path: str) -> int:
+        return 0
+
+
 class _VistaVacia:
     """Lo justo para tocar la guarda de «no hay nada que dibujar».
 
@@ -124,12 +147,8 @@ class Graficas(ProyectoTemporal):
                          {f.path for f in con_lineas})
 
     def test_calor_ningun_punto_se_sale_del_area_de_datos(self):
-        """El que se saliera por abajo caería entre los números del eje.
-
-        Es el fallo que la espiral que reparte los puntos empatados puede
-        cometer sin avisar: empuja al hueco libre más cercano, y si no se le
-        pone tope ese hueco puede estar fuera del rectángulo.
-        """
+        """El que se saliera por abajo caería entre los números del eje: el
+        temblor de los empatados está acotado al área."""
         escena = hotspot_map(self.vista, self.esquema)
         for nodo in escena.nodes:
             self.assertGreaterEqual(nodo.left, -0.01, nodo.path)
@@ -138,10 +157,27 @@ class Graficas(ProyectoTemporal):
             self.assertLessEqual(nodo.top + nodo.height, PLOT_H + 0.01, nodo.path)
             self.assertEqual((nodo.width, nodo.height), (DOT, DOT))
 
+    def test_calor_cada_punto_esta_en_su_valor(self):
+        """Con cientos de archivos en un lienzo pequeño, la espiral que apartaba a los empatados
+        mandaba uno de 423 líneas a la fila de las diez mil.  Ahora el orden vertical respeta las
+        líneas (salvo un temblor de unos píxeles) y nadie sale de la franja de su valor."""
+        vista = _Amontonada()
+        escena = hotspot_map(vista, self.esquema, size=(600.0, 560.0))
+        punto = {n.path: n for n in escena.nodes}
+        filas = sorted(vista.files, key=lambda f: f.lines)
+        for chica, grande in zip(filas, filas[1:]):
+            if grande.lines >= 2 * chica.lines:
+                self.assertLess(punto[grande.path].y, punto[chica.path].y, (chica.lines, grande.lines))
+        por_valor: dict[int, list[float]] = {}
+        for f in vista.files:
+            por_valor.setdefault(vista.churn[f.path], []).append(punto[f.path].x)
+        for valor, xs in por_valor.items():
+            self.assertLessEqual(max(xs) - min(xs), 28.0 + 0.01, valor)   # ±14 px dentro de su franja
+
     def test_calor_sale_igual_dos_veces(self):
         """Sin esto, dos exportaciones del mismo proyecto no se pueden
-        comparar: es el motivo de que los puntos empatados se aparten con una
-        espiral de orden fijo y no con un desplazamiento al azar."""
+        comparar: es el motivo de que el temblor de los puntos empatados salga
+        de la ruta (`_azar`) y no de un desplazamiento al azar."""
         una = hotspot_map(self.vista, self.esquema)
         otra = hotspot_map(self.vista, self.esquema)
         self.assertEqual([(n.path, n.x, n.y, n.color) for n in una.nodes],

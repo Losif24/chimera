@@ -33,10 +33,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .analysis.churn import git_churn
+from .analysis.churn import git_actividad
 from .langs import of as language_of
 from .model import Edge, EdgeKind, FileFacts, Kind
-from .resolve import ImportResolver
+from .raices import Raices, leer as leer_raices
+from .resolve import ADIVINADA, EXACTA, ImportResolver
 from .scan import scan_all, walk
 from .store import IndexWriter
 from .store.cache import ScanCache
@@ -44,6 +45,12 @@ from .store.cache import ScanCache
 #: Un identificador de dos letras casa con demasiadas cosas para ser una pista.
 MIN_SYMBOL_LEN = 3
 MIN_STEM_LEN = 3
+#: Una carpeta desde la que empiezan las rutas de al menos tantos archivos es una raíz de
+#: verdad (`Lib/` en CPython, `src/libs` en Qt Creator) aunque ningún archivo la declare.
+CONSENSO = 3
+#: Hasta cuántos includes de distancia confirma un símbolo de C/C++ (ver `_symbol_edges`).
+#: En Qt Creator de 3 a 6 recupera 384 flechas; de 6 a 10, una.
+CIERRE_HONDO = 6
 
 Log = Callable[[str], None]
 
@@ -62,6 +69,9 @@ class BuildReport:
     languages: list[str] = field(default_factory=list)
     layer_prefix: str = ""
     edges: dict[str, int] = field(default_factory=dict)
+    #: Cuántas de las resueltas son deducidas por parecido, y de dónde salieron las raíces.
+    probables: int = 0
+    fuentes_de_rutas: list[str] = field(default_factory=list)
     seconds: dict[str, float] = field(default_factory=dict)
 
     #: Las rutas que vio el recorrido: código más archivos de construcción.
@@ -107,10 +117,12 @@ def build(root: Path, db: Path, *, log: Log = lambda _m: None,
 
     with clock("deducir"):
         report.layer_prefix = _assign_layers(facts)
-        edges = _resolve(facts)
+        raices = leer_raices(root, paths)
+        report.fuentes_de_rutas = raices.fuentes
+        edges = _resolve(facts, raices)
 
     with clock("historial"):
-        churn = git_churn(root)
+        actividad = git_actividad(root)
 
     source = [f for f in facts if f.kind is Kind.SOURCE]
     report.files = len(source)
@@ -121,6 +133,7 @@ def build(root: Path, db: Path, *, log: Log = lambda _m: None,
     for edge in edges:
         key = edge.kind.value if edge.resolved else "externo"
         report.edges[key] = report.edges.get(key, 0) + 1
+        report.probables += edge.resolved and not edge.seguro
 
     with clock("guardar"):
         with IndexWriter(db) as writer:
@@ -130,7 +143,11 @@ def build(root: Path, db: Path, *, log: Log = lambda _m: None,
                 "lines": report.lines,
                 "languages": ",".join(report.languages),
                 "layer_prefix": report.layer_prefix,
-            }, stats, churn)
+                "fuentes_de_rutas": ";".join(report.fuentes_de_rutas),
+                "commits_total": actividad.total,
+                "commits_recientes": actividad.total_reciente,
+                "ventana_dias": actividad.dias,
+            }, stats, actividad.commits, actividad.recientes)
     return report
 
 
@@ -240,17 +257,20 @@ def _common_prefix(paths: list[str]) -> list[str]:
 
 
 # ── 2 · las aristas ─────────────────────────────────────────────────────────
-def _resolve(facts: list[FileFacts]) -> list[Edge]:
+def _resolve(facts: list[FileFacts], raices: Raices | None = None) -> list[Edge]:
     """Todas las dependencias del proyecto, por las tres vías."""
-    imports = _import_edges(facts)
+    imports = _import_edges(facts, raices)
     reachable: dict[str, set[str]] = {}
+    seguros: dict[str, set[str]] = {}
     for edge in imports:
         if edge.resolved:
             reachable.setdefault(edge.src, set()).add(edge.dst)
-    return imports + _symbol_edges(facts, reachable) + _mention_edges(facts)
+            if edge.seguro:
+                seguros.setdefault(edge.src, set()).add(edge.dst)
+    return imports + _symbol_edges(facts, reachable, seguros) + _mention_edges(facts)
 
 
-def _import_edges(facts: list[FileFacts]) -> list[Edge]:
+def _import_edges(facts: list[FileFacts], raices: Raices | None = None) -> list[Edge]:
     """Un include o import por arista, resuelto contra el propio proyecto.
 
     El trabajo fino —qué archivo es `..langs.spec`— está en `resolve.py`, que
@@ -264,37 +284,81 @@ def _import_edges(facts: list[FileFacts]) -> list[Edge]:
     descarte, la ficha de un archivo listaba veinte dependencias de fuera donde
     hay cuatro bibliotecas, y eso tapaba lo único que interesa de la lista: si
     algo que debería ser de casa está saliendo fuera.
+
+    **Y cada flecha dice si es segura.**  Lo es si se encontró como la
+    encontraría el compilador —la ruta escrita, desde quien importa, desde una
+    carpeta que el proyecto declara o desde una que usan al menos `CONSENSO`
+    archivos—; si se casó por parecido, queda como «probable».
     """
-    resolver = ImportResolver(facts)
-    out: list[Edge] = []
+    resolver = ImportResolver(facts, raices)
+    out: list[Edge | tuple] = []
+    usos: dict[str, set[str]] = {}          # raíz → quién escribe rutas desde ella
+
+    def resuelve(f: FileFacts):
+        resuelto: dict[str, list[str]] = {}
+        via_de: dict[str, str] = {}
+        missing: list[str] = []
+        for raw in f.imports:
+            hit, via = resolver.resolve_con_via(raw, f.path, f.ext)
+            targets = [t for t in hit if t != f.path]
+            if targets:
+                resuelto[raw] = targets
+                via_de[raw] = via
+                if via.startswith("raiz:"):
+                    usos.setdefault(via[5:], set()).add(f.path)
+            else:
+                missing.append(raw)
+        return resuelto, via_de, missing
+
+    hechos = {f.path: resuelve(f) for f in facts}
+    # Segunda pasada, sólo para lo dudoso: con las raíces que ya usa el proyecto, un empate
+    # (`frameobject.h` en `Include/` y en `Include/cpython/`) se decide por la que usan todos.
+    resolver.conocidas = {r for r, quien in usos.items() if len(quien) >= CONSENSO}
+    for f in facts:
+        if ADIVINADA in hechos[f.path][1].values():
+            hechos[f.path] = resuelve(f)
+
     for f in facts:
         spec = language_of(f.ext)
         sep = spec.module_sep if spec is not None else "/"
         written = set(f.imports)
-        resuelto: dict[str, list[str]] = {}
-        missing: list[str] = []
-        for raw in f.imports:
-            targets = [t for t in resolver.resolve(raw, f.path, f.ext)
-                       if t != f.path]
-            if targets:
-                resuelto[raw] = targets
-            else:
-                missing.append(raw)
+        resuelto, via_de, missing = hechos[f.path]
 
         found: dict[str, str] = {}
+        vias: dict[str, list[str]] = {}
         for raw, targets in resuelto.items():
             if _es_solo_la_puerta(raw, targets, resuelto, sep, resolver):
                 continue
+            # `from django.apps import apps` deja `django.apps.apps`: si el módulo resolvió sin
+            # dudas y esto sólo por parecido (`tests/apps/apps.py`), es un nombre de dentro.
+            cabeza = raw.rsplit(sep, 1)[0] if sep in raw.lstrip(sep) else ""
+            if (via_de[raw] == ADIVINADA and cabeza in via_de
+                    and via_de[cabeza] != ADIVINADA):
+                continue
             for target in targets:
                 found.setdefault(target, raw)
+                vias.setdefault(target, []).append(via_de[raw])
         for target, raw in found.items():
-            out.append(Edge(f.path, target, EdgeKind.INCLUDE, raw))
+            out.append((f.path, target, raw, vias[target]))
         for raw in missing:
             head = raw.rsplit(sep, 1)[0] if sep in raw else ""
             if head and head in written:
                 continue
             out.append(Edge(f.path, raw, EdgeKind.INCLUDE, raw, resolved=False))
-    return out
+
+    declaradas = raices.carpetas if raices is not None else set()
+
+    def cierta(via: str) -> bool:
+        if via == EXACTA:
+            return True
+        if via == ADIVINADA:
+            return False
+        raiz = via[5:]
+        return raiz == "" or raiz in declaradas or len(usos.get(raiz, ())) >= CONSENSO
+
+    return [e if isinstance(e, Edge) else
+            Edge(e[0], e[1], EdgeKind.INCLUDE, e[2], seguro=any(cierta(v) for v in e[3]))
+            for e in out]
 
 
 def _es_solo_la_puerta(raw: str, targets: list[str],
@@ -327,8 +391,8 @@ def _es_solo_la_puerta(raw: str, targets: list[str],
     return False
 
 
-def _symbol_edges(facts: list[FileFacts],
-                  reachable: dict[str, set[str]]) -> list[Edge]:
+def _symbol_edges(facts: list[FileFacts], reachable: dict[str, set[str]],
+                  seguros: dict[str, set[str]] | None = None) -> list[Edge]:
     """Quién usa un símbolo que define otro.
 
     Ésta es la vía que ve el acoplamiento que no aparece en ningún `#include`:
@@ -354,6 +418,9 @@ def _symbol_edges(facts: list[FileFacts],
     con eso el núcleo del programa aparecía dependiendo de la consola diez veces.
     En C y C++ no se aplica: allí una cabecera arrastra a las suyas y un tipo
     llega sin que nadie lo pida, que es justo donde este rastro sirve para algo.
+
+    Un símbolo casa por su NOMBRE, así que la flecha sólo es segura si además
+    quien lo usa importa (con import seguro) el archivo que lo define.
     """
     from .analysis.metrics import es_accesorio, es_ajeno
     from .langs import of as language_of
@@ -371,6 +438,23 @@ def _symbol_edges(facts: list[FileFacts],
     owner = {name: next(iter(paths))
              for name, paths in owners.items() if len(paths) == 1}
 
+    # En C y C++ un tipo llega por la cadena de cabeceras: confirmado si su archivo (o su pareja
+    # `.h`/`.cpp`) está a `CIERRE_HONDO` includes seguros o menos.
+    stem_of = {f.path: f.stem for f in facts}
+    pareja: dict[str, set[str]] = {}
+    for f in facts:
+        pareja.setdefault(f.path.rsplit(".", 1)[0].lower(), set()).add(f.path)
+    memo: dict[str, frozenset[str]] = {}
+
+    def cierre(src: str) -> frozenset[str]:
+        if src not in memo:
+            vistos, frente = set(), [src]
+            for _ in range(CIERRE_HONDO):
+                frente = [d for s in frente for d in (seguros or {}).get(s, ()) if d not in vistos]
+                vistos.update(frente)
+            memo[src] = frozenset(p for d in vistos for p in pareja[d.rsplit(".", 1)[0].lower()])
+        return memo[src]
+
     out: list[Edge] = []
     for f in facts:
         if f.kind is not Kind.SOURCE:
@@ -383,6 +467,7 @@ def _symbol_edges(facts: list[FileFacts],
         gated = spec is not None and spec.explicit_imports
         scope = spec.symbol_kinds if spec is not None else frozenset()
         allowed = reachable.get(f.path, frozenset())
+        confirmados = (seguros or {}).get(f.path, frozenset()) if gated else cierre(f.path)
         # El vocabulario es un conjunto, y recorrer un conjunto sigue el
         # orden de sus huellas: cambia entre ejecuciones del intérprete.
         # Ordenado, dos indexados del mismo proyecto dan el mismo índice,
@@ -409,7 +494,11 @@ def _symbol_edges(facts: list[FileFacts],
                 continue
             if target in ajeno and target not in allowed:
                 continue
-            out.append(Edge(f.path, target, EdgeKind.SYMBOL, ident))
+            # En QML el tipo ES el archivo (`GraphCanvas { }` → GraphCanvas.qml): la regla del lenguaje.
+            es_el_archivo = spec is not None and spec.file_is_type and stem_of[target] == ident
+            # `class ChartWidget;` es el código diciendo de qué tipo depende, sin cabecera por medio.
+            out.append(Edge(f.path, target, EdgeKind.SYMBOL, ident,
+                            seguro=es_el_archivo or target in confirmados or ident in f.adelantadas))
     return out
 
 

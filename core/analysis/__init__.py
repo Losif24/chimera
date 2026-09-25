@@ -244,6 +244,26 @@ class ProjectView:
         """
         return self.repo.churn
 
+    def tendencia(self, path: str) -> int:
+        """+1 se está calentando, -1 se ha enfriado, 0 a su ritmo (`churn.tendencia`)."""
+        meta = self.repo.meta
+
+        def cifra(clave: str) -> int:
+            try:
+                return int(meta.get(clave, 0))
+            except ValueError:
+                return 0
+        return _churn.tendencia(self.churn.get(path, 0), self.repo.churn_reciente.get(path, 0),
+                                cifra("commits_total"), cifra("commits_recientes"))
+
+    @property
+    def ventana_dias(self) -> int:
+        """Ancho de la ventana «reciente» con que se midió la tendencia (0 = sin historial)."""
+        try:
+            return int(self.repo.meta.get("ventana_dias", 0))
+        except ValueError:
+            return 0
+
     @cached_property
     def risk(self) -> list[RiskFile]:
         return risk_hotspots(self.files, self.graph, self.churn)

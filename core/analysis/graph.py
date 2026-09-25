@@ -108,6 +108,9 @@ class DependencyGraph:
     #: Por qué vía(s) está unido cada par — lo que permite decir si un ciclo
     #: rompe la compilación o sólo el diseño (ver `Cycle.category`).
     edge_kinds: dict[tuple[str, str], frozenset[EdgeKind]] = field(default_factory=dict)
+    #: Los pares unidos SÓLO por flechas deducidas por parecido (`Edge.seguro`): se dibujan
+    #: aparte y se cuentan aparte, para no presentarlos como hechos.
+    probables: frozenset[tuple[str, str]] = frozenset()
 
     # ── construcción ────────────────────────────────────────────────────────
     @classmethod
@@ -119,6 +122,7 @@ class DependencyGraph:
         forward: dict[str, set[str]] = {}
         backward: dict[str, set[str]] = {}
         pair_kinds: dict[tuple[str, str], set[EdgeKind]] = {}
+        seguros: set[tuple[str, str]] = set()
         for edge in edges:
             if wanted is not None and edge.kind not in wanted:
                 continue
@@ -131,11 +135,14 @@ class DependencyGraph:
             forward.setdefault(edge.src, set()).add(edge.dst)
             backward.setdefault(edge.dst, set()).add(edge.src)
             pair_kinds.setdefault((edge.src, edge.dst), set()).add(edge.kind)
+            if edge.seguro:
+                seguros.add((edge.src, edge.dst))
         return cls(
             nodes=tuple(sorted(node_set)),
             out={k: frozenset(v) for k, v in forward.items()},
             into={k: frozenset(v) for k, v in backward.items()},
             edge_kinds={k: frozenset(v) for k, v in pair_kinds.items()},
+            probables=frozenset(pair_kinds.keys() - seguros),
         )
 
     # ── vecinos ─────────────────────────────────────────────────────────────

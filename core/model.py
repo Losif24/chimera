@@ -129,6 +129,7 @@ class FileFacts:
     mentions: frozenset[str] = frozenset()   # nombres de archivo que cita
     bases: tuple[str, ...] = ()
     qualifiers: frozenset[str] = frozenset()  # lo que el código escribe delante de `::`
+    adelantadas: frozenset[str] = frozenset()  # `class X;`: tipos que C/C++ declara por adelantado
 
     @property
     def defines(self) -> tuple[tuple[str, str], ...]:
@@ -144,6 +145,8 @@ class Edge:
     kind: EdgeKind
     detail: str = ""                # el símbolo concreto, o el include crudo
     resolved: bool = True           # False = apunta fuera del proyecto
+    #: False = deducida por parecido (parte del nombre, un símbolo sin su import): «probable».
+    seguro: bool = True
 
 
 @dataclass(slots=True)

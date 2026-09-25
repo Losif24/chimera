@@ -38,6 +38,7 @@ ApplicationWindow {
     readonly property bool escribiendo: activeFocusItem !== null && activeFocusItem.cursorPosition !== undefined
     readonly property bool hayVentanita: fileMenu.opened || folderMenu.opened || moverPopup.opened
                                          || nuevoPopup.opened || confirmar.opened || teclasPopup.opened
+                                         || paleta.opened
                                          || filesModal.opened || reportsModal.opened
     readonly property bool teclasLibres: !escribiendo && !hayVentanita && !inspector.renaming
 
@@ -175,6 +176,69 @@ ApplicationWindow {
     }
 
     // Doble clic sobre un archivo = abrirlo en CODE (otro programa; `ipc` lo arranca si hace falta).
+    // ── Ctrl+K: lo elegido en la paleta ───────────────────────────────────────
+    function ejecutarPaleta(fila) {
+        switch (fila.tipo) {
+        case "archivo":
+            app.graph.select(fila.clave);
+            canvas.centreOn(fila.clave);
+            break;
+        case "símbolo": {
+            var ruta = fila.clave.split(":")[0];
+            app.graph.select(ruta);
+            canvas.centreOn(ruta);
+            app.reportsPane.setTab("archivo");
+            break;
+        }
+        case "carpeta":
+            if (app.graph.mode !== "rama") app.graph.setMode("rama");
+            app.graph.abrirCarpeta(fila.clave);
+            break;
+        case "vista":
+            app.graph.setMode(fila.clave);
+            break;
+        case "informe":
+            app.reportsPane.setTab(fila.clave);
+            break;
+        case "orden":
+            window.orden(fila.clave);
+            break;
+        }
+    }
+    function orden(clave) {
+        switch (clave) {
+        case "reindexar": app.projects.reindex(); break;
+        case "exportar-png": case "exportar-svg": case "exportar-pdf":
+            canvas.exportarComo(clave.split("-")[1]); break;
+        case "copiar-imagen": {
+            var r = app.graph.copyImage();
+            window.flash(r ? "Imagen copiada · " + r : "No se pudo copiar la imagen");
+            break;
+        }
+        case "copiar-enlace":
+            app.copyText(app.enlaceVista());
+            window.flash("Enlace a esta vista copiado: pégalo en Ctrl+K o pásalo a ch-an");
+            break;
+        case "abrir-enlace": {
+            var fallo = app.abrirEnlace(app.textoPortapapeles());
+            if (fallo) window.flash(fallo);
+            break;
+        }
+        case "pantalla-completa": window.graphFullscreen = !window.graphFullscreen; break;
+        case "encajar": canvas.fit(); break;
+        case "leyenda": canvas.alternarLeyenda(); break;
+        case "enfoque": canvas.alternarEnfoque(); break;
+        case "por-papel": app.graph.setByRole(!app.graph.byRole); break;
+        case "anclar": app.graph.toggleAnchor(); break;
+        case "atras": app.graph.back(); break;
+        case "adelante": app.graph.forward(); break;
+        case "subir": app.graph.subirNivel(); break;
+        case "abrir-code": if (window.selected) window.openEditor(window.selected); break;
+        case "lanzador": window.returnToLauncher(); break;
+        case "teclas": teclasPopup.open(); break;
+        }
+    }
+
     function openEditor(path) {
         ipc.send("code", { cmd: "openFile", project: app.projects.current, path: path, line: 0 });
     }
@@ -201,6 +265,13 @@ ApplicationWindow {
             if (m.name && app.projects.current !== m.name) app.projects.open(m.name);
             window._present();
             break;
+        case "enlace": {
+            // `ch-an "chimera://analisis/…"`: la misma vista, con el mismo encuadre.
+            var fallo = app.abrirEnlace(m.url);
+            if (fallo) window.flash(fallo);
+            window._present();
+            break;
+        }
         case "selectFile":
             if (m.project && app.projects.current !== m.project && !app.projects.open(m.project)) {
                 window.flash("No se ha podido abrir «" + m.project + "»");
@@ -283,6 +354,10 @@ ApplicationWindow {
     Shortcut { sequence: "I";            onActivated: window.alternarFicha() }
     Shortcut { sequence: "L";            enabled: window.teclasLibres; onActivated: canvas.alternarLeyenda() }
     Shortcut { sequence: "F1";           onActivated: teclasPopup.open() }
+    Shortcut { sequences: ["Ctrl+K", "Ctrl+Shift+P"]; onActivated: paleta.abrir("") }
+    // En la rama por módulos, Retroceso sube un nivel (y Alt+↑, como en un explorador de archivos).
+    Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: window.teclasLibres && app.graph.mode === "rama"
+               && app.graph.ramaMigas.length > 1; onActivated: app.graph.subirNivel() }
     // Sobre el archivo elegido: renombrar, abrir sólo él en CODE, mover, duplicar, nuevo junto a él y Papelera.
     Shortcut { sequence: "F2";           enabled: window.teclasLibres && window.selected !== ""
                                          onActivated: window.renombrar(window.selected) }
@@ -308,11 +383,13 @@ ApplicationWindow {
     Shortcut { sequence: "Up";           enabled: window.teclasLibres; onActivated: window.navegar(0, -1) }
     Shortcut { sequence: "Down";         enabled: window.teclasLibres; onActivated: window.navegar(0, 1) }
     Shortcut { sequences: ["Return", "Enter"]; enabled: window.teclasLibres && window.selected !== ""
-                                         onActivated: window.openEditor(window.selected) }
+               // Un módulo de la rama (carpeta/ o fuera:…) no se abre en CODE: se entra en él.
+               onActivated: window.selected.endsWith("/") || window.selected.indexOf("fuera:") === 0
+                            ? app.graph.activate(window.selected) : window.openEditor(window.selected) }
     Shortcut { sequences: ["Menu", "Shift+F10"]; enabled: window.teclasLibres && window.selected !== ""
                                          onActivated: window.acciones(window.selected, inspector, 40, 0) }
     // Una tecla por vista en el orden de la barra; el `if` cubre que haya menos vistas que teclas.
-    Shortcut { sequences: ["1","2","3","4","5","6","7"]
+    Shortcut { sequences: ["1","2","3","4","5","6","7","8"]
                onActivated: {
                    var elegido = app.modes[parseInt(sequence) - 1];
                    if (elegido) app.graph.setMode(elegido.id);
@@ -934,6 +1011,10 @@ ApplicationWindow {
     }
     ConfirmarPopup { id: confirmar }
     TeclasPopup { id: teclasPopup }
+    Paleta {
+        id: paleta
+        onElegido: function(fila) { window.ejecutarPaleta(fila); }
+    }
 
     // ── sin proyecto: decir qué hacer, no dejar la ventana vacía ────────────
     Rectangle {

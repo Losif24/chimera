@@ -130,5 +130,28 @@ class HacesEnLaRama(ProyectoTemporal):
         self.assertTrue(encendidas and all(l.emphasis.value != "muted" for l in encendidas))
 
 
+class ExportarVectorial(ProyectoTemporal):
+    """SVG y PDF con el mismo pintor: sin tope de píxeles y con el texto una sola vez."""
+
+    archivos = ComoDjango.archivos
+
+    def test_svg_y_pdf_se_escriben_con_el_texto_limpio(self):
+        import tempfile
+        from pathlib import Path
+
+        from chimera.render.painter import render_to_vector
+
+        escena = concept_map(self.vista, ColorScheme(self.vista))
+        with tempfile.TemporaryDirectory() as carpeta:
+            svg, pdf = Path(carpeta) / "rama.svg", Path(carpeta) / "rama.pdf"
+            self.assertTrue(render_to_vector(escena, svg, "svg", titulo="prueba · rama"))
+            self.assertTrue(render_to_vector(escena, pdf, "pdf", titulo="prueba · rama"))
+            texto = svg.read_text(encoding="utf-8")
+            self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
+        self.assertIn("<svg", texto)
+        # El halo es un contorno, no ocho copias del rótulo: cada carpeta sale escrita una vez.
+        self.assertEqual(texto.count(">db<"), 1, "el título de la carpeta, repetido")
+
+
 if __name__ == "__main__":
     unittest.main()

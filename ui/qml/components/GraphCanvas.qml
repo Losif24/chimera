@@ -26,13 +26,19 @@ Item {
     //: El archivo que se lleva pegado al ratón para soltarlo en otra carpeta ("" si ninguno).
     readonly property string carrying: canvas.carrying
 
-    function fit() { canvas.fit(); }
+    function fit() { canvas.encajar(); }
     function vecino(path, dx, dy) { return canvas.vecino(path, dx, dy); }
     function asegurarVisible(path) { canvas.asegurarVisible(path); }
     function centreOn(path) { canvas.centre_on(path); }
-    function zoomIn() { canvas.zoom_by(1.25); }
-    function zoomOut() { canvas.zoom_by(0.8); }
-    function askForPng() { pngDialog.open(); }
+    function zoomIn() { canvas.acercar(1.25); }
+    function zoomOut() { canvas.acercar(0.8); }
+    function askForPng() { exportMenu.popup(saveButton, -exportMenu.width - 6, 0); }
+    function exportarComo(formato) { pngDialog.formato = formato; pngDialog.open(); }
+    //: «Sin pruebas ni ejemplos», recordado entre sesiones (lo usan la pastilla y Ctrl+K).
+    function alternarEnfoque() {
+        app.graph.setEnfoque(!app.graph.enfoque);
+        app.setUiPref("sinAccesorios", app.graph.enfoque ? "1" : "0");
+    }
     //: La leyenda se recuerda abierta o cerrada entre sesiones (tecla L).
     property bool leyendaAbierta: app.uiPref("leyenda") === "1"
     readonly property bool esMapa: ["rama", "capas", "vecindario", "peso"].indexOf(app.graph.mode) >= 0
@@ -43,10 +49,35 @@ Item {
 
     Rectangle { anchors.fill: parent; color: theme.canvas }
 
+    // Maquetando en otro hilo (proyectos grandes): una raya fina que corre por arriba; la ventana sigue viva.
+    Item {
+        id: progreso
+        z: 5
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 2
+        visible: app.graph.construyendo
+        clip: true
+        Rectangle {
+            width: progreso.width * 0.22
+            height: progreso.height
+            color: theme.ink_dim
+            NumberAnimation on x {
+                from: -progreso.width * 0.22
+                to: progreso.width
+                duration: 900
+                loops: Animation.Infinite
+                running: progreso.visible
+                easing.type: Easing.InOutQuad
+            }
+        }
+    }
+
     GraphItem {
         id: canvas
         anchors.fill: parent
-        insetTop: cabecera.y + cabecera.height
+        insetTop: cabecera.y + cabecera.height + (migas.visible ? migas.height + 8 : 0)
         insetRight: tools.width + theme.space_3
 
         onNodeHovered: function(path) { root.hovered(path); app.graph.hover(path); }
@@ -70,7 +101,7 @@ Item {
         anchors.rightMargin: theme.space_3 + 40
         spacing: 6
 
-        // Iconos para no tapar el mapa; la activa lleva su nombre y todas lo dicen al pasar (y 1…7).
+        // Iconos para no tapar el mapa; la activa lleva su nombre y todas lo dicen al pasar (y 1…8).
         Rectangle {
             id: modeBar
             width: modeRow.width + 8
@@ -176,10 +207,7 @@ Item {
                     checked: app.graph.enfoque
                     tip: "Quita del dibujo " + app.graph.accesorios + " archivos de pruebas, ejemplos y "
                          + "documentación: queda el producto. La lista y los informes no cambian."
-                    onToggled: {
-                        app.graph.setEnfoque(!app.graph.enfoque);
-                        app.setUiPref("sinAccesorios", app.graph.enfoque ? "1" : "0");
-                    }
+                    onToggled: root.alternarEnfoque()
                     Component.onCompleted: if (app.uiPref("sinAccesorios") === "1") app.graph.setEnfoque(true)
                 }
                 Pill {
@@ -212,13 +240,67 @@ Item {
         }
     }
 
-    Leyenda {
+    // ── dónde se está en la rama por módulos: proyecto › carpeta › …; cada miga vuelve a su nivel ─
+    Row {
+        id: migas
         anchors.top: cabecera.bottom
+        anchors.left: cabecera.left
+        anchors.topMargin: 8
+        spacing: 6
+        visible: app.graph.mode === "rama" && app.graph.ramaMigas.length > 0
+        Repeater {
+            model: app.graph.ramaMigas
+            delegate: Row {
+                required property var modelData
+                required property int index
+                readonly property bool ultima: index === app.graph.ramaMigas.length - 1
+                spacing: 6
+                Text {
+                    visible: index > 0
+                    text: "›"
+                    color: theme.ink_faint
+                    font.pixelSize: theme.body
+                    font.family: theme.ui
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: modelData.nombre
+                    color: ultima ? theme.ink : (miga.containsMouse ? theme.ink : theme.ink_faint)
+                    font.pixelSize: theme.body
+                    font.family: theme.ui
+                    font.weight: ultima ? Font.DemiBold : Font.Normal
+                    anchors.verticalCenter: parent.verticalCenter
+                    MouseArea {
+                        id: miga
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        enabled: !parent.parent.ultima
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: app.graph.abrirCarpeta(modelData.ruta)
+                    }
+                }
+            }
+        }
+        Text {
+            visible: app.graph.ramaResumen !== ""
+            text: "   ·   " + app.graph.ramaResumen + "   ·   doble clic en uno para entrar"
+            color: theme.ink_faint
+            font.pixelSize: theme.small
+            font.family: theme.ui
+            anchors.verticalCenter: parent.verticalCenter
+        }
+    }
+
+    Leyenda {
+        anchors.top: migas.visible ? migas.bottom : cabecera.bottom
         anchors.left: cabecera.left
         anchors.topMargin: theme.space_2
         visible: root.leyendaAbierta && root.esMapa && canvas.carrying === ""
         modo: app.graph.mode
         porPapel: app.graph.byRole
+        modulos: app.graph.ramaResumen !== ""
+        deducidas: app.graph.hayDeducidas
         onCerrar: root.alternarLeyenda()
     }
 
@@ -240,17 +322,17 @@ Item {
         IconButton {
             iconName: "fit"
             tip: "Encajar todo  (F)"
-            onClicked: canvas.fit()
+            onClicked: canvas.encajar()
         }
         IconButton {
             iconName: "zoom-in"
             tip: "Acercar  (+ o rueda)"
-            onClicked: canvas.zoom_by(1.25)
+            onClicked: canvas.acercar(1.25)
         }
         IconButton {
             iconName: "zoom-out"
             tip: "Alejar  (- o rueda)"
-            onClicked: canvas.zoom_by(0.8)
+            onClicked: canvas.acercar(0.8)
         }
         IconButton {
             iconName: "image"
@@ -261,17 +343,37 @@ Item {
             }
         }
         IconButton {
+            id: saveButton
             iconName: "save"
-            tip: "Guardar el grafo como PNG  (Ctrl+S)"
-            onClicked: pngDialog.open()
+            tip: "Guardar el grafo: PNG, SVG o PDF  (Ctrl+S)"
+            onClicked: root.askForPng()
+        }
+    }
+
+    // PNG para pegar; SVG y PDF, vectoriales, para documentos e imprenta (sin límite de tamaño).
+    ThemedMenu {
+        id: exportMenu
+        menuWidth: 250
+        Repeater {
+            model: [{f: "png", t: "Imagen PNG", h: "para pegar o compartir"},
+                    {f: "svg", t: "Vectorial SVG", h: "web, Figma, presentaciones"},
+                    {f: "pdf", t: "Documento PDF", h: "informes e impresión"}]
+            delegate: ThemedMenuItem {
+                required property var modelData
+                checkColumn: false
+                text: modelData.t
+                hint: modelData.h
+                onTriggered: { pngDialog.formato = modelData.f; pngDialog.open(); }
+            }
         }
     }
 
     FolderDialog {
         id: pngDialog
-        title: "¿Dónde se guarda la imagen?"
+        property string formato: "png"
+        title: "¿Dónde se guarda el " + formato.toUpperCase() + "?"
         onAccepted: {
-            var written = app.graph.savePng(selectedFolder);
+            var written = app.graph.exportar(formato, selectedFolder);
             root.flash(written ? "Guardado en " + written : "No se ha podido guardar");
         }
     }

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 #: Se pregunta desde `core.build`, en el hilo del worker de indexado —nunca
@@ -34,6 +35,29 @@ def git_churn(root: Path) -> dict[str, int]:
     """Cuántos commits ha tocado cada archivo.  `{}` si no hay git que
     preguntar —no es un repositorio, no hay `git` instalado, tarda
     demasiado—: el llamador lo trata como «no se sabe», no como un error.
+    """
+    return git_actividad(root).commits
+
+
+#: La ventana de «reciente»: el último cuarto del historial, entre una semana y tres meses.
+#: Relativa al último commit y no a hoy: un proyecto parado hace un año también tiene tendencia.
+VENTANA_PARTE = 0.25
+VENTANA_MIN_DIAS, VENTANA_MAX_DIAS = 7, 90
+
+
+@dataclass
+class Actividad:
+    """Commits por archivo en todo el historial y en la ventana reciente, y los totales."""
+
+    commits: dict[str, int] = field(default_factory=dict)
+    recientes: dict[str, int] = field(default_factory=dict)
+    total: int = 0                  # commits del historial
+    total_reciente: int = 0         # commits dentro de la ventana
+    dias: int = 0                   # ancho de la ventana
+
+
+def git_actividad(root: Path) -> Actividad:
+    """`git log` con la fecha de cada commit: el total por archivo y cuántos caen en la ventana.
 
     `--relative` deja las rutas relativas a `root` y no a la raíz del
     repositorio: hace falta cuando el proyecto indexado es una subcarpeta
@@ -42,21 +66,51 @@ def git_churn(root: Path) -> dict[str, int]:
     """
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), "log", "--pretty=format:",
+            ["git", "-C", str(root), "log", "--pretty=format:%x1e%ct",
              "--name-only", "--relative"],
             capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
             encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
-        return {}
+        return Actividad()
     if result.returncode != 0:
-        return {}
-    counts: dict[str, int] = {}
-    for line in result.stdout.splitlines():
-        path = line.strip().replace("\\", "/")
-        if not path:
-            continue
-        counts[path] = counts.get(path, 0) + 1
-    return counts
+        return Actividad()
+    bloques: list[tuple[int, list[str]]] = []
+    for bloque in result.stdout.split("\x1e"):
+        lineas = [l.strip().replace("\\", "/") for l in bloque.splitlines()]
+        lineas = [l for l in lineas if l]
+        if lineas and lineas[0].isdigit():
+            bloques.append((int(lineas[0]), lineas[1:]))
+    if not bloques:
+        return Actividad()
+    ultimo = max(t for t, _ in bloques)
+    primero = min(t for t, _ in bloques)
+    dias = round(min(VENTANA_MAX_DIAS, max(VENTANA_MIN_DIAS,
+                                           (ultimo - primero) / 86400 * VENTANA_PARTE)))
+    desde = ultimo - dias * 86400
+    out = Actividad(total=len(bloques), dias=dias)
+    for fecha, archivos in bloques:
+        reciente = fecha >= desde
+        out.total_reciente += reciente
+        for path in archivos:
+            out.commits[path] = out.commits.get(path, 0) + 1
+            if reciente:
+                out.recientes[path] = out.recientes.get(path, 0) + 1
+    return out
+
+
+def tendencia(commits: int, recientes: int, total: int, total_reciente: int) -> int:
+    """+1 si se está calentando, -1 si se ha enfriado, 0 si va a su ritmo o no se sabe.
+
+    Se compara con lo que le tocaría: si la ventana tiene el 20 % de los commits del
+    proyecto, un archivo que va a su ritmo tiene ahí el 20 % de los suyos."""
+    if not total or not total_reciente or total_reciente >= total:
+        return 0
+    esperado = commits * total_reciente / total
+    if recientes >= 2 and recientes >= 1.5 * esperado + 1:
+        return 1
+    if commits >= 5 and recientes == 0 and esperado >= 1.5:
+        return -1
+    return 0
 
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")

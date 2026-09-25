@@ -36,7 +36,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 DDL = """
 CREATE TABLE meta (
@@ -75,12 +75,14 @@ CREATE TABLE edges (
     dst      TEXT,
     kind     TEXT,
     detail   TEXT,
-    resolved INTEGER
+    resolved INTEGER,
+    seguro   INTEGER
 );
 
 CREATE TABLE churn (
-    path    TEXT PRIMARY KEY,
-    commits INTEGER
+    path      TEXT PRIMARY KEY,
+    commits   INTEGER,
+    recientes INTEGER
 );
 
 CREATE INDEX ix_files_folder  ON files(folder);

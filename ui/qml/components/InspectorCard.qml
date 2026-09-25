@@ -174,7 +174,11 @@ Rectangle {
                 textFormat: Text.StyledText
                 text: !card.hasInfo ? "" :
                       "usado por " + card.cifra(card.info.usedBy) + "  ·  depende de "
-                      + card.cifra(card.info.dependsOn) + "  ·  " + card.cifra(card.info.lines) + " líneas"
+                      + card.cifra(card.info.dependsOn)
+                      // Las que el proyecto no confirma (a trazos en el lienzo), dichas aparte.
+                      + (card.info.deducidas > 0 ? "  ·  " + card.cifra(card.info.deducidas)
+                         + (card.info.deducidas === 1 ? " deducida" : " deducidas") : "")
+                      + "  ·  " + card.cifra(card.info.lines) + " líneas"
                 color: theme.ink_faint
                 font.pixelSize: theme.small
                 font.family: theme.ui

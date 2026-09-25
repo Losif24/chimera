@@ -235,10 +235,18 @@ class Repository:
     # ── aristas ─────────────────────────────────────────────────────────────
     @cached_property
     def _all_edges(self) -> list[Edge]:
+        # Un índice de antes de la v4 no distingue: todo cuenta como seguro hasta reindexar.
+        seguro = "seguro" if self.certeza_conocida else "1 AS seguro"
         return [Edge(src=r["src"], dst=r["dst"], kind=EdgeKind(r["kind"]),
-                     detail=r["detail"] or "", resolved=bool(r["resolved"]))
+                     detail=r["detail"] or "", resolved=bool(r["resolved"]),
+                     seguro=bool(r["seguro"]))
                 for r in self.con.execute(
-                    "SELECT src, dst, kind, detail, resolved FROM edges")]
+                    f"SELECT src, dst, kind, detail, resolved, {seguro} FROM edges")]
+
+    @property
+    def certeza_conocida(self) -> bool:
+        """Si el índice sabe qué flechas son deducidas (esquema 4 en adelante)."""
+        return self.schema_version >= 4
 
     def edges(self, kinds: Iterable[EdgeKind] | None = None) -> list[Edge]:
         """Las aristas del proyecto, opcionalmente filtradas por vía."""
@@ -274,4 +282,13 @@ class Repository:
         except sqlite3.OperationalError:
             return {}
         return {r["path"]: r["commits"] for r in rows}
+
+    @cached_property
+    def churn_reciente(self) -> dict[str, int]:
+        """Commits por archivo dentro de la ventana reciente (`churn.git_actividad`); `{}` si no se sabe."""
+        try:
+            rows = self.con.execute("SELECT path, recientes FROM churn")
+        except sqlite3.OperationalError:
+            return {}
+        return {r["path"]: r["recientes"] or 0 for r in rows}
 

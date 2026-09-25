@@ -48,6 +48,8 @@ BUILD_NAMES = frozenset({
 _IDENT = re.compile(r'\b([A-Za-z_]\w{2,})\b')
 #: `col::bajo(x)`: el nombre usado como espacio de nombres, no una variable que se llame igual.
 _QUALIFIED = re.compile(r'\b([A-Za-z_]\w*)\s*::')
+#: `class ChartWidget;`: el código nombra el tipo que usa sin incluir su cabecera.
+_ADELANTADA = re.compile(r'\b(?:class|struct)\s+([A-Za-z_]\w*)\s*;')
 
 # Palabras que aparecen en todas partes y no dicen nada del acoplamiento.
 NOISE = frozenset({
@@ -139,6 +141,8 @@ def scan(path: Path, root: Path) -> FileFacts | None:
     facts.bases = _bases(code, spec, facts.symbols)
     facts.idents = frozenset(w for w in _IDENT.findall(code) if w not in NOISE)
     facts.qualifiers = frozenset(_QUALIFIED.findall(code)) if "::" in code else frozenset()
+    if spec.includes_files:
+        facts.adelantadas = frozenset(_ADELANTADA.findall(code))
 
     # El papel se decide sobre el TEXTO original: una URL o un CREATE TABLE son
     # pruebas, y el código pelado ya las ha blanqueado.  El vocabulario, en

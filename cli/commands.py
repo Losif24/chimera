@@ -8,10 +8,16 @@ antes había que sacar leyendo tres informes.
 """
 from __future__ import annotations
 
+import json
+import shutil
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+from ..core.analysis import ProjectView
 from ..core.build import build
+from ..core.store import Repository
 from ..entrega_rapida import encargo_por_ruta
 from ..core.store import registry
 from ..report import as_markdown, as_text, reports
@@ -309,7 +315,7 @@ class Readme(Command):
 @command
 class Branch(Command):
     name = "rama"
-    usage = ("rama [salida.png] "
+    usage = ("rama [salida.png|.svg|.pdf] "
              "[--vista rama|capas|peso|calor|reparto|lineas]")
     summary = "todo el proyecto en una sola imagen, sin abrir la ventana"
 
@@ -317,8 +323,8 @@ class Branch(Command):
         from PySide6.QtGui import QGuiApplication
 
         from ..render import ColorScheme
-        from ..render.layout import LAYOUTS
-        from ..render.painter import render_to_image
+        from ..render.layout import LAYOUTS, marcar_probables
+        from ..render.painter import FORMATOS_VECTOR, render_to_image, render_to_vector
 
         arguments = list(ctx.args)
         mode = "rama"
@@ -336,18 +342,239 @@ class Branch(Command):
 
         view = ctx.view
         application = QGuiApplication.instance() or QGuiApplication([])
-        scene = LAYOUTS[mode](view, ColorScheme(view))
+        scene = marcar_probables(LAYOUTS[mode](view, ColorScheme(view)), view)
         destination = Path(arguments[0]) if arguments \
             else Path(f"{view.name}_{mode}.png")
 
-        image = render_to_image(scene)
-        if not image.save(str(destination)):
-            console.fail(f"No se ha podido escribir {destination}")
+        formato = destination.suffix.lower().lstrip(".")
+        if formato in FORMATOS_VECTOR:
+            # Vectorial: sin tope de píxeles, cada tarjeta con su nombre (para documentos e imprenta).
+            if not render_to_vector(scene, destination, formato, titulo=f"{view.name} · {mode}"):
+                console.fail(f"No se ha podido escribir {destination}")
+            tamano = f"{destination.stat().st_size / 1024:.0f} KB"
+        else:
+            image = render_to_image(scene)
+            if not image.save(str(destination)):
+                console.fail(f"No se ha podido escribir {destination}")
+            tamano = f"{image.width()}x{image.height()} px"
         backward = sum(1 for link in scene.links if link.backward)
-        console.ok(f"{destination}   {image.width()}x{image.height()} px")
+        console.ok(f"{destination}   {tamano}")
         console.out(f"  {len(scene.nodes)} archivos · "
                     f"{sum(1 for l in scene.links if not l.decorative)} conexiones · "
                     f"{backward} hacia atrás (en rojo)")
+        del application
+
+
+def _opcion(args: list[str], nombre: str) -> str | None:
+    """Saca `--nombre valor` de la lista y devuelve el valor (None si no está)."""
+    if nombre not in args:
+        return None
+    i = args.index(nombre)
+    if i + 1 >= len(args):
+        console.fail(f"Falta el valor de {nombre}.")
+    valor = args[i + 1]
+    del args[i:i + 2]
+    return valor
+
+
+def _bandera(args: list[str], nombre: str) -> bool:
+    if nombre in args:
+        args.remove(nombre)
+        return True
+    return False
+
+
+@contextmanager
+def _vista_de(ctx: Context, carpeta: Path | None):
+    """(vista, raíz): la carpeta indexada al momento (CI) o el proyecto registrado."""
+    if carpeta is None:
+        yield ctx.view, Path(ctx.project.root)
+        return
+    if not carpeta.is_dir():
+        console.fail(f"No existe la carpeta {carpeta}")
+    temporal = Path(tempfile.mkdtemp(prefix="chimera_ci_"))
+    repo = None
+    try:
+        console.note(f"Indexando {carpeta} …")
+        build(carpeta, temporal / "indice.db")
+        repo = Repository(temporal / "indice.db")
+        yield ProjectView(repo, carpeta.name, carpeta), carpeta
+    finally:
+        if repo is not None:
+            repo.close()
+        shutil.rmtree(temporal, ignore_errors=True)
+
+
+def _balance_en_texto(b, detalle: bool = True) -> list[str]:
+    """El balance como lo lee una persona o un log de CI: lo que rompe, lo que avisa, lo arreglado."""
+    lineas: list[str] = []
+    for src, dst, seguro in b.atras_nuevas:
+        marca = "✗" if seguro else "!"
+        coletilla = "" if seguro else "   (deducida: avisa, no rompe)"
+        lineas.append(f"  {marca} contra las capas   {src} → {dst}{coletilla}")
+    for ciclo, entran, antes, seguro in b.ciclos_nuevos:
+        cuerpo = ", ".join(entran[:6]) + (f" y {len(entran) - 6} más" if len(entran) > 6 else "")
+        que = f"ciclo nuevo ({len(ciclo)})" if not antes else f"ciclo creció {antes} → {len(ciclo)} · entran"
+        coletilla = "" if seguro else "   (lo cierra una deducida: avisa, no rompe)"
+        lineas.append(f"  {'✗' if seguro else '!'} {que}   {cuerpo}{coletilla}")
+    for regla, src, dst, seguro in b.reglas_nuevas:
+        coletilla = "" if seguro else "   (deducida: avisa, no rompe)"
+        lineas.append(f"  {'✗' if seguro else '!'} regla «{regla}»   {src} → {dst}{coletilla}")
+    if detalle:
+        for src, dst in b.atras_arregladas:
+            lineas.append(f"  ✓ ya no va contra las capas   {src} → {dst}")
+        for ciclo, salen in b.ciclos_resueltos:
+            que = f"ciclo deshecho ({len(ciclo)})" if len(salen) == len(ciclo) else "salen de un ciclo"
+            cuerpo = ", ".join(salen[:6]) + (f" y {len(salen) - 6} más" if len(salen) > 6 else "")
+            lineas.append(f"  ✓ {que}   {cuerpo}")
+        for regla, src, dst in b.reglas_arregladas:
+            lineas.append(f"  ✓ regla «{regla}» ya se cumple   {src} → {dst}")
+    return lineas
+
+
+@command
+class Comprobar(Command):
+    name = "comprobar"
+    usage = "comprobar [carpeta] [--contra <rama>] [--linea-base]"
+    summary = "para CI: sale con 1 si hay ciclos, dependencias contra las capas o reglas rotas NUEVAS"
+    needs_project = False
+
+    def run(self, ctx: Context) -> int:
+        from ..core import tiempo as T
+        from ..core.analysis import reglas as R
+
+        args = list(ctx.args)
+        contra = _opcion(args, "--contra")
+        fijar = _bandera(args, "--linea-base")
+        carpeta = Path(args[0]).resolve() if args else None
+        with _vista_de(ctx, carpeta) as (view, raiz):
+            reglas, malas = R.leer(raiz)
+            for mala in malas:
+                console.warn(f"{R.ARCHIVO}: no entiendo la {mala}")
+            archivo = raiz / ".chimera" / "linea_base.json"
+            base = None
+            if not fijar and not contra and archivo.is_file():
+                base = T.de_json(json.loads(archivo.read_text(encoding="utf-8")))
+            # Las dos fotos con el mismo orden de capas: el aceptado en la línea base, o el de ahora.
+            ahora = T.problemas(view, reglas, base.orden if base and base.orden else None)
+            if fijar:
+                archivo.parent.mkdir(exist_ok=True)
+                archivo.write_text(json.dumps(T.a_json(ahora), ensure_ascii=False, indent=1),
+                                   encoding="utf-8")
+                console.ok(f"Línea base guardada: {archivo}")
+                console.out(f"  {len(ahora.atras)} contra las capas · {len(ahora.ciclos)} ciclos · "
+                            f"{len(ahora.reglas)} reglas rotas quedan aceptadas; sólo fallará lo nuevo.")
+                return 0
+            if contra:
+                try:
+                    with T.indexado(raiz, contra, console.note) as antes_v:
+                        antes = T.problemas(antes_v, reglas, ahora.orden)
+                except T.ErrorDeGit as error:
+                    console.fail(f"No se pudo leer {contra}: {error}")
+                origen = f"contra {contra}"
+            elif base is not None:
+                antes = base
+                origen = "contra la línea base"
+            else:
+                antes = T.Problemas()
+                origen = "sin línea base: cuenta todo (--linea-base acepta lo que hay)"
+            b = T.balance(antes, ahora)
+            console.out(console.heading(f"comprobar · {view.name} · {origen}"))
+            if reglas:
+                console.out(f"  {len(reglas)} reglas de {R.ARCHIVO}")
+            for linea in _balance_en_texto(b):
+                console.out(linea)
+            resumen = (f"{b.rompe} problemas nuevos · {b.avisos} avisos · {b.arreglados} arreglados")
+            if b.rompe:
+                console.warn(f"✗ {resumen}")
+                return 1
+            console.ok(f"✓ {resumen}")
+            return 0
+
+
+@command
+class Comparar(Command):
+    name = "comparar"
+    usage = "comparar <rama> [<otra>]"
+    summary = "qué cambió en la arquitectura entre una rama o commit y ahora (o entre dos)"
+
+    def run(self, ctx: Context) -> None:
+        from ..core import tiempo as T
+        from ..core.analysis import reglas as R
+
+        antes_ref = ctx.arg(0, "la rama o el commit con el que comparar")
+        despues_ref = ctx.args[1] if len(ctx.args) > 1 else None
+        raiz = Path(ctx.project.root) if ctx.project else Path(".")
+        reglas, _malas = R.leer(raiz)
+        try:
+            with T.indexado(raiz, antes_ref, console.note) as antes_v:
+                if despues_ref:
+                    with T.indexado(raiz, despues_ref, console.note) as ahora_v:
+                        ahora, foto_ahora = T.problemas(ahora_v, reglas), T.foto(ahora_v)
+                else:
+                    ahora, foto_ahora = T.problemas(ctx.view, reglas), T.foto(ctx.view)
+                antes, foto_antes = T.problemas(antes_v, reglas, ahora.orden), T.foto(antes_v)
+        except T.ErrorDeGit as error:
+            console.fail(f"git: {error}")
+        titulo = f"{antes_ref} → {despues_ref or 'ahora'}"
+        console.out(console.heading(f"comparar · {ctx.view.name if not despues_ref else raiz.name} · {titulo}"))
+        for campo, nombre in (("archivos", "archivos"), ("lineas", "líneas"),
+                              ("dependencias", "dependencias"), ("ciclos", "grupos enredados"),
+                              ("atras", "contra las capas"), ("deducidas", "deducidas")):
+            a, d = getattr(foto_antes, campo), getattr(foto_ahora, campo)
+            delta = f"{d - a:+,}".replace(",", ".") if d != a else "="
+            console.out(f"  {nombre:<18} {a:>9,} → {d:<9,} {delta}".replace(",", "."))
+        salud = f"{foto_antes.salud * 100:.0f} % → {foto_ahora.salud * 100:.0f} %"
+        console.out(f"  {'salud de capas':<18} {salud}")
+        lineas = _balance_en_texto(T.balance(antes, ahora))
+        if lineas:
+            console.out("")
+            for linea in lineas:
+                console.out(linea)
+
+
+@command
+class Historia(Command):
+    name = "historia"
+    usage = "historia [commits] [salida.svg|.pdf|.png]"
+    summary = "la arquitectura commit a commit: archivos, dependencias, ciclos, contra las capas"
+
+    def run(self, ctx: Context) -> None:
+        from .. import __version__
+        from ..core import tiempo as T
+
+        args = list(ctx.args)
+        n = int(args.pop(0)) if args and args[0].isdigit() else 8
+        salida = Path(args[0]) if args else None
+        raiz = Path(ctx.project.root)
+        cache = registry.HOME / "tiempo" / registry.slug(raiz)
+        try:
+            fotos = T.historia(raiz, max(2, n), cache, __version__, console.note)
+        except T.ErrorDeGit as error:
+            console.fail(f"Sin historial de git: {error}")
+        from ..render.charts import _dia
+        console.out(console.heading(f"historia · {ctx.view.name} · {len(fotos)} commits"))
+        console.out(f"  {'fecha':<9} {'commit':<9} {'archivos':>9} {'deps':>8} {'ciclos':>7} "
+                    f"{'atrás':>6} {'salud':>6}  asunto")
+        for f in fotos:
+            console.out(f"  {_dia(f.fecha):<9} {f.sha[:8]:<9} {f.archivos:>9} {f.dependencias:>8} "
+                        f"{f.ciclos:>7} {f.atras:>6} {f.salud * 100:>5.0f}%  {f.asunto[:50]}")
+        if salida is None:
+            return
+        from PySide6.QtGui import QGuiApplication
+
+        from ..render.charts import evolucion
+        from ..render.painter import FORMATOS_VECTOR, render_to_image, render_to_vector
+        application = QGuiApplication.instance() or QGuiApplication([])
+        escena = evolucion(fotos, ctx.view.name)
+        formato = salida.suffix.lower().lstrip(".")
+        if formato in FORMATOS_VECTOR:
+            hecho = render_to_vector(escena, salida, formato, titulo=f"{ctx.view.name} · historia")
+        else:
+            hecho = render_to_image(escena).save(str(salida))
+        if not hecho:
+            console.fail(f"No se ha podido escribir {salida}")
+        console.ok(str(salida))
         del application
 
 
@@ -374,6 +601,11 @@ def encargo_para(rol: str, texto: str, cwd: Path) -> tuple[dict, str | None]:
     o `ch-an`: una carpeta o archivo (relativos a donde se lanzó, así vale
     `ch-code .`) o el nombre de un proyecto registrado. Devuelve el mensaje y,
     si es un proyecto, su nombre para abrirlo al arrancar."""
+    # Un enlace a una vista (`chimera://analisis/…`, de Ctrl+K → «Copiar el enlace»).
+    from ..ui.paleta import leer_enlace
+    enlace = leer_enlace(texto)
+    if enlace is not None:
+        return {"cmd": "enlace", "url": texto.strip().strip('"')}, enlace["proyecto"]
     por_ruta = encargo_por_ruta(rol, texto, cwd)
     if por_ruta is not None:
         return por_ruta, None

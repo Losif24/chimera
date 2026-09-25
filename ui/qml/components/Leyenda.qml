@@ -7,11 +7,18 @@ Rectangle {
 
     property string modo: ""
     property bool porPapel: false
+    //: La rama por módulos (proyecto grande): se lee de otra manera.
+    property bool modulos: false
+    //: Hay flechas a trazos en el dibujo (deducidas, sin confirmar por el proyecto).
+    property bool deducidas: false
     signal cerrar()
 
-    readonly property var filas: calcular(modo, porPapel)
+    readonly property var filas: calcular(modo, porPapel, modulos).concat(
+        deducidas && modo !== "peso"
+            ? [{ tipo: "trazos", tinta: theme.ink_dim,
+                 texto: "A trazos: deducida por el nombre; el proyecto no la confirma" }] : [])
 
-    function calcular(m, papel) {
+    function calcular(m, papel, porModulos) {
         var color = { tipo: "colores", texto: papel
             ? "Color: su papel, el mismo que en los filtros de la izquierda"
             : "Color: su carpeta; cada bloque lleva uno" };
@@ -20,6 +27,14 @@ Rectangle {
             { tipo: "linea", tinta: theme.info, texto: "Al señalar un archivo: de quién depende él" }];
         var atras = { tipo: "linea", tinta: theme.danger, texto: "Va contra las capas: una de abajo tira de una de arriba" };
         var lejos = { tipo: "tesela", texto: "De lejos una tarjeta es un bloque: acércate o señálala para leer su nombre" };
+        if (m === "rama" && porModulos)
+            return [{ tipo: "caja", texto: "Cada caja es una carpeta: su ancho, cuántos archivos; su raya, de qué papeles" },
+                    { tipo: "texto", texto: "Abajo lo que no depende de nadie de aquí; encima, quien lo usa" },
+                    { tipo: "linea", tinta: theme.ink_dim, texto: "Dependencias sumadas: más opaco, más dependencias" },
+                    atras,
+                    { tipo: "caja", texto: "Contorno discontinuo: fuera de esta carpeta (arriba te usa, abajo la usas)" },
+                    { tipo: "texto", texto: "Doble clic entra en una carpeta; Retroceso sube; las migas vuelven" }]
+                   .concat(senalar);
         if (m === "rama")
             return [color, { tipo: "linea", tinta: theme.accent, texto: "Lo que el arranque pone en marcha" },
                     atras, { tipo: "linea", tinta: theme.muted, texto: "El resto de dependencias" }]
@@ -99,6 +114,15 @@ Rectangle {
                         height: 2
                         radius: 1
                         color: modelData.tinta || "transparent"
+                    }
+                    Row {
+                        visible: modelData.tipo === "trazos"
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 3
+                        Repeater {
+                            model: 4
+                            Rectangle { width: 3.5; height: 1.5; color: modelData.tinta || "transparent" }
+                        }
                     }
                     Row {
                         visible: modelData.tipo === "colores"

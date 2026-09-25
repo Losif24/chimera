@@ -19,7 +19,14 @@ ColumnLayout {
 
     onCyclesChanged: chosen = 0
 
-    function refresh() { root.cycles = app.cyclesData(); }
+    // Sólo a la vista: oculto (casi siempre) se apunta que hay que releer y se relee al enseñarse.
+    property bool _sucio: true
+    function refresh() {
+        if (!root.visible) { root._sucio = true; return; }
+        root._sucio = false;
+        root.cycles = app.cyclesData();
+    }
+    onVisibleChanged: if (visible && _sucio) refresh()
     Component.onCompleted: refresh()
     Connections {
         target: app.graph

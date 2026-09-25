@@ -50,6 +50,10 @@ RESIZE_SETTLE_MS = 160
 #: Mantener pulsado un archivo este tiempo sin moverlo lo «levanta» para soltarlo en otra carpeta.
 HOLD_TO_CARRY_MS = 420
 
+#: Transiciones: cambiar de escena funde la anterior; encender un archivo sube la luz poco a poco.
+FUNDIDO_MS = 200
+LUZ_MS = 110
+
 #: La rejilla de puntos del lienzo: paso en píxeles de pantalla y opacidad de cada punto.
 REJILLA_PX = 24
 REJILLA_ALFA = 38
@@ -140,9 +144,24 @@ class GraphItem(QQuickPaintedItem):
         self._carry_pos = QPointF()
         self._drop: tuple | None = None
 
+        #: El último fotograma de la escena anterior, que se desvanece encima de la nueva.
+        self._fantasma: QPixmap | None = None
+        self._fantasma_alfa = 0.0
+        self._fundido = self._animacion(FUNDIDO_MS, self._al_fundir)
+        #: De 0 a 1 al cambiar lo encendido: el fondo apagado y las aristas vivas entran a la vez.
+        self._luz = 1.0
+        self._encendido = self._animacion(LUZ_MS, self._al_encender)
+
     # ── la escena ───────────────────────────────────────────────────────────
     def set_scene(self, scene: Scene | None, *, keep_view: bool = False) -> None:
         self._soltar_sin_mover()
+        if self._animation is not None:
+            self._animation.stop()                   # el acercamiento de entrar en un módulo acaba aquí
+        if self._scene is not None and scene is not None and self.width() > 1 and self.isVisible():
+            self._fantasma = self._instantanea()
+            self._fantasma_alfa = 1.0
+            self._fundido.stop()
+            self._fundido.start()
         self._scene = scene
         if scene is not None:
             scene.spotlight(self._anchor or self._selected or None)
@@ -180,11 +199,27 @@ class GraphItem(QQuickPaintedItem):
             self._pintar_arrastre(painter)
             return
 
+        fundiendo = self._luz < 1.0
+        previo = self._par_previo(dimmed) if fundiendo and self.__dict__.get("_fundir_fondo") else None
+        if previo is not None:
+            # Se apaga o se enciende el fondo: el par de antes debajo y el nuevo encima, cada vez más opaco.
+            self._blit(painter, previo[0])
+            self._blit(painter, previo[1])
+            painter.setOpacity(self._luz)
+        vivo = self._luz if fundiendo else 1.0            # de un archivo a otro sólo sube lo encendido
         self._blit(painter, self._base_below)
+        painter.setOpacity(vivo)
         self._live(painter, "abajo", dimmed)
+        painter.setOpacity(self._luz if previo is not None else 1.0)
         self._blit(painter, self._base_above)
+        painter.setOpacity(vivo)
         self._live(painter, "arriba", dimmed)
+        painter.setOpacity(1.0)
         self._pintar_arrastre(painter)
+        if self._fantasma is not None:
+            painter.setOpacity(self._fantasma_alfa)
+            painter.drawPixmap(QPointF(0, 0), self._fantasma)
+            painter.setOpacity(1.0)
 
     def _live(self, painter: QPainter, part: str, dimmed: bool) -> None:
         """Lo encendido, encima del fondo: unas decenas de elementos."""
@@ -332,6 +367,51 @@ class GraphItem(QQuickPaintedItem):
         """La mano ha parado: toca dejarlo nítido."""
         self.update()
 
+    # ── transiciones ────────────────────────────────────────────────────────
+    def _animacion(self, ms: int, paso) -> QVariantAnimation:
+        animacion = QVariantAnimation(self)
+        animacion.setDuration(ms)
+        animacion.setStartValue(0.0)
+        animacion.setEndValue(1.0)
+        animacion.setEasingCurve(QEasingCurve.OutCubic)
+        animacion.valueChanged.connect(paso)
+        return animacion
+
+    def _al_fundir(self, t: float) -> None:
+        self._fantasma_alfa = 1.0 - t
+        if t >= 1.0:
+            self._fantasma = None
+        self.update()
+
+    def _al_encender(self, t: float) -> None:
+        self._luz = t
+        self.update()
+
+    def _instantanea(self) -> QPixmap:
+        """Lo que se ve ahora, en una imagen: el fantasma que se desvanece al cambiar de escena."""
+        ratio = self.window().devicePixelRatio() if self.window() else 1.0
+        imagen = QPixmap(max(1, round(self.width() * ratio)), max(1, round(self.height() * ratio)))
+        imagen.setDevicePixelRatio(ratio)
+        imagen.fill(QColor(THEME.palette.canvas))
+        pintor = QPainter(imagen)
+        try:
+            fantasma, self._fantasma = self._fantasma, None      # sin fantasmas dentro del fantasma
+            self.paint(pintor)
+            self._fantasma = fantasma
+        finally:
+            pintor.end()
+        return imagen
+
+    def _par_previo(self, dimmed: bool) -> tuple | None:
+        """El par de fondos del otro énfasis si sigue valiendo para este encuadre (para el fundido)."""
+        spare = self._spare
+        if spare is None or spare[0] == dimmed or spare[1] is None:
+            return None
+        _, below, above, zoom, rect, revision = spare
+        if revision != self._revision or zoom != self._zoom or rect != self._base_rect:
+            return None
+        return below, above
+
     def _rejilla(self, painter: QPainter, ancho: float, alto: float, ox: float, oy: float) -> None:
         """Puntos tenues cada `REJILLA_PX`, pegados al dibujo (se mueven al arrastrar): el vacío se
         lee como lienzo de trabajo y no como un negro plano. Sólo en pantalla; el PNG sale limpio."""
@@ -431,6 +511,34 @@ class GraphItem(QQuickPaintedItem):
         self._animate_to(self._zoom, QPointF(centre.x() - node.x * self._zoom,
                                              centre.y() - node.y * self._zoom))
 
+    def acercar_a(self, path: str) -> None:
+        """Entrar en un módulo: la cámara se acerca a él (el cambio de escena llega a mitad y se funde)."""
+        node = self._scene.node(path) if self._scene is not None else None
+        if node is None:
+            return
+        zoom = min(MAX_ZOOM, self._zoom * 2.4)
+        centro = self._usable_rect().center()
+        self._animate_to(zoom, QPointF(centro.x() - node.x * zoom, centro.y() - node.y * zoom))
+
+    def alejar(self) -> None:
+        """Salir de un módulo: la cámara se aleja desde el centro antes de cambiar de escena."""
+        centro = self._usable_rect().center()
+        zoom = max(MIN_ZOOM, self._zoom / 2.4)
+        self._animate_to(zoom, centro - (centro - self._pan) * (zoom / self._zoom))
+
+    def camara(self) -> tuple[float, float, float]:
+        """(zoom, x, y): el punto de la escena en el centro del hueco útil, para un enlace."""
+        centro = self._usable_rect().center()
+        x, y = self.to_scene(centro.x(), centro.y())
+        return self._zoom, x, y
+
+    def poner_camara(self, zoom: float, x: float, y: float) -> None:
+        """Lleva ese punto de la escena al centro con ese zoom, deslizando (lo contrario de `camara`)."""
+        self._user_view = True
+        zoom = max(MIN_ZOOM, min(MAX_ZOOM, zoom))
+        centro = self._usable_rect().center()
+        self._animate_to(zoom, QPointF(centro.x() - x * zoom, centro.y() - y * zoom))
+
     @Slot(str, float, float, result=str)
     def vecino(self, path: str, dx: float, dy: float) -> str:
         """El archivo más cercano en la dirección (dx, dy) desde `path`; sin `path`, el del centro de la vista."""
@@ -468,6 +576,23 @@ class GraphItem(QQuickPaintedItem):
     def zoom_by(self, factor: float) -> None:
         self._zoom_at(factor, self._usable_rect().center())
 
+    @Slot(float)
+    def acercar(self, factor: float) -> None:
+        """Los botones y las teclas + / −: el mismo paso que `zoom_by`, pero deslizando."""
+        self._user_view = True
+        target = max(MIN_ZOOM, min(MAX_ZOOM, self._zoom * factor))
+        focus = self._usable_rect().center()
+        self._animate_to(target, focus - (focus - self._pan) * (target / self._zoom))
+
+    @Slot()
+    def encajar(self) -> None:
+        """«Encajar todo» pedido a mano (F, el botón): como `fit`, pero deslizando hasta el encuadre."""
+        self._user_view = False
+        if self._scene is None or self.width() <= 1 or self.height() <= 1:
+            return
+        zoom, pan = self._fit_for(self._scene.bounds())
+        self._animate_to(zoom, pan)
+
     def _zoom_at(self, factor: float, focus: QPointF) -> None:
         """Amplía dejando quieto el punto bajo el cursor."""
         self._user_view = True
@@ -503,7 +628,15 @@ class GraphItem(QQuickPaintedItem):
     def _refresh_spotlight(self) -> None:
         if self._scene is None:
             return
-        self._scene.spotlight(self._hovered or self._anchor or self._selected or None)
+        foco = self._hovered or self._anchor or self._selected or ""
+        antes = self.__dict__.get("_foco_pintado", "")
+        if foco != antes:
+            self.__dict__["_foco_pintado"] = foco
+            self.__dict__["_fundir_fondo"] = bool(foco) != bool(antes)
+            self._luz = 0.0
+            self._encendido.stop()
+            self._encendido.start()
+        self._scene.spotlight(foco or None)
         for node in self._scene.nodes:
             node.anchored = bool(self._anchor) and node.path == self._anchor
         self.update()
