@@ -36,7 +36,8 @@ from ..core.analysis import ProjectView
 from ..core.analysis.search import PatronInvalido
 from ..core.build import BuildReport, build
 from ..core.langs import of as language_of
-from ..core.model import EdgeKind, Role
+from ..core.model import EdgeKind, Kind, Role
+from ..core.scan.scanner import kind_of
 from ..core.scan.scanner import scan as scan_file
 from ..core.scan.scanner import symbols_of_text
 from ..core.scan.walker import walk
@@ -2743,10 +2744,12 @@ class Bridge(QObject):
                  "roleColor": ROLE_COLORS.get(row.role, "#5E5E66"),
                  "langIcon": _lang_icon_url(row.lang)}
                 for row in view.files]
-        # Los .md y .sh no están en el índice (ver `_DOC_LANGS`): se buscan en disco
-        # con la misma poda, y van con ruta relativa como las filas del índice.
+        # `view.files` es sólo el código: los .md, las imágenes y los de construcción
+        # (.bat, .vcxproj, CMakeLists…) se buscan en disco con la misma poda que
+        # `browseFolder`, para que abrir la carpeta o el proyecto enseñe lo mismo.
         for file_path in walk(view.root, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS):
-            if file_path.suffix.lower() not in _DOC_EXTS | _IMAGE_EXTS:
+            if (file_path.suffix.lower() not in _DOC_EXTS | _IMAGE_EXTS
+                    and kind_of(file_path) is not Kind.BUILD):
                 continue
             rel = file_path.relative_to(view.root)
             rows.append({"path": rel.as_posix(), "name": file_path.name,
