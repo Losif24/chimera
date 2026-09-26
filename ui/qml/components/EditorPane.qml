@@ -2541,8 +2541,11 @@ Item {
                 //: Qt avisa de `textChanged` también al seleccionar desde código (buscar, sangrar):
                 //: sin comparar, Ctrl+F dejaba el archivo «sin guardar». Por las ediciones que cuenta
                 //: `EditorTools` y no por el texto: leer `editor.text` aquí costaba ~150 ms por tecla.
+                //: Una pestaña restaurada y sin leer también avisa, con su documento vacío: marcarla
+                //: «sin guardar» dejaba que Guardar todo o el autoguardado escribieran ese vacío.
                 property int _edVistas: -1
                 onTextChanged: {
+                    if (!pane._leida) return;
                     var ediciones = tools.ediciones();
                     if (ediciones === editor._edVistas) return;
                     editor._edVistas = ediciones;

@@ -1593,8 +1593,28 @@ VentanaSinMarco {
                                : (app.fileInfo(filePath).lang || app.languageForPath(filePath));
     }
 
+    //: La marca «sin guardar» sólo dice que se tocó el texto: se escribió y se borró lo mismo,
+    //: se deshizo, o quedó de una pestaña rehecha. Antes de preguntar por ella, se compara con
+    //: su archivo; si guardarla no cambiaría nada, se desmarca y no hay aviso.
+    function _confirmarSucias(indices) {
+        for (var k = 0; k < indices.length; k++) {
+            var i = indices[k];
+            if (i < 0 || i >= openTabsModel.count || !openTabsModel.get(i).dirty) continue;
+            var pane = editorRepeater.itemAt(i);
+            if (!pane || pane.esImagen || pane.loadError) continue;
+            // Sin leer, nadie ha podido escribir en ella (y guardarla dejaría el archivo vacío).
+            var igual = !pane._leida
+                     || (pane.untitled ? pane.text === ""
+                                       : app.igualQueEnDisco(pane.diskPath, pane.text, pane.newline));
+            if (!igual) continue;
+            pane.dirty = false;
+            openTabsModel.setProperty(i, "dirty", false);
+        }
+    }
+
     function closeTab(index) {
         if (index < 0 || index >= openTabsModel.count) return;
+        root._confirmarSucias([index]);
         if (openTabsModel.get(index).dirty) {
             root._pendingAction = {type: "tab", index: index};
             confirmDialog.open();
@@ -1609,6 +1629,7 @@ VentanaSinMarco {
         var lista = indices.filter(function(i) { return i >= 0 && i < openTabsModel.count; })
                            .sort(function(a, b) { return b - a; });
         if (lista.length === 0) return;
+        root._confirmarSucias(lista);
         var sucias = lista.filter(function(i) { return openTabsModel.get(i).dirty; }).length;
         if (sucias > 0) {
             root._pendingAction = {type: "tabs", indices: lista, dirty: sucias};
@@ -1700,6 +1721,11 @@ VentanaSinMarco {
         var n = 0;
         for (var i = 0; i < openTabsModel.count; i++) if (openTabsModel.get(i).dirty) n++;
         return n;
+    }
+    //: Las de verdad sin guardar, tras compararlas con su archivo (ver `_confirmarSucias`).
+    function _sinGuardarDeVerdad() {
+        root._confirmarSucias(root._indicesDe(function() { return true; }));
+        return root._dirtyCount();
     }
 
     // ── Archivo ──────────────────────────────────────────────────────────────
@@ -1833,7 +1859,7 @@ VentanaSinMarco {
     }
 
     function closeFolder() {
-        if (root._dirtyCount() > 0) {
+        if (root._sinGuardarDeVerdad() > 0) {
             root._pendingAction = {type: "closeFolder"};
             confirmDialog.open();
             return;
@@ -1872,7 +1898,7 @@ VentanaSinMarco {
     }
 
     function requestClose() {
-        if (root._dirtyCount() > 0) {
+        if (root._sinGuardarDeVerdad() > 0) {
             root._pendingAction = {type: "window"};
             confirmDialog.open();
             return;
@@ -1907,7 +1933,7 @@ VentanaSinMarco {
     }
 
     onClosing: function(closeEvent) {
-        if (root._dirtyCount() > 0) {
+        if (root._sinGuardarDeVerdad() > 0) {
             closeEvent.accepted = false;
             root._pendingAction = {type: "window"};
             confirmDialog.open();

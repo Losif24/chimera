@@ -2259,6 +2259,109 @@ def panorama_y_xampp() -> None:
     v.cerrar()
 
 
+def cerrar_sin_cambios() -> None:
+    """CODE con teclas de verdad: una pestaña restaurada sin mirar no se marca por un aviso de
+    Qt sin edición; escribir y borrar lo mismo marca la pestaña, pero cerrarla no pregunta
+    (guardarla dejaría el archivo igual); con un cambio de verdad, sí."""
+    from PySide6.QtCore import QMetaObject
+    carpeta = registry.HOME / "proyecto"
+    carpeta.mkdir(parents=True)
+    (carpeta / "a.py").write_text("valor = 1\n", encoding="utf-8")
+    (carpeta / "b.py").write_bytes(b"otro = 2\r\n")
+    # La sesión de la vez anterior: a.py a la vista y b.py restaurada sin mirar (sin leer todavía).
+    from ..ui import sesion_code
+    raiz = carpeta.as_posix()
+    sesion_code.guardar("folder:" + str(carpeta), {
+        "pestanas": [{"ruta": f"{raiz}/{n}", "grupo": 0, "linea": 1, "col": 1, "arriba": 1} for n in ("a.py", "b.py")],
+        "activa": 0, "visibles": [0, -1], "division": 0.5})
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": raiz}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+
+    def panel_de(nombre):
+        pendientes = [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.property("extraCursors") is not None and str(item.property("path")).endswith(nombre):
+                return item
+            pendientes.extend(item.childItems())
+        return None
+
+    # Qt avisa de «texto cambiado» sin que nadie escriba (en Windows, con las pestañas restauradas
+    # sin mirar, cerrar CODE preguntaba por cinco archivos intactos).
+    esperar(5000, lambda: panel_de("b.py") is not None)
+    b = panel_de("b.py")
+    check("b.py restaurada y sin leer", b is not None and b.property("_leida") is False,
+          (b is not None, b.property("_leida") if b is not None else None, js(v, "codeEditor.path")))
+    check("restaurar no la marca «sin guardar»", b is not None and b.property("dirty") is False,
+          b.property("dirty") if b is not None else None)
+    if b is not None:
+        internos = list(b.childItems())
+        while internos:
+            hijo = internos.pop(0)
+            if hijo.metaObject().className().startswith("QQuickTextEdit") and hijo.property("readOnly") is False:
+                QMetaObject.invokeMethod(hijo, "textChanged")
+                break
+            internos.extend(hijo.childItems())
+        esperar(150)
+    check("un aviso de Qt sin edición no la marca", b is not None and b.property("dirty") is False,
+          b.property("dirty") if b is not None else None)
+    js(v, "codeEditor.saveAll()")
+    esperar(100)
+    check("«Guardar todo» no la vacía", (carpeta / "b.py").read_bytes() == b"otro = 2\r\n",
+          (carpeta / "b.py").read_bytes()[:40])
+    js(v, "codeEditor.closeTab(1)")
+    esperar(200)
+    check("y cerrarla no pregunta", _texto_visible(v, "Hay cambios sin guardar") is None and panel_de("b.py") is None)
+
+    def texto_del_panel():
+        """El TextEdit del panel activo de a.py (con él se le da el foco al teclado)."""
+        pendientes = [v.root.contentItem()]
+        while pendientes:
+            item = pendientes.pop()
+            if item.property("extraCursors") is not None and item.property("isActive") \
+                    and str(item.property("path")).endswith("a.py"):
+                internos = list(item.childItems())
+                while internos:
+                    hijo = internos.pop(0)
+                    if hijo.metaObject().className().startswith("QQuickTextEdit") and hijo.property("readOnly") is False:
+                        return hijo
+                    internos.extend(hijo.childItems())
+            pendientes.extend(item.childItems())
+        return None
+
+    def abrir_y_escribir(teclas):
+        js(v, f"codeEditor.openFile('{carpeta.as_posix()}/a.py')")
+        esperar(5000, lambda: texto_del_panel() is not None)
+        interno = texto_del_panel()
+        if interno is None:
+            return False
+        interno.forceActiveFocus()
+        QTest.keyClick(v.root, Qt.Key.Key_End)
+        for tecla in teclas:
+            if tecla == "\b":
+                QTest.keyClick(v.root, Qt.Key.Key_Backspace)
+            else:
+                QTest.keyClick(v.root, tecla)
+        esperar(150)
+        return True
+
+    check("abre a.py y escribe «x» y la borra", abrir_y_escribir("x\b"))
+    check("la pestaña queda marcada «sin guardar»", js(v, "codeEditor.dirty") is True)
+    js(v, "codeEditor.closeTab(codeEditor.currentIndex)")
+    esperar(200)
+    check("cerrarla no pregunta: el archivo quedaría igual",
+          _texto_visible(v, "Hay cambios sin guardar") is None and js(v, "codeEditor.path") == "",
+          js(v, "codeEditor.path"))
+    check("abre a.py otra vez y escribe «x»", abrir_y_escribir("x"))
+    js(v, "codeEditor.closeTab(codeEditor.currentIndex)")
+    esperar(200)
+    check("con un cambio de verdad, sí pregunta", _texto_visible(v, "Hay cambios sin guardar") is not None)
+    check("«Seguir editando» lo deja abierto", _clic(v, "Seguir editando") and js(v, "codeEditor.path") != "")
+    check("y el archivo no se tocó", (carpeta / "a.py").read_text(encoding="utf-8") == "valor = 1\n")
+    v.cerrar()
+
+
 def servidor_de_chimera() -> None:
     """El servidor propio con clics: sin instalar, su panel ofrece la descarga (aquí no se baja
     nada) y ya lista las bases de una carpeta de datos de XAMPP; con él «instalado» (sus .exe
@@ -2328,7 +2431,7 @@ ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": 
               "ajuste": linea_y_ajuste, "columna": seleccion_en_columna, "sesion": sesion_restaurada,
               "basedatos": base_de_datos, "estudiar": estudiar_la_base, "graficar": graficar_una_tabla,
               "dbcode": db_con_code, "sqlcode": sql_desde_code, "panorama": panorama_y_xampp,
-              "servidor": servidor_de_chimera}
+              "servidor": servidor_de_chimera, "cerrar": cerrar_sin_cambios}
 
 
 def principal() -> int:

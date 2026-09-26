@@ -2001,6 +2001,20 @@ class Bridge(QObject):
         # guardado se vería como «alguien tocó el archivo por fuera».
         return {"ok": True, "error": "", "stamp": _file_stamp(absolute)}
 
+    @Slot(str, str, str, result=bool)
+    def igualQueEnDisco(self, path: str, text: str, newline: str = "LF") -> bool:
+        """Si guardar `text` dejaría el archivo tal cual está (mismo texto, mismos saltos).
+        Al cerrar: una pestaña marcada «sin guardar» donde se escribió y se borró lo mismo
+        no tiene nada que perder, y no se pregunta por ella."""
+        absolute = self._resolve_editable_path(path)
+        if absolute is None:
+            return False
+        try:
+            raw = absolute.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        return raw.replace("\r\n", "\n").replace("\r", "\n") == text and _dominant_newline(raw) == newline
+
     @Slot(str, result=str)
     def fileStamp(self, path: str) -> str:
         """Una huella de `path` tal y como está AHORA en disco.

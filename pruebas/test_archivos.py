@@ -115,6 +115,17 @@ class IdaYVuelta(unittest.TestCase):
         puente.writeFile("win.cpp", leido["text"] + "b\n", leido["newline"])
         self.assertEqual((self.carpeta / "win.cpp").read_bytes(), b"a\r\nb\r\n")
 
+    def test_escribir_y_borrar_lo_mismo_no_es_un_cambio(self):
+        """Al cerrar CODE, lo que dejaría el archivo tal cual no pide «Descartar cambios»;
+        cambiarle los saltos de línea (aunque el texto sea igual) sí es un cambio."""
+        (self.carpeta / "win.cpp").write_bytes(b"a\r\nb\r\n")
+        puente = self._puente()
+        leido = puente.readFile("win.cpp")
+        self.assertTrue(puente.igualQueEnDisco("win.cpp", leido["text"], leido["newline"]))
+        self.assertFalse(puente.igualQueEnDisco("win.cpp", leido["text"] + "c", leido["newline"]))
+        self.assertFalse(puente.igualQueEnDisco("win.cpp", leido["text"], "LF"))
+        self.assertFalse(puente.igualQueEnDisco("no_existe.cpp", "", "LF"))
+
     def test_lo_que_no_es_utf8_no_se_abre(self):
         """Abrirlo sería poder guardarlo, y guardarlo sería cambiarle la
         codificación a un archivo que no tenía nada malo."""

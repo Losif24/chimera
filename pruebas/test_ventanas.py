@@ -75,6 +75,9 @@ class Ventanas(unittest.TestCase):
     def test_las_pestanas_vuelven_al_reabrir_la_carpeta(self):
         self._revisar(escenario("sesion"))
 
+    def test_cerrar_sin_cambios_de_verdad_no_pregunta(self):
+        self._revisar(escenario("cerrar"))
+
     def test_db_editar_guardar_y_consultar_con_teclado(self):
         self._revisar(escenario("basedatos"))
 

@@ -179,5 +179,9 @@
   "1.15.0": [
     "Soporte para base de datos integrado",
     "My SQL, SQLite, PostgreSQL"
+  ],
+  "1.15.1": [
+    "Fix en CODE",
+    "Sin hacer cambios aparecia la pestaña de descartar cambios"
   ]
 }
