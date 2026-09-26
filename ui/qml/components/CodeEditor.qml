@@ -593,9 +593,31 @@ VentanaSinMarco {
         else if (root.depurando) return;
         // En un .sql, F5 lo ejecuta en Chimera DB (como en su editor).
         else if (root._esSql) root.ejecutarSqlEnDb("todo");
+        // En un .R, en Chimera R: con su consola, sus gráficas y sus tablas.
+        else if (root._esR) root.ejecutarEnR();
         // Fuera de un archivo de Python, F5 ejecuta el proyecto (TradingTuff, un .sln, npm…).
         else if (!root._esPython) root.ejecutarProyecto();
         else root.ejecutarPython("depurar");
+    }
+
+    // ── un .R, en Chimera R ────────────────────────────────────────────────
+    // CODE no lleva R: guarda el archivo y se lo pasa a Chimera R, que lo abre y lo ejecuta
+    // con source() en su consola (se abre si no lo estaba).
+    readonly property bool _esR: /\.r$/i.test(root.path)
+    function ejecutarEnR() {
+        var pane = root._activePane();
+        if (!pane || pane.untitled || !/\.r$/i.test(pane.path)) {
+            root.flash("Guárdalo como .R para ejecutarlo en Chimera R");
+            return;
+        }
+        if (pane.dirty) {
+            var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
+            if (!escrito.ok) { root.flash("No se pudo guardar antes de ejecutar"); return; }
+            pane.dirty = false;
+            pane.diskStamp = escrito.stamp || "";
+        }
+        var ok = ipc.send("r", { cmd: "ejecutarScript", path: pane.diskPath });
+        root.flash(ok ? "En Chimera R · " + pane.diskPath.replace(/\\/g, "/").split("/").pop() : "No se pudo abrir Chimera R");
     }
 
     // ── un .sql, en Chimera DB (ver `ui/sql_en_db.py`) ─────────────────────
@@ -3562,22 +3584,29 @@ VentanaSinMarco {
                                  + " o F5) · la sentencia del cursor: " + root.textoAtajo("sql.actual")
                             onClicked: root.ejecutarSqlEnDb("todo")
                         }
+                        BarButton {
+                            iconName: "run"
+                            active: true
+                            visible: root._esR && !root.depurando
+                            tip: "Ejecutar en Chimera R, con su consola, gráficas y tablas  (F5)"
+                            onClicked: root.ejecutarEnR()
+                        }
                         // Fuera de Python, los comandos del proyecto (si están configurados).
                         BarButton {
                             iconName: "build"
-                            visible: !root._esPython && !root._esSql && !root.depurando && root._hayCompilar && root.path !== ""
+                            visible: !root._esPython && !root._esSql && !root._esR && !root.depurando && root._hayCompilar && root.path !== ""
                             tip: "Compilar el proyecto  (" + root.textoAtajo("proyecto.compilar") + ")"
                             onClicked: root.compilarProyecto()
                         }
                         BarButton {
                             iconName: "run"
                             active: true
-                            visible: !root._esPython && !root._esSql && !root.depurando && root._hayEjecutar && root.path !== ""
+                            visible: !root._esPython && !root._esSql && !root._esR && !root.depurando && root._hayEjecutar && root.path !== ""
                             tip: "Ejecutar el proyecto  (" + root.textoAtajo("proyecto.ejecutar") + " o F5)"
                             onClicked: root.ejecutarProyecto()
                         }
                         Rectangle {
-                            visible: root._esPython || root._esSql || root.depurando
+                            visible: root._esPython || root._esSql || root._esR || root.depurando
                                      || (root.path !== "" && (root._hayCompilar || root._hayEjecutar))
                             width: 1
                             height: 14

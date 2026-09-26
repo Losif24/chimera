@@ -7,11 +7,12 @@ carpetas que rodean a este mismo archivo:
 
     core/      leer el código, indexarlo y analizarlo.  Sin Qt.
     db/        las bases de datos de Chimera DB.  Sin Qt.
+    r/         Chimera R: el R que va dentro y su sesión.  Sin Qt.
     report/    los informes: una estructura, varios formatos.
     render/    colores, colocación y dibujo.
     ui/        la ventana, en Qt Quick.
     cli/       la línea de órdenes.
-    apps.py    las apps (launcher, CODE, ANÁLISIS, DB): un .exe cada una.
+    apps.py    las apps (launcher, CODE, ANÁLISIS, DB, R): un .exe cada una.
 
 Se conserva como `chimera.py` y no como un módulo dentro de un paquete aparte
 porque hay accesos directos y costumbre apuntando a un archivo suelto, y romper

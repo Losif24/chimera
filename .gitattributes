@@ -6,6 +6,8 @@
 *.iss   linguist-vendored
 *.spec  linguist-language=Python
 *.frag  linguist-vendored
+# Lo que corre dentro de R (Chimera R): tampoco cuenta.
+*.R     linguist-vendored
 
 # Binarios: sin conversión de fin de línea.
 *.ico   binary

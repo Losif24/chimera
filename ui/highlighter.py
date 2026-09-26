@@ -136,6 +136,11 @@ _KEYWORDS: dict[str, tuple[str, ...]] = {
         "select return break continue exit echo printf read cd export local "
         "readonly declare unset source set shift trap exec eval test true false"
     ).split(),
+    # R (Chimera R y los .R de CODE): las reservadas y las constantes del lenguaje.
+    "R": (
+        "function return if else repeat while for in next break TRUE FALSE T F NULL Inf NaN NA "
+        "NA_integer_ NA_real_ NA_character_ NA_complex_ library require source invisible stop warning"
+    ).split(),
     # SQL (Chimera DB y los .sql de CODE): se reconocen sin mirar mayúsculas.
     "SQL": (
         "select from where and or not in is null like glob between exists as on join left right "
@@ -168,6 +173,7 @@ _CONDITIONALS: dict[str, tuple[str, ...]] = {
     "Shell": "if then else elif fi for while until do done case esac select return break continue exit".split(),
     "QML": "if else for while do switch case break continue return try catch finally".split(),
     "SQL": "case when then else end".split(),
+    "R": "if else repeat while for next break return stop".split(),
 }
 
 

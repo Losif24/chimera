@@ -14,6 +14,7 @@ la línea que se está escribiendo y la carpeta donde está la shell de verdad
     python / node …   archivos de ese tipo
     ch-code / ch-an   proyectos de la biblioteca, carpetas y archivos
     ch-db             bases de datos (.db, .sqlite…) y carpetas
+    ch-r / Rscript    scripts de R (.R) y carpetas
 
 Cada sugerencia trae la línea ENTERA ya reescrita (el panel borra lo tecleado y
 la escribe) y las posiciones que coinciden, para resaltarlas. Sin Qt: se prueba
@@ -40,6 +41,7 @@ _ARCHIVOS = {
     "node": (".js", ".mjs", ".cjs"), "deno": (".ts", ".js", ".mjs"), "bun": (".ts", ".js", ".mjs"),
     "tsx": (".ts", ".tsx"), "php": (".php",), "ruby": (".rb",), "bash": (".sh",), "sh": (".sh",),
     "ch-db": EXTENSIONES_DB,
+    "ch-r": (".r",), "rscript": (".r",),
 }
 _CUALQUIERA = frozenset({"ch-code", "code", "notepad", "type", "cat", "gc", "get-content", "more", "less",
                          "start", "explorer", "ii", "invoke-item", "rm", "del", "remove-item", "cp", "copy",

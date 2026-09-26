@@ -33,6 +33,7 @@ from .db_bridge import DbBridge
 from .iconprovider import PROVIDER_ID, IconProvider
 from .launcher_bridge import LauncherBridge
 from .pantallas import pantallas
+from .r_bridge import RBridge
 from .updater import Updater
 
 # Importar el módulo es lo que REGISTRA `GraphItem` como tipo de QML.  Sin esta
@@ -89,7 +90,7 @@ class Ventana:
             self.engine = self.root = None
             return
         # DB: cada base termina su hilo antes que nada, para que no llegue un
-        # resultado a una ventana a medio desmontar.
+        # resultado a una ventana a medio desmontar. R: la sesión se cierra (y su R, con ella).
         cerrar_bases = getattr(self.bridge, "cerrar_todo", None)
         if cerrar_bases is not None:
             cerrar_bases()
@@ -410,6 +411,9 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
     elif role == "db":
         bridge = DbBridge()
         opened = False
+    elif role == "r":
+        bridge = RBridge()
+        opened = False
     else:
         bridge = Bridge()
         # El reindexado automático lo lleva ANÁLISIS: dos procesos
@@ -426,6 +430,10 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
         bridge.attach_context(context)
         bridge.poner_tema()
         context.setContextProperty("servidor", bridge.servidor)
+    if role == "r":
+        # Como DB: los colores de CODE y las medidas compactas de su rejilla.
+        bridge.attach_context(context)
+        bridge.poner_tema()
     context.setContextProperty("app", bridge)
     context.setContextProperty("ipc", hub)
     context.setContextProperty("hasProject", opened)

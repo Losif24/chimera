@@ -3,8 +3,10 @@ updater.py — buscar, bajar e instalar versiones desde GitHub, también las ant
 
 Las versiones viven en un repositorio público aparte (`RELEASES_REPO`), que
 sólo guarda los instaladores: el código sigue privado. Cada release lleva un
-`ChimeraSetup-X.Y.Z.exe`; si GitHub publica su huella (`digest`), la descarga
-se comprueba contra ella antes de ejecutar nada.
+`ChimeraSetup-X.Y.Z.exe` (con R) y, desde Chimera R, un
+`ChimeraUpdate-X.Y.Z_R-<runtime>.exe` sin R: si el R instalado es ese, se baja
+el ligero. Si GitHub publica su huella (`digest`), la descarga se comprueba
+contra ella antes de ejecutar nada.
 
 Si una actualización sale mal se puede volver a una versión anterior
 (`downloadVersion`). La que se deja atrás queda «omitida» (`ignoredVersion`):
@@ -19,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 
@@ -32,6 +35,8 @@ API_LATEST = f"https://api.github.com/repos/{RELEASES_REPO}/releases/latest"
 API_RELEASES = f"https://api.github.com/repos/{RELEASES_REPO}/releases?per_page=20"
 RELEASES_PAGE = f"https://github.com/{RELEASES_REPO}/releases"
 ASSET_RE = re.compile(r"^ChimeraSetup-(\d+(?:\.\d+)*)\.exe$", re.IGNORECASE)
+#: La actualización ligera: sin R, para quien ya tiene ESE runtime (lo lleva en el nombre).
+LIGERA_RE = re.compile(r"^ChimeraUpdate-(\d+(?:\.\d+)*)_R-([\w.-]+)\.exe$", re.IGNORECASE)
 
 #: Argumentos de Inno Setup para actualizar sin preguntas; el instalador
 #: vuelve a abrir el launcher al terminar (ver `installer/chimera.iss`).
@@ -55,19 +60,37 @@ def is_newer(remote: str, local: str = __version__) -> bool:
     return compare(remote, local) > 0
 
 
-def pick_asset(release: dict) -> dict | None:
-    """El instalador de la release, o `None` si no trae ninguno."""
+def runtime_instalado() -> str:
+    """El id del R que trae esta instalación (`{app}\\r`), o "" (en desarrollo, o sin R)."""
+    if not getattr(sys, "frozen", False):
+        return ""
+    from ..r import runtime
+    return str(runtime.marca(Path(sys.executable).resolve().parent / "r").get("id") or "")
+
+
+def _asset(asset: dict) -> dict:
+    digest = asset.get("digest") or ""
+    return {
+        "name": asset.get("name", ""),
+        "url": asset.get("browser_download_url", ""),
+        "size": int(asset.get("size") or 0),
+        "sha256": digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else "",
+    }
+
+
+def pick_asset(release: dict, runtime: str | None = None) -> dict | None:
+    """El instalador de la release, o `None` si no trae ninguno. Con el R de esa versión ya
+    instalado (`runtime`), la actualización ligera; si no, el completo, que trae R."""
+    runtime = runtime_instalado() if runtime is None else runtime
+    completo = None
     for asset in release.get("assets") or []:
         name = asset.get("name", "")
-        if ASSET_RE.match(name):
-            digest = asset.get("digest") or ""
-            return {
-                "name": name,
-                "url": asset.get("browser_download_url", ""),
-                "size": int(asset.get("size") or 0),
-                "sha256": digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else "",
-            }
-    return None
+        ligera = LIGERA_RE.match(name)
+        if ligera and runtime and ligera.group(2).lower() == runtime.lower():
+            return _asset(asset)
+        if completo is None and ASSET_RE.match(name):
+            completo = _asset(asset)
+    return completo
 
 
 _QUE_CAMBIA = re.compile(r"^#{2,3}\s*(?:Cambios|Qué cambia)\s*$(.*?)(?=^#{1,3}\s|\Z)", re.M | re.S)

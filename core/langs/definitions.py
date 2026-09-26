@@ -221,3 +221,21 @@ RUBY = _r(LanguageSpec(
     line_comment="#", block=None,
     indent_is_structure=True, member_sep=".", doc_inside=True,
 ))
+
+R = _r(LanguageSpec(
+    name="R",
+    # El registro compara en minúsculas: `.R` y `.r` son la misma.
+    exts=frozenset({".r"}),
+    # `source("utils.R")` trae un archivo del proyecto; `library(dplyr)` es un paquete de fuera.
+    imports=(re.compile(r'\b(?:sys\.)?source\(\s*["\']([^"\']+)["\']'),
+             re.compile(r'\b(?:library|require|requireNamespace)\(\s*["\']?([A-Za-z][\w.]*)')),
+    defines=((re.compile(r'^[ \t]*`?([A-Za-z.][\w.]*)`?[ \t]*(?:<<?-|=)[ \t]*function\b', re.M), "función"),
+             (re.compile(r'\b(?:setClass|setRefClass|R6Class)\(\s*["\']([\w.]+)'), "clase"),
+             (re.compile(r'\bsetGeneric\(\s*["\']([\w.]+)'), "función")),
+    line_comment="#", block=None,
+    quotes=('"', "'", "`"),
+    # Lo que define un script lo usa otro que lo cargó antes, sin nombrarlo: como en C.
+    explicit_imports=False,
+    includes_files=True,
+    member_sep="$",
+))

@@ -74,6 +74,18 @@ ApplicationWindow {
             secondary: "Abrir base de datos…",
             continuar: "BASES RECIENTES",
             vacio: "Aún no has abierto ninguna base. Pulsa «Abrir base de datos…»."
+        },
+        // Pergamino como DB. R va dentro de Chimera: no hay nada más que instalar.
+        r: {
+            id: "r", name: "R", tagline: "Tus datos, con R",
+            description: "R ya viene dentro: sin instalar nada ni configurar controladores. Escribe tus "
+                         + "scripts y ejecútalos por partes, mira tus tablas y variables, y tus gráficas "
+                         + "y la ayuda aparecen al lado.",
+            features: ["R incluido, sin instalar nada", "Tablas, variables y gráficas a la vista", "Paquetes con un clic"],
+            accent: "#DDD6C8", deep: "#1B1915", icon: appIcons.r,
+            secondary: "Abrir script…",
+            continuar: "CONTINUAR EN R",
+            vacio: "Aún no has abierto nada en R. Pulsa ABRIR o «Abrir script…»."
         }
     })
     readonly property var current: win.apps[win.selectedApp]
@@ -84,16 +96,19 @@ ApplicationWindow {
     property var projectList: app.projects()
     property var recentList: app.recentCode()
     property var recentDbList: app.recentDb()
+    property var recentRList: app.recentR()
     function refreshLibrary() {
         win.projectList = app.projects();
         win.recentList = app.recentCode();
         win.recentDbList = app.recentDb();
+        win.recentRList = app.recentR();
     }
 
     //: El botón de al lado de ABRIR: cada app el suyo.
     function accionSecundaria(rol) {
         if (rol === "code") folderDialog.open();
         else if (rol === "db") baseDialog.open();
+        else if (rol === "r") scriptDialog.open();
         else win.openApp("analysis", { cmd: "addProject" });
     }
 
@@ -101,6 +116,7 @@ ApplicationWindow {
     function tarjetasDe(rol) {
         if (rol === "code") return win.recentList;
         if (rol === "db") return win.recentDbList;
+        if (rol === "r") return win.recentRList;
         return win.projectList.slice(0, 10);
     }
     onActiveChanged: if (active) refreshLibrary()
@@ -1026,6 +1042,7 @@ ApplicationWindow {
                                             elide: Text.ElideRight
                                             text: card.rol === "code" ? (card.modelData.kind === "project" ? "PROYECTO" : "CARPETA")
                                                   : card.rol === "db" ? String(card.modelData.motorNombre || card.modelData.motor || "").toUpperCase()
+                                                  : card.rol === "r" ? (card.modelData.tipo === "carpeta" ? "CARPETA" : "SCRIPT")
                                                   : card.lenguajesQueCaben(card.modelData.languages || [], width)
                                             color: win.current.accent
                                             font.family: win.display
@@ -1036,7 +1053,7 @@ ApplicationWindow {
                                         Text {
                                             width: parent.width
                                             text: card.rol === "code" ? card.modelData.title
-                                                  : card.rol === "db" ? card.modelData.nombre : card.modelData.name
+                                                  : card.rol === "db" || card.rol === "r" ? card.modelData.nombre : card.modelData.name
                                             color: "#FFFFFF"
                                             font.family: theme.ui
                                             font.pixelSize: 12
@@ -1048,6 +1065,7 @@ ApplicationWindow {
                                             text: card.rol === "code" ? card.modelData.subtitle
                                                   : card.rol === "db" ? (card.modelData.conexion ? card.modelData.detalle
                                                                                                  : app.rutaNativa(card.modelData.carpeta || ""))
+                                                  : card.rol === "r" ? app.rutaNativa(card.modelData.carpeta || "")
                                                   : card.modelData.files + " archivos · " + Number(card.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
                                             color: "#9A9080"
                                             font.family: theme.ui
@@ -1068,6 +1086,8 @@ ApplicationWindow {
                                             // Una conexión (a un servidor o del servidor de Chimera) se conecta; un archivo se abre.
                                             if (card.rol === "db" && card.modelData.conexion) win.openApp("db", { cmd: "conectar", id: card.modelData.id });
                                             else if (card.rol === "db") win.openApp("db", { cmd: "abrirBase", path: card.modelData.ruta });
+                                            else if (card.rol === "r" && card.modelData.tipo === "carpeta") win.openApp("r", { cmd: "abrirCarpeta", folder: card.modelData.ruta });
+                                            else if (card.rol === "r") win.openApp("r", { cmd: "abrirScript", path: card.modelData.ruta });
                                             else if (card.rol === "analysis") win.openApp("analysis", { cmd: "openProject", name: card.modelData.name });
                                             else if (card.modelData.kind === "project") win.openApp("code", { cmd: "openProject", name: card.modelData.value });
                                             else win.openApp("code", { cmd: "openFolder", folder: card.modelData.value });
@@ -1987,6 +2007,13 @@ ApplicationWindow {
         title: "Abrir base de datos en DB"
         nameFilters: ["Bases de datos (" + app.extensionesDb().join(" ") + ")", "Todos los archivos (*)"]
         onAccepted: win.openApp("db", { cmd: "abrirBase", path: app.localPath(selectedFile.toString()) })
+    }
+
+    FileDialog {
+        id: scriptDialog
+        title: "Abrir script en Chimera R"
+        nameFilters: ["Scripts de R (*.R *.r)", "Todos los archivos (*)"]
+        onAccepted: win.openApp("r", { cmd: "abrirScript", path: app.localPath(selectedFile.toString()) })
     }
 
     // Antes de instalar: las apps se cierran (CODE pregunta si hay

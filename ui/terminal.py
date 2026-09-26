@@ -23,8 +23,11 @@ QML y con él la ventana entera; aquí dentro sólo falla la terminal.
 from __future__ import annotations
 
 import base64
+import contextlib
+import ctypes
 import os
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -164,6 +167,7 @@ class TerminalSession(QObject):
         self._ultimo_dato = 0.0
         self._program: list[str] = []
         self._program_label = ""
+        self._entorno: dict[str, str | None] = {}
         self._pending.connect(self._arm_flush)
 
     def _get_shell_name(self) -> str:
@@ -182,6 +186,12 @@ class TerminalSession(QObject):
     program = Property("QVariantList", _get_program, _set_program)
     programLabel = Property(str, lambda self: self._program_label,
                             lambda self, valor: setattr(self, "_program_label", valor))
+
+    def _set_entorno(self, valores) -> None:
+        self._entorno = {str(k): (None if v is None else str(v)) for k, v in dict(valores or {}).items()}
+
+    #: Variables que se añaden al entorno del programa; `null` quita la que hubiera (Chimera R).
+    environment = Property("QVariantMap", lambda self: dict(self._entorno), _set_entorno)
 
     @Slot(result=int)
     def exitCode(self) -> int:
@@ -210,10 +220,16 @@ class TerminalSession(QObject):
         else:
             argv, label = _shell_command(shell, load_profile)
             argv = _entorno_carpeta(argv, env)
+        for clave, valor in self._entorno.items():
+            if valor is None:
+                env.pop(clave, None)
+            else:
+                env[clave] = valor
         try:
-            self._pty = winpty.PtyProcess.spawn(
-                argv, cwd=cwd or None, env=env,
-                dimensions=(max(4, rows), max(10, cols)))
+            with _ctrl_c_heredable():
+                self._pty = winpty.PtyProcess.spawn(
+                    argv, cwd=cwd or None, env=env,
+                    dimensions=(max(4, rows), max(10, cols)))
         except (OSError, ValueError) as error:
             self.output.emit(f"No se ha podido abrir la terminal: {error}\r\n")
             self.finished.emit()
@@ -331,6 +347,21 @@ class TerminalSession(QObject):
             # En otro hilo: `terminate()` duerme 0,1-0,2 s esperando al
             # proceso, y cerrar varias terminales congelaba la ventana.
             threading.Thread(target=_terminate, args=(pty,), daemon=True).start()
+
+
+@contextlib.contextmanager
+def _ctrl_c_heredable():
+    """El programa nuevo hereda si hace caso a Ctrl+C. Chimera abierto desde el launcher (o al
+    reabrir DB, con CREATE_NEW_PROCESS_GROUP) lo ignora, y así ni R ni un .py se cortaban con
+    Ctrl+C: se activa sólo mientras se lanza, y la ventana vuelve a ignorarlo."""
+    kernel32 = ctypes.windll.kernel32 if sys.platform == "win32" else None
+    if kernel32 is not None:
+        kernel32.SetConsoleCtrlHandler(None, False)
+    try:
+        yield
+    finally:
+        if kernel32 is not None:
+            kernel32.SetConsoleCtrlHandler(None, True)
 
 
 def _terminate(pty) -> None:

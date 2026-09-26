@@ -4,6 +4,8 @@
 #   Chimera.exe          el launcher
 #   ChimeraCode.exe      CODE
 #   ChimeraAnalisis.exe  ANÁLISIS
+#   ChimeraDB.exe        DB
+#   ChimeraR.exe         R
 #
 # Todos son el mismo programa: `chimera.py` mira el nombre del .exe y abre su
 # ventana. Comparten `_internal` (Qt, Python, QML), así que cada uno más cuesta
@@ -73,6 +75,9 @@ datas = [
     (os.path.join(ROOT, "resources", "icons"), "chimera/resources/icons"),
     # Se ejecuta con el Python del usuario: va como archivo, no dentro del .exe.
     (os.path.join(ROOT, "resources", "depurador"), "chimera/resources/depurador"),
+    # Lo que carga cada sesión de Chimera R (R_PROFILE_USER). El R en sí no va aquí: lo copia
+    # el instalador a {app}\r desde build\r_runtime (ver packaging/r_runtime.py).
+    (os.path.join(ROOT, "r", "sesion.R"), "chimera/r"),
 ]
 for name in [app.icono for app in APPS] + [app.imagen for app in APPS] + ["chimera-portada.mp4",
                                                                         "chimera-portada.png"]:

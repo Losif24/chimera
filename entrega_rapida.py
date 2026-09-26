@@ -61,6 +61,11 @@ def encargo_por_ruta(rol: str, texto: str, cwd: Path) -> dict | None:
         if ruta.is_file():
             return {"cmd": "abrirBase", "path": str(ruta)}
         return {"cmd": "focus", "aviso": f"«{ruta.name or ruta}» es una carpeta: DB abre el archivo de la base."}
+    if rol == "r":
+        # Un script se abre en el editor; una carpeta pasa a ser la de trabajo de R.
+        if ruta.is_file():
+            return {"cmd": "abrirScript", "path": str(ruta)}
+        return {"cmd": "abrirCarpeta", "folder": str(ruta)}
     return {"cmd": "abrirRuta", "path": str(ruta)}
 
 

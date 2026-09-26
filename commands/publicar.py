@@ -95,7 +95,8 @@ CAMBIOS_JSON = ROOT / "packaging" / "escaparate" / "cambios.json"
 
 #: Lo que va dentro del instalador: si cambia algo de aquí, hay versión nueva.
 PROGRAMA = ("chimera.py", "__init__.py", "__main__.py", "entrega_rapida.py", "apps.py", "cli/", "core/", "db/",
-            "render/", "report/", "ui/", "icon/", "resources/", "packaging/chimera.spec", "installer/")
+            "r/", "render/", "report/", "ui/", "icon/", "resources/", "packaging/chimera.spec",
+            "packaging/r_runtime.py", "installer/")
 
 #: Lo que sale en las capturas: si cambia, se rehacen antes del commit.
 VISUAL = ("ui/qml/", "render/", "icon/", "ui/highlighter.py", "ui/iconprovider.py",
@@ -112,6 +113,7 @@ AREAS = (
               "ui/qml/components/Minimap.qml", "ui/qml/components/ReferencesPanel.qml",
               "ui/qml/components/AtajosDialog.qml", "ui/atajos.py")),
     ("DB", ("ui/qml/DbApp.qml", "ui/qml/components/Db", "ui/db_", "db/")),
+    ("R", ("ui/qml/RApp.qml", "ui/qml/r/", "ui/r_", "r/", "packaging/r_runtime.py")),
     ("la comunicación entre apps", ("ui/app.py", "ui/ipc.py", "entrega_rapida.py", "apps.py", "ui/logs.py",
                                     "ui/pantallas.py", "ui/bridge.py",
                                     "ui/iconprovider.py", "ui/qml/shaders/")),
@@ -339,10 +341,13 @@ def notas_release(version: str, cambios: list[str], archivos=(), commits=(),
         "## Visualización", "", galeria(), "",
         "## Instalación", "",
         f"1. Descarga **`{instalador}`** desde la sección *Assets*, al final de esta página.",
-        "2. Ejecuta el instalador. Se instala para tu usuario y no requiere permisos de administrador.",
+        "2. Ejecuta el instalador. Se instala para tu usuario y no requiere permisos de administrador. "
+        "Trae todo lo necesario, R incluido: no hay que instalar nada más.",
         "3. Si ya tienes Chimera, no necesitas descargar nada: el launcher te avisará y se actualizará.", "",
+        "El otro archivo (`ChimeraUpdate-…`) es la actualización ligera, sin R, que baja el launcher "
+        "cuando R no ha cambiado.", "",
         "Una vez instalado, puedes abrirlo desde <kbd>Win</kbd> + <kbd>R</kbd> o desde cualquier terminal "
-        "con `ch`, `ch-code .` o `ch-an .`.", "",
+        "con `ch`, `ch-code .`, `ch-an .`, `ch-db` o `ch-r .`.", "",
     ]
     if sha256:
         partes += ["<details>", "<summary>Verificar la integridad del instalador (SHA-256)</summary>", "",
@@ -547,6 +552,8 @@ def probar_exes() -> None:
         env = {**os.environ, "CHIMERA_HOME": str(home), "QT_QPA_PLATFORM": "offscreen",
                "CHIMERA_SMOKE_MS": "4000", "CHIMERA_SIN_RED": "1", "CHIMERA_SIN_RESERVA": "1",
                "CHIMERA_SIN_CONSOLA": "1",
+               # dist\Chimera no lleva R (lo copia el instalador): ChimeraR.exe arranca con el de build.
+               "CHIMERA_R": str(ROOT / "build" / "r_runtime" / "R"),
                "QT_QPA_FONTDIR": os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")}
         # «gui» explícito: desde una consola y sin argumentos, Chimera.exe
         # enseña la ayuda y sale con 0 sin abrir nada (prueba en falso).
@@ -569,16 +576,36 @@ def probar_exes() -> None:
         shutil.rmtree(home, ignore_errors=True)
 
 
-def instalador(version: str) -> Path:
-    paso("Instalador (Inno Setup)")
-    r = correr([str(iscc()), f"/DMyAppVersion={version}", "/Qp", str(ROOT / "installer" / "chimera.iss")],
-               capturar=True)
-    salida = ROOT / "dist" / "installer" / f"ChimeraSetup-{version}.exe"
-    if r.returncode or not salida.is_file():
-        print(r.stdout[-2000:], r.stderr[-2000:])
-        falla("Inno Setup no generó el instalador.")
-    print(f"  ✓ {salida.name}  ({salida.stat().st_size / 1_048_576:.1f} MB)")
-    return salida
+def _r_runtime():
+    """`packaging/r_runtime.py` leído por su ruta, como `apps.py`."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("chimera_r_runtime", ROOT / "packaging" / "r_runtime.py")
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+def runtime_r() -> None:
+    """El R que va dentro (ver `packaging/r_runtime.py`): la primera vez lo baja de CRAN."""
+    paso("R para Chimera R")
+    _r_runtime().preparar()
+
+
+def instalador(version: str) -> list[Path]:
+    """El completo (con R) y la actualización ligera (sin R, para quien ya tiene ese R)."""
+    paso("Instaladores (Inno Setup)")
+    salidas = []
+    for con_r, nombre in (("1", f"ChimeraSetup-{version}.exe"),
+                          ("0", f"ChimeraUpdate-{version}_R-{_r_runtime().ID}.exe")):
+        r = correr([str(iscc()), f"/DMyAppVersion={version}", f"/DConR={con_r}", "/Qp",
+                    str(ROOT / "installer" / "chimera.iss")], capturar=True)
+        salida = ROOT / "dist" / "installer" / nombre
+        if r.returncode or not salida.is_file():
+            print(r.stdout[-2000:], r.stderr[-2000:])
+            falla(f"Inno Setup no generó {nombre}.")
+        print(f"  ✓ {salida.name}  ({salida.stat().st_size / 1_048_576:.1f} MB)")
+        salidas.append(salida)
+    return salidas
 
 
 def commit(mensaje: str, cuerpo: str = "") -> bool:
@@ -609,11 +636,11 @@ def huella(ruta: Path) -> str:
     return digest.hexdigest()
 
 
-def release(version: str, setup: Path, notas: str, borrador: bool) -> None:
+def release(version: str, instaladores: list[Path], notas: str, borrador: bool) -> None:
     paso(f"Release pública en {RELEASES_REPO}")
     if correr(["gh", "repo", "view", RELEASES_REPO], capturar=True).returncode:
         r = correr(["gh", "repo", "create", RELEASES_REPO, "--public", "--add-readme",
-                    "--description", "Instaladores de Chimera (launcher, CODE y ANÁLISIS)"], capturar=True)
+                    "--description", "Instaladores de Chimera (launcher, CODE, ANÁLISIS, DB y R)"], capturar=True)
         if r.returncode:
             falla("No se pudo crear el repositorio de releases:\n" + r.stderr)
         print(f"  ✓ creado {RELEASES_REPO}")
@@ -622,11 +649,12 @@ def release(version: str, setup: Path, notas: str, borrador: bool) -> None:
         fh.write(notas)
         archivo_notas = fh.name
     try:
+        archivos = [str(i) for i in instaladores]
         if correr(["gh", "release", "view", etiqueta, "--repo", RELEASES_REPO], capturar=True).returncode == 0:
-            r = correr(["gh", "release", "upload", etiqueta, str(setup), "--clobber", "--repo", RELEASES_REPO],
+            r = correr(["gh", "release", "upload", etiqueta, *archivos, "--clobber", "--repo", RELEASES_REPO],
                        capturar=True)
         else:
-            args = ["gh", "release", "create", etiqueta, str(setup), "--repo", RELEASES_REPO,
+            args = ["gh", "release", "create", etiqueta, *archivos, "--repo", RELEASES_REPO,
                     "--title", f"Chimera {version}", "--notes-file", archivo_notas]
             args += ["--draft"] if borrador else ["--latest"]
             r = correr(args, capturar=True)
@@ -639,12 +667,15 @@ def release(version: str, setup: Path, notas: str, borrador: bool) -> None:
         return
     info = correr(["gh", "api", f"repos/{RELEASES_REPO}/releases/latest"], capturar=True)
     datos = json.loads(info.stdout or "{}")
-    asset = next((a for a in datos.get("assets", []) if a.get("name") == setup.name), None)
-    if datos.get("tag_name") != etiqueta or asset is None:
-        falla(f"La API no enseña {etiqueta} con {setup.name} como última versión.")
-    if asset.get("digest") and asset["digest"] != "sha256:" + huella(setup):
-        falla("La huella que publica GitHub no coincide con el instalador local.")
-    print(f"  ✓ https://github.com/{RELEASES_REPO}/releases/tag/{etiqueta}  (huella verificada)")
+    if datos.get("tag_name") != etiqueta:
+        falla(f"La API no enseña {etiqueta} como última versión.")
+    for instalador_ in instaladores:
+        asset = next((a for a in datos.get("assets", []) if a.get("name") == instalador_.name), None)
+        if asset is None:
+            falla(f"La release {etiqueta} no enseña {instalador_.name}.")
+        if asset.get("digest") and asset["digest"] != "sha256:" + huella(instalador_):
+            falla(f"La huella que publica GitHub de {instalador_.name} no coincide con la local.")
+    print(f"  ✓ https://github.com/{RELEASES_REPO}/releases/tag/{etiqueta}  (huellas verificadas)")
 
 
 def generar_capturas() -> None:
@@ -662,9 +693,11 @@ def actualizar_escaparate(notas: bool) -> None:
 
 
 # ── el guion ────────────────────────────────────────────────────────────────
-def construir(version: str, con_pruebas: bool) -> Path:
+def construir(version: str, con_pruebas: bool) -> list[Path]:
+    """Los dos instaladores: el completo primero (es el de las notas y el de instalar)."""
     if con_pruebas:
         pruebas()
+    runtime_r()
     empaquetar()
     probar_exes()
     return instalador(version)
@@ -703,10 +736,10 @@ def main() -> int:
             if version != local:
                 escribir_version(version)
             try:
-                setup = construir(version, not opciones.sin_pruebas)
+                instaladores = construir(version, not opciones.sin_pruebas)
             finally:
                 (ROOT / "__init__.py").write_text(respaldo, encoding="utf-8", newline="\n")
-            print(f"\nListo (sin subir): {setup}")
+            print("\nListo (sin subir): " + ", ".join(str(i) for i in instaladores))
         return 0
 
     # Las etiquetas de GitHub primero: sin la de la última versión no se
@@ -766,7 +799,7 @@ def main() -> int:
     respaldo = (ROOT / "__init__.py").read_text(encoding="utf-8")
     escribir_version(version)
     try:
-        setup = construir(version, not opciones.sin_pruebas)
+        instaladores = construir(version, not opciones.sin_pruebas)
     except BaseException:
         (ROOT / "__init__.py").write_text(respaldo, encoding="utf-8", newline="\n")
         aviso(f"__init__.py vuelve a {local}: no se ha subido nada.")
@@ -775,7 +808,7 @@ def main() -> int:
     if opciones.notas_archivo:
         notas = Path(opciones.notas_archivo).read_text(encoding="utf-8")
     else:
-        notas = notas_release(version, cambios, archivos, commits, setup.name, huella(setup))
+        notas = notas_release(version, cambios, archivos, commits, instaladores[0].name, huella(instaladores[0]))
     if cambios:
         guardar_cambios(version, cambios)
     if escaparate["capturas"]:
@@ -785,7 +818,7 @@ def main() -> int:
         print(f"  ✓ commit: {mensaje}")
     subir_codigo(version)
     print(f"  ✓ {RAMA} y v{version} en GitHub")
-    release(version, setup, notas, opciones.borrador)
+    release(version, instaladores, notas, opciones.borrador)
     if escaparate["subir"] and not opciones.borrador:
         actualizar_escaparate(escaparate["notas"])
     print(f"\n\033[1;32m✓ Chimera {version} publicada.\033[0m")

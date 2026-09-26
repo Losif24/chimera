@@ -613,6 +613,11 @@ def encargo_para(rol: str, texto: str, cwd: Path) -> tuple[dict, str | None]:
         if perfil is not None:
             return {"cmd": "conectar", "id": perfil["id"]}, None
         return {"cmd": "focus", "aviso": f"No encuentro «{buscado}»: no es un archivo ni una conexión guardada."}, None
+    if rol == "r":
+        por_ruta = encargo_por_ruta(rol, texto, cwd)
+        if por_ruta is not None:
+            return por_ruta, None
+        return {"cmd": "focus", "aviso": f"No encuentro «{texto.strip()}»: no es un script ni una carpeta."}, None
     # Un enlace a una vista (`chimera://analisis/…`, de Ctrl+K → «Copiar el enlace»).
     from ..ui.paleta import leer_enlace
     enlace = leer_enlace(texto)
@@ -652,6 +657,14 @@ class Db(Gui):
     usage = "db [archivo de base de datos]"
     summary = "abre DB, las bases de datos (ChimeraDB.exe, o «ch-db»)"
     role = "db"
+
+
+@command
+class R(Gui):
+    name = "r"
+    usage = "r [script.R | carpeta]"
+    summary = "abre Chimera R, análisis de datos con R (ChimeraR.exe, o «ch-r»)"
+    role = "r"
 
 
 @command

@@ -34,6 +34,10 @@ Item {
     property var program: []
     property string programLabel: ""
     readonly property bool isProgram: !!root.program && root.program.length > 0
+    //: Variables para el programa ({nombre: valor}; null la quita). Las de Chimera R.
+    property var environment: ({})
+    //: Lo que se escribe al terminar el programa (vacío: el de un .py).
+    property string finishedText: ""
 
     //: Todas las sugerencias de la carpeta (las pone `TerminalDock`).
     property var suggestionSource: []
@@ -55,6 +59,8 @@ Item {
     //: Pestaña de programa: terminó (con su código) o se pide volver a ejecutarlo.
     signal programFinished(int code)
     signal rerunRequested()
+    //: Se mandó una línea (Intro o `runCommand`), también a un programa: Chimera R la da por ocupada.
+    signal lineSent()
 
     property var emu: Core.create(100, 24)
     property int scrollOffset: 0            // líneas por encima del final
@@ -74,6 +80,12 @@ Item {
         root._inputLine = -1;
         root._screenTrusted = false;
         session.write(command + "\r");
+        root.lineSent();
+    }
+
+    //: Bytes tal cual al programa, sin tocar lo tecleado (el Ctrl+C del botón «Detener» de Chimera R).
+    function writeRaw(data) {
+        if (root.started && !root.exited) session.write(data);
     }
 
     function start() {
@@ -96,6 +108,7 @@ Item {
         root._clearSelection();
         session.program = root.program;
         session.programLabel = root.programLabel;
+        session.environment = root.environment;
         session.start(root.cwd, root.cols, root.rowsCount, root.shell, root.loadProfile);
         root._repaint();
     }
@@ -213,7 +226,8 @@ Item {
             root.exited = true;
             var code = session.exitCode();
             if (root.isProgram) {
-                root.emu.feed("\r\n\x1b[90m[terminó · Intro para volver a ejecutar]\x1b[0m\r\n");
+                root.emu.feed("\r\n\x1b[90m[" + (root.finishedText || "terminó · Intro para volver a ejecutar")
+                              + "]\x1b[0m\r\n");
                 root.programFinished(code);
             } else {
                 root.emu.feed("\r\n\x1b[90m[proceso terminado" + (code >= 0 ? " con código " + code : "")
@@ -778,6 +792,7 @@ Item {
         if (key === Qt.Key_Return || key === Qt.Key_Enter) {
             var command = root.isProgram ? "" : root._commandAtEnter();
             if (command !== "") root.commandEntered(command);
+            root.lineSent();
             root._typed = "";
             root._contextual = null;
             root._inputLine = -1;

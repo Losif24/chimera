@@ -49,6 +49,10 @@ SELLOS = {
     # La cabeza de Pegaso, sin el jinete ni el ala; anillo pergamino: DB no lleva color propio.
     "chimera-db": dict(caja=(458, 92, 215), borrar=[(0, 0, 483, 250), (0, 278, 900, 900), (662, 0, 900, 900)],
                        anillo=(226, 222, 214), ico="ChimeraDB.ico", chico="silueta"),
+    # Belerofonte con el yelmo y la lanza en alto, sin el ala ni el cuello de Pegaso;
+    # anillo pergamino, como DB.
+    "chimera-r": dict(caja=(312, 28, 184), borrar=[(312, 188, 405, 212), (480, 135, 496, 212)],
+                      anillo=(226, 222, 214), ico="ChimeraR.ico", chico="silueta"),
 }
 
 

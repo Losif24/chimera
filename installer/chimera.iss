@@ -9,13 +9,18 @@
 ;  - AppId fijo: cada versión nueva se instala encima de la anterior.
 ;  - En silencio (/VERYSILENT, lo usa el actualizador) vuelve a abrir el
 ;    launcher al terminar.
-;  - `ch`, `ch-code`, `ch-an` y `ch-db` en Win+R y en la terminal, y «Abrir con
-;    Chimera CODE» / «Analizar con Chimera» / «Abrir con Chimera DB» en el clic
-;    derecho del Explorador (en Windows 11, dentro de «Mostrar más opciones»).
+;  - `ch`, `ch-code`, `ch-an`, `ch-db` y `ch-r` en Win+R y en la terminal, y «Abrir
+;    con Chimera CODE» / «Analizar con Chimera» / «Abrir con Chimera DB» / «Abrir con
+;    Chimera R» en el clic derecho del Explorador (en Windows 11, dentro de «Mostrar
+;    más opciones»).
+;  - Dos instaladores: el completo (ChimeraSetup) lleva R en {app}\r, preparado por
+;    packaging\r_runtime.py; el ligero (ChimeraUpdate, /DConR=0) no lo trae ni lo
+;    toca, y es el que baja el actualizador mientras R no cambie (ver ui\updater.py).
 ;  - Las apps salen de `apps.py`; `pruebas/test_apps.py` comprueba que cada una
 ;    tenga aquí su copia con alias, su acceso en Inicio y su entrada de Win+R.
 ;
-;  Compilar:  commands\build_installer.bat   (pasa /DMyAppVersion=x.y.z)
+;  Compilar:  commands\build_installer.bat   (pasa /DMyAppVersion=x.y.z; publicar.py
+;             compila las dos, la ligera con /DConR=0)
 ; ============================================================================
 
 #define MyAppName "Chimera"
@@ -24,6 +29,14 @@
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
+; "1" = con R (el completo); "0" = la actualización ligera, que deja el R que haya.
+; Entre comillas: lo que llega con /D es texto, y un "0" a secas contaría como verdadero.
+#ifndef ConR
+  #define ConR "1"
+#endif
+; El runtime de R de este build (lo escribe packaging\r_runtime.py). La ligera lo lleva en su
+; nombre: el actualizador sólo la elige si el instalado es este mismo (ver ui\updater.py).
+#define RuntimeR ReadIni(SourcePath + "..\build\r_runtime\runtime.ini", "runtime", "id", "0")
 
 [Setup]
 AppId={{1DDC44E4-1196-4A41-A303-B960042C1F7F}
@@ -44,7 +57,11 @@ UninstallDisplayIcon={app}\Chimera.exe
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
 SourceDir=..
 OutputDir=dist\installer
+#if ConR == "1"
 OutputBaseFilename=ChimeraSetup-{#MyAppVersion}
+#else
+OutputBaseFilename=ChimeraUpdate-{#MyAppVersion}_R-{#RuntimeR}
+#endif
 SetupIconFile=icon\Chimera.ico
 WizardStyle=modern
 Compression=lzma2/max
@@ -62,13 +79,17 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Crear accesos directos en el escritorio"; GroupDescription: "Accesos directos:"
-Name: "comandos"; Description: "Comandos ch, ch-code, ch-an y ch-db (Win+R y terminal)"; GroupDescription: "Integración con Windows:"
-Name: "menucontextual"; Description: "«Abrir con Chimera CODE», «Analizar con Chimera» y «Abrir con Chimera DB» en el clic derecho"; GroupDescription: "Integración con Windows:"
+Name: "comandos"; Description: "Comandos ch, ch-code, ch-an, ch-db y ch-r (Win+R y terminal)"; GroupDescription: "Integración con Windows:"
+Name: "menucontextual"; Description: "«Abrir con Chimera CODE», «Analizar con Chimera», «Abrir con Chimera DB» y «Abrir con Chimera R» en el clic derecho"; GroupDescription: "Integración con Windows:"
 
 [InstallDelete]
 ; Una actualización no deja restos de la versión anterior (DLLs o QML que ya
 ; no existen): _internal se reemplaza entero.
 Type: filesandordirs; Name: "{app}\_internal"
+#if ConR == "1"
+; El R nuevo entero: sin restos del anterior (paquetes de otra versión no cargan).
+Type: filesandordirs; Name: "{app}\r"
+#endif
 
 [Files]
 Source: "dist\Chimera\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -78,12 +99,18 @@ Source: "dist\Chimera\Chimera.exe"; DestDir: "{app}"; DestName: "ch.exe"; Flags:
 Source: "dist\Chimera\ChimeraCode.exe"; DestDir: "{app}"; DestName: "ch-code.exe"; Flags: ignoreversion
 Source: "dist\Chimera\ChimeraAnalisis.exe"; DestDir: "{app}"; DestName: "ch-an.exe"; Flags: ignoreversion
 Source: "dist\Chimera\ChimeraDB.exe"; DestDir: "{app}"; DestName: "ch-db.exe"; Flags: ignoreversion
+Source: "dist\Chimera\ChimeraR.exe"; DestDir: "{app}"; DestName: "ch-r.exe"; Flags: ignoreversion
+#if ConR == "1"
+; R para Chimera R, fuera de _internal: la actualización ligera no lo borra ni lo trae.
+Source: "build\r_runtime\R\*"; DestDir: "{app}\r"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Icons]
 Name: "{autoprograms}\Chimera"; Filename: "{app}\Chimera.exe"; AppUserModelID: "Losif24.Chimera.Launcher"
 Name: "{autoprograms}\Chimera CODE"; Filename: "{app}\ChimeraCode.exe"; AppUserModelID: "Losif24.Chimera.Code"
 Name: "{autoprograms}\Chimera ANÁLISIS"; Filename: "{app}\ChimeraAnalisis.exe"; AppUserModelID: "Losif24.Chimera.Analysis"
 Name: "{autoprograms}\Chimera DB"; Filename: "{app}\ChimeraDB.exe"; AppUserModelID: "Losif24.Chimera.Db"
+Name: "{autoprograms}\Chimera R"; Filename: "{app}\ChimeraR.exe"; AppUserModelID: "Losif24.Chimera.R"
 Name: "{autodesktop}\Chimera"; Filename: "{app}\Chimera.exe"; AppUserModelID: "Losif24.Chimera.Launcher"; Tasks: desktopicon
 
 [Registry]
@@ -96,6 +123,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-an.e
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-an.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Tasks: comandos
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-db.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\ch-db.exe"; Flags: uninsdeletekey; Tasks: comandos
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-db.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Tasks: comandos
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-r.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\ch-r.exe"; Flags: uninsdeletekey; Tasks: comandos
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-r.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Tasks: comandos
 
 ; Clic derecho sobre una carpeta, sobre el fondo de una carpeta y sobre un archivo.
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\ChimeraCode"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Abrir con Chimera CODE"; Flags: uninsdeletekey; Tasks: menucontextual
@@ -128,6 +157,11 @@ Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.db3\shell\ChimeraD
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.db3\shell\ChimeraDB"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\ChimeraDB.exe"",0"; Tasks: menucontextual
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.db3\shell\ChimeraDB\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ChimeraDB.exe"" ""%1"""; Tasks: menucontextual
 
+; Clic derecho sobre un script de R (.R y .r son la misma extensión para Windows).
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.r\shell\ChimeraR"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Abrir con Chimera R"; Flags: uninsdeletekey; Tasks: menucontextual
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.r\shell\ChimeraR"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\ChimeraR.exe"",0"; Tasks: menucontextual
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.r\shell\ChimeraR\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ChimeraR.exe"" ""%1"""; Tasks: menucontextual
+
 [Run]
 Filename: "{app}\Chimera.exe"; Description: "Abrir Chimera"; Flags: nowait postinstall skipifsilent
 ; Tras una actualización silenciosa (la del launcher), se vuelve a abrir solo.
@@ -135,6 +169,7 @@ Filename: "{app}\Chimera.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\r"
 
 [Code]
 // La carpeta de Chimera en el PATH del usuario (para `ch-code .` en la

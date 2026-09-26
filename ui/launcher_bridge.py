@@ -23,6 +23,7 @@ from ..apps import POR_ROL, VENTANAS
 from ..core.store import registry
 from ..db import archivo as db_archivo
 from ..db import recientes as db_recientes
+from ..r import recientes as r_recientes
 from . import archivos_proyecto as archivos
 from . import ipc, logs
 from .bridge import _load_launcher_prefs, _local_path, _save_launcher_prefs
@@ -190,6 +191,11 @@ class LauncherBridge(QObject):
     def extensionesDb(self) -> list:
         """Para el filtro de «Abrir base de datos…»: «*.db *.sqlite …» (ver `db/archivo.py`)."""
         return ["*" + e for e in db_archivo.EXTENSIONES]
+
+    @Slot(result="QVariantList")
+    def recentR(self) -> list:
+        """Los últimos scripts y carpetas de trabajo de Chimera R que siguen ahí (hasta 8)."""
+        return [d for d in r_recientes.leer() if d["existe"]][:8]
 
     @Slot()
     def reloadLibrary(self) -> None:

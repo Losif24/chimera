@@ -76,16 +76,18 @@ python chimera.py readme                        # escribe MAPA.md dentro del pro
 
 O arrastra la carpeta sobre `commands/indexar.bat` y abre `commands/chimera.bat`.
 
-### Tres programas
+### Los programas
 
-Instalado, Chimera son tres `.exe` sobre la misma carpeta
-(`%LOCALAPPDATA%\Programs\Chimera`):
+Instalado, Chimera son cinco `.exe` sobre la misma carpeta
+(`%LOCALAPPDATA%\Programs\Chimera`), que salen de `apps.py`:
 
 | Programa | Qué es |
 |---|---|
 | `Chimera.exe` | El launcher: las apps, la biblioteca de proyectos, novedades y ajustes. Busca actualizaciones solo. |
 | `ChimeraCode.exe` | CODE: el editor con terminal. |
 | `ChimeraAnalisis.exe` | ANÁLISIS: el grafo y los informes. |
+| `ChimeraDB.exe` | DB: bases SQLite, PostgreSQL y MySQL. |
+| `ChimeraR.exe` | R: scripts, consola, entorno, tablas, gráficas y ayuda de R. R va dentro (`{app}\r`): no hay que instalar nada. |
 
 Se hablan por una tubería con nombre (`ui/ipc.py`): el doble clic en un
 archivo del grafo lo abre en CODE, «Ver en ANÁLISIS» (Ctrl+Alt+A) hace lo
@@ -125,12 +127,33 @@ cualquier carpeta):
 | `ch-code TradingTuff` | CODE con ese proyecto |
 | `ch-code archivo.py` | una ventana de CODE sólo para ese archivo |
 | `ch-an` · `ch-an .` · `ch-an TradingTuff` | ANÁLISIS con ese proyecto; una carpeta sin indexar se indexa |
+| `ch-db` · `ch-db tienda.db` · `ch-db "Conexión"` | DB con esa base o esa conexión guardada |
+| `ch-r` · `ch-r .` · `ch-r analisis.R` | R con esa carpeta de trabajo, o con ese script abierto |
 
 Son copias de los tres `.exe` con otro nombre (el nombre decide la ventana,
 ver `chimera.py`), registradas en *App Paths* y con la carpeta en el `PATH`
 del usuario. Y en el clic derecho del Explorador: «Abrir con Chimera CODE»
-(carpetas, fondo de carpeta y archivos) y «Analizar con Chimera» (carpetas),
-con sus iconos. En Windows 11 salen dentro de «Mostrar más opciones».
+(carpetas, fondo de carpeta y archivos), «Analizar con Chimera» (carpetas),
+«Abrir con Chimera DB» (bases) y «Abrir con Chimera R» (scripts `.R`), con sus
+iconos. En Windows 11 salen dentro de «Mostrar más opciones».
+
+### Chimera R por dentro
+
+La consola es el `Rterm` del R que va dentro, en la terminal de la casa (ConPTY):
+Ctrl+C, `readline()` y los mensajes en español funcionan como en R. Cada sesión
+carga `r/sesion.R` (como `R_PROFILE_USER`), que al acabar cada orden deja
+`estado.json` en la carpeta de la sesión (objetos, gráficas, `View()`, `?ayuda`) y
+contesta lo demás —páginas de una tabla, una gráfica a otro tamaño, paquetes,
+completar— desde el servidor de ayuda del propio R, en `/custom/chimera/…`. Las
+gráficas se dibujan en un dispositivo sin archivo y se piden como PNG al tamaño
+del panel. F5 sobre un `.R` en CODE lo ejecuta en Chimera R.
+
+El R se prepara una vez por versión con `python packaging/r_runtime.py` (lo hace
+`publicar`): baja el instalador oficial de CRAN (huella fijada), lo instala en
+silencio en `build\r_runtime`, se queda con la copia y lo desinstala —en el equipo
+no queda rastro de R—, lo recorta y le añade los paquetes de serie (jsonlite, DBI,
+RSQLite, RPostgres, RMariaDB: binarios de CRAN con sus librerías dentro). Los
+paquetes que instala el usuario van a `%APPDATA%\Chimera\r\paquetes\<versión>`.
 
 ### La biblioteca por dentro
 
@@ -212,6 +235,12 @@ cambian las imágenes, el README público o las notas, lo sube a chimera-release
 falla, la versión ya publicada no se toca y basta `python commands/escaparate.py`.
 `--sin-escaparate` lo salta.
 
+**Dos instaladores.** Cada versión sube `ChimeraSetup-X.Y.Z.exe` (con R, para
+instalar desde cero) y `ChimeraUpdate-X.Y.Z_R-<runtime>.exe` (sin R y sin tocar
+`{app}\r`). El launcher baja la ligera si el R instalado es ese runtime y la
+completa si no (`pick_asset` en `ui/updater.py`): R se actualiza solo cuando
+cambia, y el resto de actualizaciones pesan lo de siempre.
+
 **El escaparate.** Las notas de cada release llevan el banner, las insignias,
 «Cambios», «Visualización», la instalación y la huella; el README público,
 además, los iconos de los lenguajes que entiende. Las imágenes salen del
@@ -240,7 +269,12 @@ el arte sale de grabados de **dominio público**, en `packaging/identidad/`:
 | Obra | Dónde se usa | Licencia |
 |---|---|---|
 | *Belerofonte mata a la Quimera*, Theodoor van Thulden según Peter Paul Rubens (Pompa Introitus Ferdinandi, 1639-1641), Rijksmuseum RP-P-OB-70.279 | La portada animada del launcher | CC0 |
-| *Belerofonte en Pegaso mata a la Quimera*, grabado en madera (1878), Wikimedia Commons | Los sellos e iconos (Chimera, CODE, ANÁLISIS) | Dominio público |
+| *Belerofonte en Pegaso mata a la Quimera*, grabado en madera (1878), Wikimedia Commons | Los sellos e iconos (Chimera, CODE, ANÁLISIS, DB y R) | Dominio público |
+
+Chimera R lleva dentro R 4.6.1 sin modificar (GPL-2 | GPL-3, © The R Foundation
+for Statistical Computing): su `COPYING` y un `AVISO.txt` con el enlace a su código
+fuente (`https://cran.r-project.org/src/base/R-4/R-4.6.1.tar.gz`) van con él en
+`{app}\r`. Chimera habla con R como otro proceso, así que su licencia no cambia.
 
 `python packaging/identidad/emblemas.py` rehace los sellos y los `.ico`;
 `python packaging/identidad/portada.py` rehace el bucle de la portada.
@@ -605,6 +639,9 @@ chimera/
                        referencias/renombrado, diagnósticos y mover archivos
     resolve.py         a qué archivo apunta un import, en cualquier lenguaje
     build.py           el único sitio donde se ve el proyecto entero
+  db/                Chimera DB: motores, esquema, cambios.  SIN Qt.
+  r/                 Chimera R: dónde está su R, qué se manda a la consola,
+                     la ayuda, y sesion.R (lo que corre dentro de R).  SIN Qt.
   report/            un informe se construye UNA vez; texto y Markdown lo leen
   render/            colores, colocación y dibujo
   ui/                la ventana, en Qt Quick — más el editor de código, la

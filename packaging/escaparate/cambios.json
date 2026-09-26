@@ -183,5 +183,8 @@
   "1.15.1": [
     "Fix en CODE",
     "Sin hacer cambios aparecia la pestaña de descartar cambios"
+  ],
+  "1.16.0": [
+    "Integración R"
   ]
 }

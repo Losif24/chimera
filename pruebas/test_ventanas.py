@@ -96,6 +96,10 @@ class Ventanas(unittest.TestCase):
     def test_db_panorama_densidad_y_xampp_apagado(self):
         self._revisar(escenario("panorama"))
 
+    @unittest.skipIf(RAPIDAS, "arranca un R de verdad")
+    def test_chimera_r_consola_script_tabla_grafica_y_ayuda(self):
+        self._revisar(escenario("r"))
+
     def test_db_servidor_de_chimera_sin_xampp(self):
         self._revisar(escenario("servidor"))
 

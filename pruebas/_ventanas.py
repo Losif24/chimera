@@ -171,12 +171,16 @@ def carga() -> None:
     esperar(250)
     check("launcher: biblioteca con el proyecto", js(v, "win.projectList.length") == 1)
     # Cada app en su puesto del carril (sale de `apps.py`), con Ctrl+1, Ctrl+2…
-    check("launcher: una pestaña por app", js(v, "app.apps.join(',')") == "code,analysis,db",
+    check("launcher: una pestaña por app", js(v, "app.apps.join(',')") == "code,analysis,db,r",
           js(v, "app.apps.join(',')"))
     QTest.keyClick(v.root, Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)
     esperar(250)
     check("launcher: Ctrl+3 elige DB", js(v, "win.selectedApp") == "db", js(v, "win.selectedApp"))
     check("launcher: DB enseña sus bases recientes", js(v, "win.current.continuar") == "BASES RECIENTES")
+    QTest.keyClick(v.root, Qt.Key.Key_4, Qt.KeyboardModifier.ControlModifier)
+    esperar(250)
+    check("launcher: Ctrl+4 elige R", js(v, "win.selectedApp") == "r", js(v, "win.selectedApp"))
+    check("launcher: R enseña lo último abierto en R", js(v, "win.current.continuar") == "CONTINUAR EN R")
     js(v, "win.selectedApp = 'analysis'")
     esperar(250)
     # NOVEDADES con un historial de mentira: instalada, más nueva y anterior.
@@ -2425,7 +2429,81 @@ def servidor_de_chimera() -> None:
     v.cerrar()
 
 
+def chimera_r() -> None:
+    """Chimera R con el R de verdad (el de build): la consola arranca, lo que se ejecuta desde
+    un script llega a R, y el entorno, la tabla, la gráfica y la ayuda se enteran solos."""
+    from ..r import runtime
+    if runtime.carpeta() is None:
+        check("hay un runtime de R preparado (python packaging/r_runtime.py)", False)
+        return
+    carpeta = registry.HOME / "analisis"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    script = carpeta / "coches.R"
+    script.write_text("coches <- head(mtcars, 8)\n\nrapidos <- subset(coches,\n                  hp > 100)\n"
+                      "plot(coches$mpg, coches$hp)\n", encoding="utf-8")
+    v = uiapp.montar("r", ipc.Hub("r", {"cmd": "abrirScript", "path": str(script)}), Updater())
+    check("R carga", v is not None)
+    if v is None:
+        return
+    check("R: se minimiza desde la barra de tareas", se_minimiza_desde_la_barra(v))
+    ventana_sin_marco(v, "rApp", "R")
+    check("R: trae su R", js(v, "rApp.info.hay") is True and js(v, "rApp.info.version") == runtime.version())
+    check("R: la consola arranca y R contesta", esperar(40000, lambda: (js(v, "rApp.puerto") or 0) > 0),
+          js(v, "rApp._error"))
+    check("R: la carpeta de trabajo es la del script",
+          str(js(v, "rApp.carpeta")).replace("\\", "/").lower() == carpeta.as_posix().lower(), js(v, "rApp.carpeta"))
+    check("R: el script abierto en su pestaña", js(v, "pestanas.count") == 1
+          and js(v, "rApp.pestanaVista.titulo") == "coches.R")
+
+    # Ctrl+Intro en la primera línea: sólo esa orden, y el cursor baja a la siguiente.
+    js(v, "rApp.itemVisto().irALinea(0)")
+    js(v, "rApp.itemVisto().ejecutarActual()")
+    check("R: Ctrl+Intro ejecuta la orden del cursor",
+          esperar(15000, lambda: js(v, "rApp.objetos.map(function(o) { return o.nombre; }).join(',')") == "coches"),
+          js(v, "rApp.objetos.map(function(o) { return o.nombre; }).join(',')"))
+    # La siguiente ocupa dos líneas: se manda entera.
+    js(v, "rApp.itemVisto().ejecutarActual()")
+    check("R: una orden de varias líneas va entera",
+          esperar(15000, lambda: js(v, "rApp.objetos.length") == 2), js(v, "rApp.objetos.length"))
+
+    js(v, "rApp.itemVisto().ejecutarTodo()")
+    check("R: ejecutar el script entero dibuja la gráfica",
+          esperar(20000, lambda: js(v, "rApp.graficas.length") == 1), js(v, "rApp.graficas.length"))
+    check("R: la gráfica llega al panel", esperar(15000, lambda: js(v, "graficasPanel.conImagen") is True))
+
+    js(v, "rApp.abrirDatos('global:coches', 'coches')")
+    check("R: la tabla se abre en una pestaña con sus filas",
+          esperar(15000, lambda: js(v, "rApp.itemVisto() && rApp.itemVisto().modelo && rApp.itemVisto().modelo.total") == 8),
+          js(v, "rApp.itemVisto() && rApp.itemVisto().modelo ? rApp.itemVisto().modelo.error : 'sin modelo'"))
+
+    js(v, "rApp.enviar('?mean')")
+    check("R: ?mean se lee en el panel de ayuda",
+          esperar(15000, lambda: js(v, "ayudaPanel.titulo") == "Arithmetic Mean"), js(v, "ayudaPanel.titulo"))
+
+    js(v, "rApp.enviar('Sys.sleep(30)')")
+    check("R: ocupada mientras calcula", esperar(3000, lambda: js(v, "rApp.ocupado") is True))
+    esperar(800)
+    js(v, "rApp.detener()")
+    check("R: Detener la corta", esperar(6000, lambda: js(v, "rApp.ocupado") is False))
+
+    js(v, "rApp.reiniciarR()")
+    esperar(200)
+    js(v, "confirmar.aceptar()")
+    check("R: reiniciar deja la sesión vacía y R vuelve",
+          esperar(40000, lambda: (js(v, "rApp.puerto") or 0) > 0 and js(v, "rApp.objetos.length") == 0))
+
+    # F5 sobre un .R en CODE: llega como encargo, se abre aquí y se ejecuta entero.
+    desde_code = carpeta / "desde_code.R"
+    desde_code.write_text("desde_code <- 42\n", encoding="utf-8")
+    v.hub.messageReceived.emit({"cmd": "ejecutarScript", "path": str(desde_code)})
+    check("R: F5 en CODE lo ejecuta aquí",
+          esperar(15000, lambda: "desde_code" in str(js(v, "rApp.objetos.map(function(o) { return o.nombre; }).join(',')")))
+          and js(v, "rApp.pestanaVista.titulo") == "desde_code.R", js(v, "rApp.pestanaVista.titulo"))
+    v.cerrar()
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
+              "r": chimera_r,
               "tareas": compilar_y_ejecutar,
               "editor": editor_avanzado, "ejecutar": ejecutar_python, "dividir": editor_dividido,
               "ajuste": linea_y_ajuste, "columna": seleccion_en_columna, "sesion": sesion_restaurada,
