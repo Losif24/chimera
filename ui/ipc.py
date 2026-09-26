@@ -23,23 +23,20 @@ import shiboken6
 from PySide6.QtCore import Property, QObject, QProcess, Signal, Slot
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
+from ..apps import APPS
 from ..entrega_rapida import RESERVA as _RESERVA
 from ..entrega_rapida import nombre_tuberia
 
 #: Un CODE preparado de fondo por el launcher, sin candado de «code»: se
 #: queda con él (y enseña su ventana ya creada) al primer encargo.
 RESERVA = _RESERVA
-ROLES = ("launcher", "code", "analysis", RESERVA)
+ROLES = tuple(app.rol for app in APPS) + (RESERVA,)
 
 #: El .exe de cada rol dentro de la carpeta instalada.
-EXE_NAMES = {
-    "launcher": "Chimera.exe",
-    "code": "ChimeraCode.exe",
-    "analysis": "ChimeraAnalisis.exe",
-}
+EXE_NAMES = {app.rol: app.exe + ".exe" for app in APPS}
 
 #: El comando de `chimera.py` que abre cada rol en desarrollo.
-COMMANDS = {"launcher": "gui", "code": "code", "analysis": "analisis"}
+COMMANDS = {app.rol: app.comando for app in APPS}
 
 MESSAGE_FLAG = "--mensaje"
 

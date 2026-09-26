@@ -18,12 +18,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QPoint, QPointF, Qt, QtMsgType, qInstallMessageHandler
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QWheelEvent
 from PySide6.QtQml import QQmlExpression
 from PySide6.QtTest import QTest
 
@@ -70,6 +71,68 @@ def js(ventana, expresion):
     return valor
 
 
+def se_minimiza_desde_la_barra(ventana) -> bool:
+    """Windows sólo minimiza al pulsar el botón de la barra de tareas si la ventana
+    tiene WS_MINIMIZEBOX: la de marco nativo lo trae, una sin marco sólo con
+    `WindowMinimizeButtonHint` (vale para cualquier ventana nueva)."""
+    banderas = ventana.root.flags()
+    return not (banderas & Qt.WindowType.FramelessWindowHint) \
+        or bool(banderas & Qt.WindowType.WindowMinimizeButtonHint)
+
+
+def _hijo_de_tipo(padre, tipo: str):
+    """El primer descendiente cuyo tipo de QML empieza por `tipo` (`AsaVentana_QMLTYPE_3`…)."""
+    for hijo in padre.childItems():
+        if hijo.metaObject().className().startswith(tipo):
+            return hijo
+        encontrado = _hijo_de_tipo(hijo, tipo)
+        if encontrado is not None:
+            return encontrado
+    return None
+
+
+def ventana_sin_marco(v, raiz: str, app: str) -> None:
+    """Lo que da `VentanaSinMarco` a una app con barra propia, con clics de verdad:
+    nace maximizada al área útil, el hueco de la barra (`AsaVentana`) restaura y
+    maximiza con doble clic, y el botón del medio (`BotonesVentana`) también."""
+    area = js(v, f"pantallas.areaUtil({raiz}.x + 1, {raiz}.y + 1)")
+    ancho = lambda: int(js(v, f"{raiz}.width"))  # noqa: E731
+    maximizada = lambda: bool(js(v, f"{raiz}._isMaximized"))  # noqa: E731
+    check(f"{app}: nace maximizada en el área útil", maximizada() and ancho() == area["width"],
+          f"{ancho()} de {area['width']}")
+    asa = _hijo_de_tipo(v.root.contentItem(), "AsaVentana")
+    botones = _hijo_de_tipo(v.root.contentItem(), "BotonesVentana")
+    check(f"{app}: su barra lleva el asa y los botones de ventana", asa is not None and botones is not None)
+    if asa is None or botones is None:
+        return
+
+    def doble_clic_en_la_barra() -> None:
+        # El hueco entre lo de la izquierda y lo de la derecha: ahí sólo está el asa.
+        filas = sorted((h for h in asa.parentItem().childItems() if h.metaObject().className() == "QQuickRow"),
+                       key=lambda h: h.x())
+        izquierda = filas[0].x() + filas[0].width()
+        punto = asa.mapToScene(QPointF((izquierda + filas[-1].x()) / 2, asa.height() / 2))
+        QTest.mouseDClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, punto.toPoint())
+        esperar(150)
+
+    doble_clic_en_la_barra()
+    check(f"{app}: doble clic en la barra la restaura", not maximizada() and ancho() < area["width"], ancho())
+    doble_clic_en_la_barra()
+    check(f"{app}: otro doble clic la maximiza", maximizada() and ancho() == area["width"], ancho())
+
+    def clic_en_el_boton_del_medio() -> None:
+        # Se mide cada vez: con otro ancho, los botones cambian de sitio.
+        medio = botones.childItems()[1]
+        centro = medio.mapToScene(QPointF(medio.width() / 2, medio.height() / 2)).toPoint()
+        QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, centro)
+        esperar(150)
+
+    clic_en_el_boton_del_medio()
+    check(f"{app}: el botón de restaurar la restaura", not maximizada(), ancho())
+    clic_en_el_boton_del_medio()
+    check(f"{app}: y el de maximizar la maximiza", maximizada(), ancho())
+
+
 def proyecto_demo() -> Path:
     raiz = registry.HOME / "demo"
     (raiz / "paquete").mkdir(parents=True, exist_ok=True)
@@ -98,6 +161,7 @@ def carga() -> None:
 
     v = uiapp.montar("launcher", ipc.Hub("launcher"), Updater())
     check("el launcher carga", v is not None)
+    check("launcher: se minimiza desde la barra de tareas", se_minimiza_desde_la_barra(v))
     esperar(800)
     for pagina in ("library", "news", "settings", "home"):
         js(v, f"win.page = '{pagina}'")
@@ -106,6 +170,15 @@ def carga() -> None:
     js(v, "win.selectedApp = 'analysis'")
     esperar(250)
     check("launcher: biblioteca con el proyecto", js(v, "win.projectList.length") == 1)
+    # Cada app en su puesto del carril (sale de `apps.py`), con Ctrl+1, Ctrl+2…
+    check("launcher: una pestaña por app", js(v, "app.apps.join(',')") == "code,analysis,db",
+          js(v, "app.apps.join(',')"))
+    QTest.keyClick(v.root, Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)
+    esperar(250)
+    check("launcher: Ctrl+3 elige DB", js(v, "win.selectedApp") == "db", js(v, "win.selectedApp"))
+    check("launcher: DB enseña sus bases recientes", js(v, "win.current.continuar") == "BASES RECIENTES")
+    js(v, "win.selectedApp = 'analysis'")
+    esperar(250)
     # NOVEDADES con un historial de mentira: instalada, más nueva y anterior.
     instalada = js(v, "appVersion")
     v.updater.apply_history(historial_falso(instalada))
@@ -205,7 +278,9 @@ def carga() -> None:
 
     v = uiapp.montar("code", ipc.Hub("code"), Updater(), "demo")
     check("CODE carga", v is not None)
+    check("CODE: se minimiza desde la barra de tareas", se_minimiza_desde_la_barra(v))
     esperar(800)
+    ventana_sin_marco(v, "codeEditor", "CODE")
     js(v, f"codeEditor.openStandalone('{demo}')")
     esperar(300)
     js(v, f"codeEditor.openFile('{demo}/main.py', 2)")
@@ -282,11 +357,45 @@ def carga() -> None:
 
     v = uiapp.montar("analysis", ipc.Hub("analysis"), Updater(), "demo")
     check("ANÁLISIS carga", v is not None)
+    check("ANÁLISIS: se minimiza desde la barra de tareas", se_minimiza_desde_la_barra(v))
     esperar(1000)
     check("ANÁLISIS: proyecto abierto", js(v, "app.projects.current") == "demo")
     js(v, "window.handleMessage({cmd: 'selectFile', project: 'demo', path: 'main.py'})")
     esperar(500)
     check("ANÁLISIS: selecciona el archivo pedido", js(v, "window.selected") == "main.py", js(v, "window.selected"))
+    v.cerrar()
+    esperar(200)
+
+    # DB: se la llama con una base de verdad, y se le pasa algo que no lo es.
+    base = registry.HOME / "tienda.db"
+    con = sqlite3.connect(base)
+    con.execute("CREATE TABLE clientes (id INTEGER PRIMARY KEY, nombre TEXT)")
+    con.commit()
+    con.close()
+    no_base = registry.HOME / "notas.db"
+    no_base.write_text("no soy una base", encoding="utf-8")
+    v = uiapp.montar("db", ipc.Hub("db", {"cmd": "abrirBase", "path": str(base)}), Updater())
+    check("DB carga", v is not None)
+    check("DB: se minimiza desde la barra de tareas", se_minimiza_desde_la_barra(v))
+    esperar(600)
+    check("DB: abre la base con la que se la llama",
+          js(v, "dbApp.bases.length") == 1 and js(v, "dbApp.baseActual.nombre") == "tienda.db",
+          js(v, "JSON.stringify(dbApp.bases)"))
+    check("DB: la base, en el título de la ventana", "tienda.db" in str(js(v, "dbApp.title")), js(v, "dbApp.title"))
+    ventana_sin_marco(v, "dbApp", "DB")
+    js(v, f"dbApp.handleMessage({{cmd: 'abrirBase', path: {json.dumps(str(no_base))}}})")
+    esperar(200)
+    check("DB: lo que no es una base se avisa y no se abre",
+          js(v, "dbApp.bases.length") == 1 and "no es una base" in str(js(v, "dbApp._aviso")), js(v, "dbApp._aviso"))
+    js(v, "dbApp.cerrar(0)")
+    esperar(100)
+    check("DB: cerrar la base vuelve a la bienvenida",
+          js(v, "dbApp.baseActual") is None and js(v, "dbApp.bases.length") == 0)
+    check("DB: la base queda en recientes", js(v, "dbApp.recientes.length") == 1
+          and js(v, "dbApp.recientes[0].nombre") == "tienda.db", js(v, "JSON.stringify(dbApp.recientes)"))
+    js(v, "dbApp.abrir(dbApp.recientes[0].ruta)")
+    esperar(100)
+    check("DB: se reabre desde recientes", js(v, "dbApp.bases.length") == 1)
     v.cerrar()
     esperar(200)
 
@@ -1440,10 +1549,786 @@ def sesion_restaurada() -> None:
     v.cerrar()
 
 
+def _es_texto(item) -> bool:
+    """Un Text, TextInput o TextEdit, también los componentes propios que heredan de ellos
+    (`RotuloSeccion`, un `component Titulo: Text`…): su clase se llama de otra forma."""
+    return item.metaObject().className().startswith("QQuickText") or item.inherits("QQuickText")
+
+
+def _texto_visible(v, texto: str, dentro: str = ""):
+    """El centro (en la ventana) del primer texto visible que dice exactamente eso; con
+    `dentro` (una expresión de QML que da un Item), sólo dentro de él."""
+    def buscar(item):
+        for hijo in item.childItems():
+            if not hijo.isVisible():
+                continue
+            if _es_texto(hijo) and hijo.property("text") == texto:
+                return hijo
+            hallado = buscar(hijo)
+            if hallado is not None:
+                return hallado
+        return None
+    item = buscar(js(v, dentro) if dentro else v.root.contentItem())
+    if item is None:
+        return None
+    return item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+
+
+def _clic(v, texto: str, dentro: str = "") -> bool:
+    punto = _texto_visible(v, texto, dentro)
+    if punto is None:
+        return False
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, punto)
+    esperar(150)
+    return True
+
+
+def _escribir(v, texto: str) -> None:
+    for letra in texto:
+        if letra == "\n":
+            QTest.keyClick(v.root, Qt.Key.Key_Return)
+        else:
+            QTest.keyClick(v.root, letra)
+    esperar(60)
+
+
+def base_de_datos() -> None:
+    """Chimera DB con teclas y clics de verdad: abrir una tabla desde el árbol, editar
+    escribiendo, Ctrl+S y guardar con copia; el editor SQL con Ctrl+Intro, completar
+    con Intro, lo que borra todo pidiendo el nombre y cancelar con Esc."""
+    from ..db import copias
+    from .test_db_sqlite import base_de_ejemplo
+    ruta = base_de_ejemplo(registry.HOME / "tienda.db")
+    con = sqlite3.connect(ruta)
+    con.execute("CREATE TABLE eventos (id INTEGER PRIMARY KEY, que TEXT)")
+    con.executemany("INSERT INTO eventos (que) VALUES (?)", [(f"evento {i}",) for i in range(300)])
+    con.commit()
+    con.close()
+    v = uiapp.montar("db", ipc.Hub("db", {"cmd": "abrirBase", "path": str(ruta)}), Updater())
+    check("DB carga", v is not None)
+    # Sin pantalla mide 800×800, y por debajo de 820 px el árbol se oculta solo (responsive).
+    js(v, "dbApp.showNormal(); dbApp.x = 0; dbApp.y = 0; dbApp.width = 1280; dbApp.height = 800")
+    check("llega el esquema sin esperar en la ventana",
+          esperar(4000, lambda: js(v, "Object.keys(dbApp.esquemas).length") == 1))
+
+    # El árbol: clic en «clientes» abre su pestaña con las filas.
+    check("clic en una tabla del árbol", _clic(v, "clientes"))
+    esperar(3000, lambda: js(v, "dbApp.itemVisto() && dbApp.itemVisto().modelo && dbApp.itemVisto().modelo.cargadas") == 4)
+    check("se abre su pestaña con sus filas", js(v, "dbApp.pestanaVista.tabla") == "clientes"
+          and js(v, "dbApp.itemVisto().modelo.total") == 4, js(v, "dbApp.itemVisto().resumen"))
+
+    # Editar escribiendo sobre la celda: no toca la base hasta guardar.
+    check("clic en una celda", _clic(v, "10.5"))
+    _escribir(v, "75\n")
+    esperar(200)
+    check("escribir sobre una celda la cambia (pendiente)", js(v, "dbApp.itemVisto().pendientes") == 1
+          and _texto_visible(v, "75.0") is not None, js(v, "dbApp.itemVisto().pendientes"))
+    con = sqlite3.connect(ruta)
+    check("la base sigue como estaba", con.execute("SELECT saldo FROM clientes WHERE id = 1").fetchone() == (10.5,))
+    QTest.keyClick(v.root, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    esperar(400)
+    check("Ctrl+S enseña el SQL antes de guardar",
+          _texto_visible(v, 'UPDATE "clientes" SET "saldo" = 75.0 WHERE "rowid" = 1;') is not None)
+    check("y se guarda con su botón", _clic(v, "Guardar 1 cambio"))
+    esperar(3000, lambda: js(v, "dbApp.itemVisto().pendientes") == 0 and not js(v, "dbApp.itemVisto().modelo.cargando"))
+    check("guardado en la base", con.execute("SELECT saldo FROM clientes WHERE id = 1").fetchone() == (75.0,))
+    check("con una copia de seguridad antes", len(copias.listar(str(ruta))) == 1)
+
+    # Elegir varias celdas, como en una hoja: Mayús+clic y arrastrando (lo dice el portapapeles).
+    portapapeles = QGuiApplication.clipboard()
+
+    def copiado():
+        js(v, "dbApp.itemVisto().rejilla.copiar(false)")
+        esperar(100)
+        return portapapeles.text().splitlines()
+
+    _clic(v, "Fulano de Tal")
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier,
+                     _texto_visible(v, "mengana@example.com"))
+    esperar(150)
+    check("Mayús+clic elige el rango", copiado() == ["Fulano de Tal\tfulano@example.com",
+                                                     "Mengana de Cual\tmengana@example.com"], copiado())
+    a, b = _texto_visible(v, "Fulano de Tal"), _texto_visible(v, "p@example.com")
+    QTest.mousePress(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
+    for i in range(1, 11):
+        QTest.mouseMove(v.root, QPoint(a.x() + (b.x() - a.x()) * i // 10, a.y() + (b.y() - a.y()) * i // 10))
+        esperar(20)
+    QTest.mouseRelease(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
+    esperar(150)
+    check("arrastrar elige el rectángulo", len(copiado()) == 4 and copiado()[-1] == "Perengano 50%\tp@example.com",
+          copiado())
+
+    # La rueda desplaza (arrastrar ya no lo hace).
+    _clic(v, "eventos")
+    esperar(3000, lambda: js(v, "dbApp.itemVisto().modelo.cargadas") >= 200)
+    antes = js(v, "dbApp.itemVisto().rejilla.children.length")
+    centro = _texto_visible(v, "evento 3")
+    rueda = QWheelEvent(QPointF(centro), QPointF(centro), QPoint(0, 0), QPoint(0, -360), Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QGuiApplication.sendEvent(v.root, rueda)
+    esperar(300)
+    check("la rueda desplaza la rejilla", _texto_visible(v, "evento 3") is None and _texto_visible(v, "evento 9") is not None)
+    _clic(v, "clientes")
+    esperar(300)
+
+    # El editor SQL: Ctrl+T, escribir y Ctrl+Intro.
+    QTest.keyClick(v.root, Qt.Key.Key_T, Qt.KeyboardModifier.ControlModifier)
+    esperar(500)
+    check("Ctrl+T abre una consulta", js(v, "dbApp.pestanaVista.tipo") == "consulta")
+    _escribir(v, "SELECT nombre FROM clientes WHERE saldo > 20;")
+    QTest.keyClick(v.root, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    esperar(3000, lambda: js(v, "dbApp.itemVisto().resultados.length") == 1)
+    check("Ctrl+Intro ejecuta y trae las filas", js(v, "dbApp.itemVisto().resultados[0].tipo") == "filas"
+          and js(v, "dbApp.itemVisto().resultados[0].filas") == 3, js(v, "dbApp.itemVisto().resumen"))
+    check("el resultado se ve en la rejilla", _texto_visible(v, "Perengano 50%") is not None)
+
+    # Completar: «etiq» + Intro escribe «etiquetas».
+    _escribir(v, "\nSELECT * FROM etiq")
+    esperar(300)
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(400)
+    texto = js(v, "dbApp.itemVisto()._actual.texto")
+    check("completar acepta con Intro y deja el nombre escrito", texto == "SELECT * FROM etiquetas", texto)
+
+    # Lo que borra todo pide escribir el nombre; sin él, no se ejecuta.
+    _escribir(v, ";\nDELETE FROM log")
+    QTest.keyClick(v.root, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    esperar(400)
+    check("DELETE sin WHERE pide confirmar", _texto_visible(v, "Borra TODAS las filas de «log».") is not None)
+    check("sin el nombre no se ejecuta", con.execute("SELECT count(*) FROM log").fetchone()[0] == 3)
+    _escribir(v, "log\n")
+    esperar(3000, lambda: js(v, "dbApp.itemVisto().ejecutando") is False
+            and js(v, "dbApp.itemVisto().resultados[0].tipo") == "hecho")
+    check("con el nombre, sí", con.execute("SELECT count(*) FROM log").fetchone()[0] == 0,
+          js(v, "JSON.stringify(dbApp.itemVisto().resultados.map(function(r) { return r.tipo; }))"))
+
+    # Una consulta eterna se corta con Esc y la ventana no se congela.
+    js(v, "dbApp.itemVisto().ejecutarTexto('WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) "
+          "SELECT count(*) FROM n WHERE i < 0')")
+    inicio = time.monotonic()
+    esperar(400)
+    check("la ventana sigue atendiendo mientras tanto", time.monotonic() - inicio < 1.5
+          and js(v, "dbApp.itemVisto().ejecutando") is True)
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    check("Esc la cancela", esperar(3000, lambda: js(v, "dbApp.itemVisto().resumen") == "Cancelada."),
+          js(v, "dbApp.itemVisto().resumen"))
+    con.close()
+
+    # Conexiones a servidores, sin servidor: guardarla, que el fallo se diga y la base se suelte.
+    from ..db import credenciales
+    credenciales.usar_memoria()
+    # Al puerto 1 de esta máquina, donde no escucha nadie (nunca a un servidor de verdad).
+    js(v, "conexionVentana.rellenar({motor: 'postgres', nombre: 'Servidor apagado', host: '127.0.0.1', "
+          "puerto: 1, base: 'tienda', usuario: 'fulano'}, 'x')")
+    js(v, "conexionVentana.guardar()")
+    check("la conexión guardada sale en la lista", esperar(2000, lambda: js(v, "dbApp.conexiones.length") == 1))
+    check("sin servidor, se avisa y no queda abierta",
+          esperar(15000, lambda: js(v, "dbApp._avisoVisible") is True and "No se pudo conectar" in str(js(v, "dbApp._aviso"))),
+          js(v, "dbApp._aviso"))
+    check("y no queda en las bases abiertas",
+          js(v, "dbApp.bases.filter(function(b) { return b.servidor; }).length") == 0)
+
+    # Un servidor sin contraseña (un MySQL local): Enter con el campo vacío conecta, y se recuerda.
+    from ..db import conexiones
+    perfil = conexiones.guardar({"motor": "mysql", "nombre": "Local sin clave", "host": "127.0.0.1", "puerto": 1,
+                                 "base": "tienda", "usuario": "root"})
+    js(v, "dbApp.recargarConexiones(); dbApp._aviso = ''")
+    js(v, f"dbApp.conectar('{perfil['id']}', '')")
+    esperar(300)
+    check("sin contraseña guardada, la pide (y deja conectar sin ella)",
+          _texto_visible(v, "Conectar sin contraseña") is not None)
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(300)
+    check("Enter con el campo vacío conecta y lo recuerda", conexiones.perfil(perfil["id"])["sin_clave"] is True
+          and _texto_visible(v, "Conectar sin contraseña") is None)
+    check("(en ese puerto no hay nadie: lo dice, sin volver a pedir la contraseña)",
+          esperar(15000, lambda: "No se pudo conectar" in str(js(v, "dbApp._aviso")))
+          and _texto_visible(v, "Conectar sin contraseña") is None)
+    v.cerrar()
+
+
+def estudiar_la_base() -> None:
+    """Chimera DB estudiando una base, con clics de verdad: el perfil de una tabla y
+    filtrar pulsando un valor; la salud por el menú Base y abrir lo que encuentra; el
+    diagrama, pasar por una tabla, elegirla, Ctrl+rueda y guardarlo como imagen."""
+    from .test_db_estudio import base_de_ejemplo
+    ruta = base_de_ejemplo(registry.HOME / "tienda.db")
+    v = uiapp.montar("db", ipc.Hub("db", {"cmd": "abrirBase", "path": str(ruta)}), Updater())
+    check("DB carga", v is not None)
+    # Una pantalla de portátil: en la de 800×800 sin pantalla, las tarjetas quedaban fuera.
+    js(v, "dbApp.showNormal(); dbApp.x = 0; dbApp.y = 0; dbApp.width = 1440; dbApp.height = 900")
+    check("llega el esquema", esperar(4000, lambda: js(v, "Object.keys(dbApp.esquemas).length") == 1))
+
+    # Perfil: la tercera vista de una tabla; pulsar un valor repetido filtra por él.
+    check("clic en una tabla del árbol", _clic(v, "clientes"))
+    esperar(3000, lambda: js(v, "dbApp.itemVisto() && dbApp.itemVisto().modelo && dbApp.itemVisto().modelo.cargadas") == 30)
+    check("clic en «Perfil»", _clic(v, "Perfil"))
+    check("llega el perfil", esperar(4000, lambda: js(v, "!!dbApp.itemVisto().perfil") is True))
+    check("cada columna con sus cifras", _texto_visible(v, "ciudad") is not None
+          and _texto_visible(v, "SIN REPETIDOS") is not None and _texto_visible(v, "15.5") is not None)
+    check("sin la media de la clave ni una lista de valores que no se repiten",
+          _texto_visible(v, "Cliente 13") is None and _texto_visible(v, "Ciudad Ejemplo") is not None)
+    # «NULL» sólo está en la lista (el mínimo y el máximo dicen «Ciudad Ejemplo» y «Villa Ficticia»).
+    check("pulsar un valor repetido", _clic(v, "NULL"))
+    esperar(3000, lambda: js(v, "dbApp.itemVisto().modelo.total") == 9 and not js(v, "dbApp.itemVisto().modelo.cargando"))
+    check("filtra la tabla por él", js(v, "dbApp.itemVisto().vista") == "datos"
+          and js(v, "dbApp.itemVisto().modelo.total") == 9
+          and js(v, "dbApp.itemVisto().modelo.filtroDonde") == "\"ciudad\" IS NULL",
+          (js(v, "dbApp.itemVisto().modelo.total"), js(v, "dbApp.itemVisto().modelo.filtroDonde")))
+
+    # Salud, por el menú Base.
+    check("menú Base", _clic(v, "Base"))
+    check("Revisar la salud", _clic(v, "Revisar la salud de la base"))
+    check("se abre la pestaña de salud", js(v, "dbApp.pestanaVista.tipo") == "salud")
+    check("llega el informe", esperar(4000, lambda: _texto_visible(v, "Filas huérfanas: 2") is not None))
+    check("lo grave, en bloque y primero", js(v, "dbApp.itemVisto().datos.hallazgos[0].nivel") == "grave"
+          and _texto_visible(v, "1 GRAVE") is not None)
+    check("pulsar un hallazgo abre su tabla", _clic(v, "Filas huérfanas: 2"))
+    check("en la vista donde se ve", js(v, "dbApp.pestanaVista.tabla") == "pedidos"
+          and js(v, "dbApp.itemVisto().vista") == "datos", js(v, "dbApp.pestanaVista.tabla"))
+
+    # Diagrama, desde el árbol: clic derecho en la base.
+    punto = _texto_visible(v, "tienda.db")
+    QTest.mouseClick(v.root, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, punto)
+    esperar(200)
+    check("en el menú de la base", _clic(v, "Diagrama de tablas"))
+    dentro = "dbApp.itemVisto()"
+    check("llega el diagrama", esperar(4000, lambda: js(v, "!!dbApp.itemVisto().datos") is True
+                                       and _texto_visible(v, "lineas", dentro) is not None))
+    check("todas las tablas y relaciones", js(v, "dbApp.itemVisto().datos.tablas.length") == 10
+          and js(v, "dbApp.itemVisto().datos.aristas.length") == 7)
+    js(v, "dbApp.itemVisto().zoom = 1")
+    esperar(100)
+    centro = _texto_visible(v, "productos", dentro)
+    QTest.mouseMove(v.root, centro)
+    esperar(150)
+    check("pasar por una tabla la resalta", js(v, "dbApp.itemVisto().resaltada") == "productos"
+          and js(v, "dbApp.itemVisto()._relacionada('lineas')") is True
+          and js(v, "dbApp.itemVisto()._relacionada('clientes')") is False)
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _texto_visible(v, "clientes", dentro))
+    esperar(200)
+    check("un clic dice qué arrastra borrar", js(v, "dbApp.itemVisto().elegida") == "clientes"
+          and _texto_visible(v, "cliente se queda en NULL") is not None
+          and _texto_visible(v, "Deja de funcionar la vista ventas.") is not None,
+          js(v, "dbApp.itemVisto().elegida"))
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(150)
+    check("Esc la suelta", js(v, "dbApp.itemVisto().elegida") == "")
+    # Arrastrar una tarjeta: se mueve, se recuerda para esa base, y «Reordenar» la devuelve.
+    antes = js(v, f"{dentro}._items['notas'].x")
+    desde = _texto_visible(v, "notas", dentro)
+    QTest.mousePress(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, desde)
+    for paso in range(1, 9):
+        QTest.mouseMove(v.root, QPoint(desde.x() + paso * 10, desde.y() + paso * 5))
+        esperar(20)
+    QTest.mouseRelease(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                       QPoint(desde.x() + 80, desde.y() + 40))
+    esperar(200)
+    check("arrastrar una tarjeta la mueve (y no la elige)", js(v, f"{dentro}._items['notas'].x") > antes + 40
+          and js(v, f"{dentro}.elegida") == "", (antes, js(v, f"{dentro}._items['notas'].x")))
+    check("y se recuerda para esa base", js(v, f"app.posicionesDiagrama({dentro}.ruta).notas !== undefined") is True)
+    js(v, f"{dentro}.reordenar()")
+    esperar(800)
+    check("«Reordenar» la devuelve a su sitio y lo olvida",
+          js(v, f"{dentro}._items['notas'].x === {dentro}._items['notas'].modelData.x") is True
+          and js(v, f"Object.keys(app.posicionesDiagrama({dentro}.ruta)).length") == 0)
+    # El ratón sigue sobre la tarjeta arrastrada (y eso apaga lo que no es de ella): fuera de ahí.
+    QTest.mouseMove(v.root, QPoint(5, int(js(v, "dbApp.height")) - 5))
+    esperar(100)
+    js(v, f"{dentro}.buscar('lin')")
+    esperar(200)
+    check("buscar enciende la que coincide y apaga el resto", js(v, f"{dentro}._encendida('lineas')") is True
+          and js(v, f"{dentro}._encendida('clientes')") is False,
+          (js(v, f"{dentro}._encendida('lineas')"), js(v, f"{dentro}._encendida('clientes')"),
+           js(v, f"JSON.stringify({dentro}._halladas)")))
+    js(v, f"{dentro}.buscar('')")
+    js(v, f"{dentro}.zoom = 1")
+    esperar(600)
+    centro = _texto_visible(v, "pedidos", dentro)
+    rueda = QWheelEvent(QPointF(centro), QPointF(centro), QPoint(0, 0), QPoint(0, 120), Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QGuiApplication.sendEvent(v.root, rueda)
+    esperar(150)
+    check("Ctrl+rueda acerca", js(v, "dbApp.itemVisto().zoom") > 1, js(v, "dbApp.itemVisto().zoom"))
+    png = registry.HOME / "diagrama.png"
+    js(v, f"dbApp.itemVisto().guardarImagen('{png.as_posix()}')")
+    check("se guarda como imagen", esperar(4000, lambda: png.exists() and png.stat().st_size > 5000))
+    QTest.mouseDClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _texto_visible(v, "productos", dentro))
+    esperar(300)
+    check("doble clic abre sus datos", js(v, "dbApp.pestanaVista.tabla") == "productos"
+          and js(v, "dbApp.itemVisto().vista") == "datos")
+    v.cerrar()
+
+
+def graficar_una_tabla() -> None:
+    """Chimera DB dibujando una tabla, con clics y teclas de verdad: la gráfica que sale
+    sola (por mes, aunque la fecha sea TEXT); pasar y pulsar una barra filtra la tabla y
+    sus filas salen debajo; con una editada sin guardar no se cambia de barra, ni se
+    filtra, ni F5 la tira; guardarla rehace la gráfica con la barra elegida; Esc la
+    suelta; líneas y el eje con el desplegable; el SQL a mano, que no filtra ni escribe."""
+    from .test_db_graficas import base_de_ejemplo
+    ruta = base_de_ejemplo(registry.HOME / "tienda.db")
+    v = uiapp.montar("db", ipc.Hub("db", {"cmd": "abrirBase", "path": str(ruta)}), Updater())
+    check("DB carga", v is not None)
+    js(v, "dbApp.showNormal(); dbApp.x = 0; dbApp.y = 0; dbApp.width = 1440; dbApp.height = 900")
+    check("llega el esquema", esperar(4000, lambda: js(v, "Object.keys(dbApp.esquemas).length") == 1))
+    g, pestana = "dbApp.itemVisto().grafica", "dbApp.itemVisto()"
+
+    def barra(serie: int, categoria: int) -> QPoint:
+        lienzo = js(v, f"{g}.lienzo")
+        return lienzo.mapToScene(lienzo.centroDe(serie, categoria)).toPoint()
+
+    def quieta() -> bool:
+        return js(v, f"!{g}.cargando && !{pestana}.modelo.cargando") is True
+
+    check("clic en una tabla del árbol", _clic(v, "pedidos"))
+    esperar(3000, lambda: js(v, f"{pestana} && {pestana}.modelo && {pestana}.modelo.total") == 120)
+    check("clic en «Gráfica»", _clic(v, "Gráfica"))
+    check("se dibuja sola, por mes aunque la fecha sea TEXT",
+          esperar(4000, lambda: js(v, f"!!{g}.datos && !{g}.cargando") is True)
+          and (js(v, f"{g}.ejeX"), js(v, f"{g}.agrupar"), js(v, f"{g}.datos.categorias.length")) == ("fecha", "mes", 6),
+          js(v, f"{g}.datos.sql"))
+    check("con su SQL a la vista", "strftime('%Y-%m', \"fecha\")" in str(js(v, f"{g}.sqlGenerado")))
+
+    # Pasar y pulsar una barra: la tabla se filtra por ella y sus filas salen debajo.
+    QTest.mouseMove(v.root, barra(0, 1))
+    esperar(150)
+    check("pasar por una barra dice qué es", js(v, f"{g}.lienzo.pista.titulo") == "2026-02")
+    esperado = js(v, f"{g}.datos.valores[0][1]")
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, barra(0, 1))
+    esperar(3000, lambda: quieta() and js(v, f"{pestana}.modelo.total") == esperado)
+    filtro = "strftime('%Y-%m', \"fecha\") = '2026-02'"
+    check("pulsarla filtra la tabla por ella", js(v, f"{g}.categoriaElegida") == 1
+          and js(v, f"{pestana}.modelo.filtroDonde") == filtro and js(v, f"{pestana}.modelo.total") == esperado,
+          (js(v, f"{pestana}.modelo.filtroDonde"), js(v, f"{pestana}.modelo.total"), esperado))
+    # La rejilla crea sus celdas en el fotograma siguiente: con la máquina cargada, se espera.
+    check("y sus filas salen debajo", esperar(3000, lambda: _texto_visible(v, "47.5") is not None
+                                              and _texto_visible(v, "2026-02-01") is not None))
+
+    # Editar una de ellas: hasta guardar, ni otra barra, ni filtrar, ni F5 la tiran.
+    check("clic en una celda de sus filas", _clic(v, "47.5"))
+    _escribir(v, "48\n")
+    esperar(200)
+    check("editarla queda pendiente", js(v, f"{pestana}.pendientes") == 1 and _texto_visible(v, "48.0") is not None)
+    check("la gráfica se bloquea y dice por qué", js(v, f"{g}.bloqueada") is True and _texto_visible(
+        v, "1 cambio sin guardar en las filas de la barra: guárdalos o descártalos para cambiar la gráfica.") is not None)
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, barra(0, 2))
+    esperar(300)
+    check("pulsar otra barra no tira lo editado", js(v, f"{g}.categoriaElegida") == 1
+          and js(v, f"{pestana}.pendientes") == 1 and js(v, f"{pestana}.modelo.filtroDonde") == filtro
+          and "sin guardar" in str(js(v, "dbApp._aviso")), js(v, "dbApp._aviso"))
+    QTest.keyClick(v.root, Qt.Key.Key_F5)
+    esperar(300)
+    check("F5 tampoco", js(v, f"{pestana}.pendientes") == 1 and _texto_visible(v, "48.0") is not None)
+    check("en Datos, con su filtro", _clic(v, "Datos") and _texto_visible(v, filtro) is not None)
+    QTest.keyClick(v.root, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(v.root, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    _escribir(v, "1 = 1\n")
+    esperar(300)
+    check("filtrar a mano tampoco (y el buscador no miente)", js(v, f"{pestana}.pendientes") == 1
+          and js(v, f"{pestana}.modelo.filtroDonde") == filtro and _texto_visible(v, filtro) is not None
+          and _texto_visible(v, "1 = 1") is None)
+    check("al volver a la gráfica sigue elegida", _clic(v, "Gráfica") and js(v, f"{g}.categoriaElegida") == 1)
+
+    # Guardar: la gráfica se rehace y la barra sigue elegida.
+    QTest.keyClick(v.root, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    esperar(400)
+    check("Ctrl+S enseña el SQL", _texto_visible(v, 'UPDATE "pedidos" SET "total" = 48.0 WHERE "rowid" = 22;') is not None)
+    check("y se guarda con su botón", _clic(v, "Guardar 1 cambio"))
+    esperar(4000, lambda: js(v, f"{pestana}.pendientes") == 0 and quieta())
+    esperar(300, quieta)
+    con = sqlite3.connect(ruta)
+    check("guardado en la base", con.execute("SELECT total FROM pedidos WHERE id = 22").fetchone() == (48.0,))
+    con.close()
+    check("se rehace con la barra elegida", js(v, f"{g}.categoriaElegida") == 1 and js(v, f"{g}.bloqueada") is False
+          and js(v, f"{pestana}.modelo.filtroDonde") == filtro)
+
+    # Esc suelta la barra: la tabla vuelve entera.
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(3000, lambda: quieta() and js(v, f"{pestana}.modelo.total") == 120)
+    check("Esc suelta la barra", js(v, f"{g}.categoriaElegida") == -1 and js(v, f"{pestana}.modelo.filtroDonde") == ""
+          and js(v, f"{pestana}.modelo.total") == 120, js(v, f"{pestana}.modelo.filtroDonde"))
+
+    # Líneas, y el eje X con el desplegable.
+    check("clic en «Líneas»", _clic(v, "Líneas"))
+    check("se dibuja con líneas", esperar(3000, lambda: js(v, f"{g}.datos.tipo") == "lineas" and quieta()))
+    check("abrir el desplegable del eje", _clic(v, "fecha"))
+    check("elegir «estado»", _clic(v, "estado"))
+    check("se dibuja por estado", esperar(3000, lambda: js(v, f"{g}.ejeX") == "estado" and quieta()
+                                          and js(v, f"{g}.datos.categorias.length") == 6),
+          js(v, f"{g}.datos.categorias"))
+
+    # El SQL escrito a mano: se dibuja, pero el clic no filtra y no deja escribir.
+    area = js(v, f"{g}.sqlArea")
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     area.mapToScene(QPointF(60, 14)).toPoint())
+    QTest.keyClick(v.root, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    _escribir(v, "SELECT cliente, count(*) FROM pedidos GROUP BY 1")
+    QTest.keyClick(v.root, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    esperar(3000, lambda: js(v, f"{g}.datos.libre") is True and quieta())
+    check("Ctrl+Intro dibuja el SQL a mano", js(v, f"{g}.datos.categorias") == ["C0", "C1", "C2", "C3", "C4"]
+          and _texto_visible(v, "EDITADO A MANO") is not None, js(v, f"{g}.datos.error"))
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, barra(0, 0))
+    esperar(200)
+    check("su clic no filtra y lo dice", js(v, f"{g}.categoriaElegida") == -1
+          and "SQL escrito a mano" in str(js(v, "dbApp._aviso")))
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     area.mapToScene(QPointF(60, 14)).toPoint())
+    QTest.keyClick(v.root, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    _escribir(v, "DELETE FROM pedidos")
+    QTest.keyClick(v.root, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    esperar(3000, lambda: bool(js(v, f"{g}.datos.error")) and quieta())
+    con = sqlite3.connect(ruta)
+    check("y no deja escribir", "sólo lee" in str(js(v, f"{g}.datos.error"))
+          and con.execute("SELECT count(*) FROM pedidos").fetchone() == (120,), js(v, f"{g}.datos.error"))
+    con.close()
+    check("«Volver al generado»", _clic(v, "Volver al generado")
+          and esperar(3000, lambda: js(v, f"{g}.datos.libre") is False and quieta()))
+
+    png = registry.HOME / "grafica.png"
+    js(v, f"{g}.guardarImagen('{png.as_posix()}')")
+    check("se guarda como imagen", esperar(4000, lambda: png.exists() and png.stat().st_size > 5000))
+    v.cerrar()
+
+
+def _texto_con(v, trozo: str, dentro: str = ""):
+    """Como `_texto_visible`, pero con el texto que CONTIENE `trozo` (uno con formato, <b>…)."""
+    def buscar(item):
+        for hijo in item.childItems():
+            if not hijo.isVisible():
+                continue
+            if _es_texto(hijo) and trozo in str(hijo.property("text") or ""):
+                return hijo
+            hallado = buscar(hijo)
+            if hallado is not None:
+                return hallado
+        return None
+    item = buscar(js(v, dentro) if dentro else v.root.contentItem())
+    return None if item is None else item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+
+
+def _mandados() -> list:
+    """Lo que la ventana manda a las otras apps, sin abrirlas de verdad."""
+    mandados: list = []
+    ipc.send = lambda rol, mensaje: mandados.append((rol, dict(mensaje))) or True
+    return mandados
+
+
+def db_con_code() -> None:
+    """Chimera DB con CODE, con clics de verdad: «dónde se usa» desde el árbol (el proyecto de
+    la base se reconoce solo), filtrar por SQL y abrir una línea en CODE; desde el diagrama; una
+    base de fuera pregunta dónde buscar y lo recuerda; y un .sql que llega de CODE: su pestaña,
+    todo / la sentencia del cursor / lo elegido, lo que borra todo sigue pidiendo el nombre y
+    «Abrir en CODE» vuelve al archivo."""
+    from ..db import destinos, usos
+    from .test_db_usos import proyecto_de_ejemplo
+    mandados = _mandados()
+    raiz = proyecto_de_ejemplo(registry.HOME / "tienda")
+    registry.register(raiz, "tienda", files=6, lines=20, languages=["Python"])
+    base = raiz / "tienda.db"
+    con = sqlite3.connect(base)
+    con.executemany("INSERT INTO clientes (nombre) VALUES (?)", [("Fulano de Tal",), ("Mengana de Cual",)])
+    con.commit()
+    con.close()
+    v = uiapp.montar("db", ipc.Hub("db", {"cmd": "abrirBase", "path": str(base)}), Updater())
+    check("DB carga", v is not None)
+    js(v, "dbApp.showNormal(); dbApp.x = 0; dbApp.y = 0; dbApp.width = 1440; dbApp.height = 900")
+    check("llega el esquema", esperar(4000, lambda: js(v, "Object.keys(dbApp.esquemas).length") == 1))
+    item = "dbApp.itemVisto()"
+
+    # Dónde se usa, desde el menú de la tabla en el árbol.
+    QTest.mouseClick(v.root, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, _texto_visible(v, "clientes"))
+    esperar(200)
+    check("en el menú de la tabla", _clic(v, "Dónde se usa en el código"))
+    check("se abre su pestaña y busca sola en el proyecto de la base",
+          js(v, "dbApp.pestanaVista.tipo") == "usos"
+          and esperar(5000, lambda: js(v, f"!!{item}.datos && !{item}.buscando") is True)
+          and js(v, f"{item}.donde.proyecto") == "tienda" and js(v, f"{item}.donde.automatico") is True,
+          js(v, f"JSON.stringify({item}.donde)"))
+    check("lo que parece SQL, primero", js(v, f"{item}.datos.resumen.sql") == 4
+          and js(v, f"{item}.filas[0].rel") == "sql/esquema.sql" and _texto_visible(v, "sql/esquema.sql") is not None)
+    check("filtrar por SQL", _clic(v, "SQL  4") and js(v, f"{item}.filas.length") == 6, js(v, f"{item}.filas.length"))
+    check("clic en una línea", _texto_con(v, "public.") is not None)
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _texto_con(v, "public."))
+    esperar(150)
+    check("la abre en CODE, en su proyecto y en esa línea", mandados[-1:] == [
+        ("code", {"cmd": "openFile", "project": "tienda", "path": "sql/esquema.sql", "line": 3})], mandados[-1:])
+
+    # Desde el diagrama: «si borras la tabla» también rompe el código.
+    check("menú Base", _clic(v, "Base") and _clic(v, "Diagrama de tablas"))
+    check("llega el diagrama", esperar(4000, lambda: js(v, f"!!{item}.datos") is True))
+    QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _texto_visible(v, "clientes", item))
+    esperar(200)
+    check("«Dónde se usa en el código» vuelve a su pestaña", _clic(v, "Dónde se usa en el código")
+          and js(v, "dbApp.pestanaVista.tipo") == "usos" and js(v, "dbApp.pestanaVista.tabla") == "clientes")
+
+    # Una base de fuera de la biblioteca: se pregunta dónde está su código, y se recuerda.
+    suelta = registry.HOME / "suelta.db"
+    shutil.copyfile(base, suelta)
+    js(v, f"dbApp.abrir('{suelta.as_posix()}')")
+    check("llega su esquema", esperar(4000, lambda: js(v, "Object.keys(dbApp.esquemas).length") == 2))
+    js(v, "dbApp.abrirUsos(dbApp.baseActual.ruta, 'clientes')")
+    esperar(200)
+    check("pregunta dónde buscar", js(v, f"{item}.eligiendo") is True
+          and _texto_visible(v, "¿Dónde está el código que usa «suelta.db»?") is not None)
+    check("elegir el proyecto con un clic", _clic(v, "tienda")
+          and esperar(5000, lambda: js(v, f"!!{item}.datos && !{item}.buscando") is True)
+          and js(v, f"{item}.datos.resumen.sql") == 4)
+    check("y se recuerda para esa base", usos.donde_buscar(str(suelta)).get("proyecto") == "tienda")
+
+    # Un .sql que llega de CODE (lo mismo que manda `ui/sql_en_db.py`).
+    archivo = raiz / "sql" / "consulta.sql"
+    texto = "SELECT nombre FROM clientes;\nSELECT count(*) FROM clientes;\n"
+    archivo.write_text(texto, encoding="utf-8")
+    destino = {"tipo": "sqlite", "ruta": str(base)}
+
+    def desde_code(txt, cursor, desde, hasta, modo):
+        m = destinos.mensaje(str(archivo), destino, txt, cursor, desde, hasta, modo)
+        js(v, f"dbApp.handleMessage({json.dumps(m)})")
+        esperar(3000, lambda: js(v, f"{item}.ejecutando") is False)
+        return m
+
+    m = desde_code(texto, 0, 0, 0, "todo")
+    antes = js(v, "dbApp.pestanaActual")
+    check("abre su pestaña, con el nombre del archivo", js(v, "dbApp.pestanaVista.titulo") == "consulta.sql"
+          and js(v, "dbApp.pestanaVista.tipo") == "consulta")
+    check("y lo ejecuta todo", js(v, f"{item}.resultados.length") == 2
+          and js(v, f"{item}.resultados[1].tipo") == "filas", js(v, f"{item}.resumen"))
+    check("dice de dónde viene", _texto_visible(v, "desde CODE · lo que cambies aquí no se guarda en el archivo") is not None)
+    check("el texto aparte se leyó y se borró", not Path(m["textoEn"]).exists())
+    desde_code(texto, texto.index("count"), 0, 0, "actual")
+    check("la sentencia del cursor, en la MISMA pestaña", js(v, "dbApp.pestanaActual") == antes
+          and js(v, f"{item}.resultados.length") == 1 and "count" in js(v, f"{item}.resultados[0].sql"))
+    desde_code(texto, 0, 0, len("SELECT nombre FROM clientes;"), "todo")
+    check("lo elegido, sólo eso", js(v, f"{item}.resultados.length") == 1
+          and "nombre" in js(v, f"{item}.resultados[0].sql"))
+    desde_code("DELETE FROM clientes", 0, 0, 0, "todo")
+    con = sqlite3.connect(base)
+    check("lo que borra todo sigue pidiendo el nombre", _texto_visible(v, "Borra TODAS las filas de «clientes».") is not None
+          and con.execute("SELECT count(*) FROM clientes").fetchone() == (2,))
+    con.close()
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(200)
+    check("«Abrir en CODE»", _clic(v, "Abrir en CODE"))
+    check("vuelve al archivo en CODE", mandados[-1:] == [
+        ("code", {"cmd": "openFile", "project": "tienda", "path": "sql/consulta.sql", "line": 1})], mandados[-1:])
+    v.cerrar()
+
+
+def sql_desde_code() -> None:
+    """CODE con un .sql, con teclas y clics de verdad: la ficha de la barra dice «Elegir base»;
+    Ctrl+Intro pregunta contra cuál (la del proyecto sale), se elige con un clic y se manda a DB
+    la sentencia del cursor; se recuerda; Ctrl+Mayús+Intro con algo elegido manda eso, y F5 todo."""
+    from ..db import destinos
+    mandados = _mandados()
+    carpeta = registry.HOME / "tienda"
+    (carpeta / "sql").mkdir(parents=True)
+    base = carpeta / "tienda.db"
+    sqlite3.connect(base).execute("CREATE TABLE clientes (id INTEGER PRIMARY KEY)").connection.close()
+    archivo = carpeta / "sql" / "consulta.sql"
+    texto = "SELECT 1;\nSELECT 2;\n"
+    archivo.write_text(texto, encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, f"codeEditor.openFile('{archivo.as_posix()}')")
+    check("CODE abre el .sql", esperar(5000, lambda: js(v, "codeEditor._esSql") is True))
+    esperar(300)
+    check("la barra dice contra qué base: todavía ninguna", _texto_visible(v, "Elegir base") is not None)
+    js(v, "codeEditor._activePane().focusEditor()")
+    QTest.keyClick(v.root, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    esperar(300)
+    check("Ctrl+Intro pregunta contra cuál", _texto_visible(v, "EJECUTAR EN CHIMERA DB  ·  consulta.sql") is not None
+          and _texto_visible(v, "en el proyecto") is not None and mandados == [])
+    # Por su detalle: «tienda.db» también está en el árbol de archivos.
+    check("elegirla con un clic", _clic(v, "en el proyecto"))
+    esperar(200)
+    enviado = mandados[0][1] if mandados else {}
+    check("manda a DB la sentencia del cursor", mandados[:1] and mandados[0][0] == "db"
+          and enviado.get("cmd") == "ejecutarSql" and enviado.get("modo") == "actual"
+          and os.path.normcase(enviado.get("base", {}).get("ruta", "")) == os.path.normcase(str(base))
+          and destinos.leer_texto(enviado.get("textoEn", "")) == texto, enviado)
+    check("sin tocar el texto (Ctrl+Intro no es un salto de línea)", js(v, "codeEditor._activePane().text") == texto)
+    check("se recuerda para el archivo y la barra la nombra", js(v, "codeEditor._destinoSql.nombre") == "tienda.db"
+          and os.path.normcase(destinos.elegido(str(archivo)).get("ruta", "")) == os.path.normcase(str(base)))
+    js(v, "codeEditor._activePane().focusEditor()")
+    QTest.keyClick(v.root, Qt.Key.Key_Home, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(v.root, Qt.Key.Key_End, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClick(v.root, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    esperar(200)
+    enviado = mandados[-1][1] if len(mandados) > 1 else {}
+    check("Ctrl+Mayús+Intro manda lo elegido", len(mandados) == 2 and enviado.get("modo") == "todo"
+          and (enviado.get("desde"), enviado.get("hasta")) == (0, len("SELECT 1;")), enviado)
+    QTest.keyClick(v.root, Qt.Key.Key_F5)
+    esperar(200)
+    check("F5 también, en un .sql", len(mandados) == 3 and mandados[-1][1].get("modo") == "todo")
+    for _rol, m in mandados:
+        destinos.leer_texto(m.get("textoEn", ""))
+    v.cerrar()
+
+
+def panorama_y_xampp() -> None:
+    """Chimera DB con clics de verdad: el nombre de la base abre su panorama (todas las
+    tablas); elegir una enciende sus relacionadas y su ficha; una columna en común enciende
+    las suyas; la lista ordena; doble clic abre los datos; Ctrl+B oculta el árbol; la densidad
+    cambia en vivo. Y el MySQL de XAMPP apagado: en vez del error, se ofrece abrir la base con
+    el servidor de Chimera (su panel, con la base pendiente) o arrancar el de XAMPP, que se
+    arranca (un XAMPP falso cuyo «mysqld» es un Python que escucha y se cierra solo)."""
+    from ..db import conexiones, credenciales, servidores_locales
+    from .test_db_panorama import base_sigi
+    from .test_db_servidores_locales import puerto_libre, xampp_falso
+    credenciales.usar_memoria()
+    base = base_sigi(registry.HOME / "sigi.db")
+    v = uiapp.montar("db", ipc.Hub("db", {"cmd": "abrirBase", "path": str(base)}), Updater())
+    check("DB carga", v is not None)
+    js(v, "dbApp.showNormal(); dbApp.x = 0; dbApp.y = 0; dbApp.width = 1366; dbApp.height = 723")
+    check("llega el esquema", esperar(4000, lambda: js(v, "Object.keys(dbApp.esquemas).length") == 1))
+    item = "dbApp.itemVisto()"
+
+    check("clic en el nombre de la base", _clic(v, "sigi.db"))
+    check("abre su panorama", js(v, "dbApp.pestanaVista.tipo") == "panorama"
+          and esperar(5000, lambda: js(v, f"!!{item}.datos && !{item}.cargando") is True))
+    check("todas las tablas en el mapa, con sus cifras", js(v, f"{item}.tablas.length") == 6
+          and _texto_visible(v, "6 tablas") is not None and _texto_visible(v, "2 relaciones") is not None)
+    # Dentro de la pestaña: el árbol de la izquierda también dice «criterios_alta_medica».
+    check("clic en una tabla del mapa", _clic(v, "criterios_alta_medica", item))
+    check("se elige, se encienden sus relacionadas y sale su ficha",
+          js(v, f"{item}.elegida") == "criterios_alta_medica" and js(v, f"!!{item}._resalte['jugadores']") is True
+          and js(v, f"!!{item}._resalte['dinanometria']") is False and _texto_visible(v, "SE RELACIONA CON") is not None
+          and _texto_con(v, "jugadores  ·  cedula") is not None)
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(150)
+    check("Esc la suelta", js(v, f"{item}.elegida") == "")
+    check("una columna en común enciende sus tablas", _clic(v, "nombre_completo  ·  6 tablas", item)
+          and js(v, f"Object.keys({item}._resalte).length") == 6)
+    check("la lista, ordenada por filas", _clic(v, "Lista", item) and js(v, f"{item}.ordenada[0].nombre") in
+          ("jugadores", "criterios_alta_medica", "dinanometria"))
+    check("ordenar por nombre", _clic(v, "TABLA", item) and js(v, f"{item}.ordenada[0].nombre") == "bienestar_jugador")
+    QTest.mouseDClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _texto_visible(v, "dinanometria", item))
+    esperar(300)
+    check("doble clic abre sus datos", js(v, "dbApp.pestanaVista.tabla") == "dinanometria"
+          and js(v, "dbApp.pestanaVista.tipo") == "tabla")
+
+    QTest.keyClick(v.root, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+    esperar(150)
+    check("Ctrl+B oculta el árbol", js(v, "dbApp.arbolVisible") is False)
+    QTest.keyClick(v.root, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+    esperar(150)
+    check("y lo vuelve a enseñar", js(v, "dbApp.arbolVisible") is True)
+    check("compacta de fábrica", js(v, "theme.db_fila") == 22 and js(v, f"{item}.rejilla.altoFila") == 22)
+    js(v, "app.setDensidad('comoda')")
+    esperar(150)
+    check("la densidad cambia en vivo", js(v, "theme.db_fila") == 26 and js(v, f"{item}.rejilla.altoFila") == 26)
+    js(v, "app.setDensidad('compacta')")
+
+    # El MySQL de XAMPP apagado (el de verdad nunca se toca).
+    puerto = puerto_libre()
+    raiz = xampp_falso(registry.HOME / "xampp", puerto)
+    guion = registry.HOME / "servidor.py"
+    # Escucha, cierra cada conexión (no habla MySQL) y se apaga solo a los 12 s.
+    guion.write_text("import socket, sys, time\ns = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); "
+                     "s.listen(5); s.settimeout(0.5); fin = time.time() + 12\n"
+                     "while time.time() < fin:\n    try:\n        s.accept()[0].close()\n"
+                     "    except OSError:\n        pass\n", encoding="utf-8")
+    servidores_locales.RAICES = (str(raiz),)
+    servidores_locales.orden_de = lambda instalacion: [sys.executable, str(guion), str(puerto)]
+    perfil = conexiones.guardar({"motor": "mysql", "nombre": "SIGI", "host": "localhost", "puerto": puerto,
+                                 "base": "examenes", "usuario": "root", "sin_clave": True})
+    js(v, "dbApp.recargarConexiones(); dbApp._aviso = ''")
+    esperar(200)
+    check("clic en la conexión guardada", _clic(v, "SIGI"))
+    check("apagado: en vez del error, ofrece abrirla con Chimera (y, aparte, arrancar el de XAMPP)",
+          esperar(15000, lambda: _texto_visible(v, f"MySQL no está en marcha en localhost:{puerto}.") is not None)
+          and _texto_visible(v, "Abrir con Chimera") is not None and _texto_visible(v, "Arrancar el de XAMPP") is not None
+          and "No se pudo" not in str(js(v, "dbApp._aviso")), js(v, "dbApp._aviso"))
+    # Sin servidor de Chimera instalado: su panel, con la base apuntada para después (nada se descarga aquí).
+    check("«Abrir con Chimera»", _clic(v, "Abrir con Chimera"))
+    check("abre el panel del servidor con «examenes» pendiente",
+          js(v, "dbApp.pestanaVista.tipo") == "servidor" and js(v, f"{item}.pendiente.base") == "examenes"
+          and js(v, f"{item}.pendiente.origen.nombre") == "XAMPP"
+          and _texto_con(v, "Después se importará «examenes» de XAMPP") is not None)
+    check("clic otra vez en la conexión", _clic(v, "SIGI"))
+    check("y otra vez lo ofrece", esperar(15000, lambda: _texto_visible(v, "Arrancar el de XAMPP") is not None))
+    check("«Arrancar el de XAMPP»", _clic(v, "Arrancar el de XAMPP"))
+    check("lo arranca (el puerto ya escucha)", esperar(20000, lambda: servidores_locales.escucha("localhost", puerto)))
+    check("sin quedarse como costumbre de esa conexión", conexiones.perfil(perfil["id"])["arrancar_local"] is False)
+    # El «servidor» falso no habla MySQL: la conexión falla después, y lo dice sin volver a ofrecer arrancar.
+    check("(lo que falla después se dice tal cual)", esperar(15000, lambda: "No se pudo conectar" in str(js(v, "dbApp._aviso")))
+          and _texto_visible(v, "Arrancar el de XAMPP") is None, js(v, "dbApp._aviso"))
+    v.cerrar()
+
+
+def servidor_de_chimera() -> None:
+    """El servidor propio con clics: sin instalar, su panel ofrece la descarga (aquí no se baja
+    nada) y ya lista las bases de una carpeta de datos de XAMPP; con él «instalado» (sus .exe
+    son de mentira), el árbol enseña sus bases y el panel cómo usarlo desde fuera; abrir una
+    intenta arrancarlo y, como el motor no es de verdad, dice por qué no pudo."""
+    from ..db import credenciales
+    from ..db import servidor_propio as propio
+    from .test_db_servidor_propio import datos_de_xampp
+    from .test_db_servidores_locales import puerto_libre
+    credenciales.usar_memoria()
+    datos = datos_de_xampp(registry.HOME / "xampp_data")
+    v = uiapp.montar("db", ipc.Hub("db", {}), Updater())
+    check("DB carga", v is not None)
+    js(v, "dbApp.showNormal(); dbApp.x = 0; dbApp.y = 0; dbApp.width = 1440; dbApp.height = 1400")
+    esperar(200)
+    check("el menú Servidor", _texto_visible(v, "Servidor") is not None)
+    check("el árbol enseña el servidor, sin instalar", _texto_visible(v, "Servidor de Chimera", "navegador") is not None
+          and _texto_visible(v, "sin instalar", "navegador") is not None)
+    check("un clic abre su panel", _clic(v, "Servidor de Chimera", "navegador") and js(v, "dbApp.pestanaVista.tipo") == "servidor")
+    item = "dbApp.itemVisto()"
+    check("ofrece descargarlo, con su tamaño", _texto_con(v, "Descargar e instalar", item) is not None
+          and _texto_con(v, "MB)", item) is not None)
+    check("y dice que sólo escucha en este equipo", _texto_con(v, "Sólo acepta conexiones de este equipo", item) is not None)
+    # Una carpeta de datos de XAMPP (en el programa se elige con el diálogo de carpetas).
+    js(v, f"{item}.carpetaPropia = servidor.describirCarpeta({json.dumps(str(datos))})")
+    esperar(200)
+    check("lista sus bases (sin phpmyadmin ni carpetas sueltas)",
+          _texto_visible(v, "tienda", item) is not None and _texto_visible(v, "mi-base", item) is not None
+          and _texto_visible(v, "phpmyadmin", item) is None and _texto_visible(v, "vacia", item) is None)
+    check("elegir una", _clic(v, "tienda", item) and js(v, f"{item}._carpetasElegidas.length") == 1)
+    check("sin servidor, importar avisa de instalarlo antes",
+          _clic(v, "Importar 1 base", item) and "Primero instala" in str(js(v, "dbApp._aviso")))
+
+    # «Instalado»: sus .exe son de mentira (no se ejecuta nada de verdad).
+    bin_ = propio.carpeta() / "motor" / "bin"
+    bin_.mkdir(parents=True)
+    for nombre in ("mariadbd.exe", "mariadb-install-db.exe", "mariadb-dump.exe", "mariadb.exe"):
+        (bin_ / nombre).write_bytes(b"MZ")
+    (propio.datos() / "mysql").mkdir(parents=True)
+    propio._guardar(puerto=puerto_libre(), creado="2026-09-25T10:00:00",
+                    bases=[{"nombre": "examenes", "tablas": 3, "tamano": 49152}])
+    propio.anotar_importada("examenes", "XAMPP · " + str(datos), 3)
+    js(v, f"dbApp.servidorEstado = servidor.estado(); dbApp.recargarConexiones(); {item}.recargar()")
+    esperar(300)
+    check("su panel: apagado, su base y cómo usarlo desde fuera",
+          _texto_visible(v, "APAGADO", item) is not None and _texto_visible(v, "examenes", item) is not None
+          and _texto_visible(v, "Contraseña", item) is not None and _texto_visible(v, "••••••••••••", item) is not None
+          and _texto_visible(v, "YA EN CHIMERA", item) is None)
+    check("el árbol enseña su base bajo el servidor", _texto_visible(v, "examenes", "navegador") is not None
+          and _texto_visible(v, "apagado", "navegador") is not None)
+    js(v, "dbApp._aviso = ''")
+    # Su motor no se ejecuta: Windows abriría la ventana de «aplicación de 16 bits».
+    from unittest import mock
+    from ..db import servidores_locales
+    from .test_db_servidores_locales import NO_ES_UN_PROGRAMA
+    with mock.patch.object(servidores_locales.subprocess, "Popen", side_effect=NO_ES_UN_PROGRAMA):
+        check("abrirla intenta arrancarlo y, como su motor es de mentira, lo dice",
+              _clic(v, "examenes", "navegador")
+              and esperar(20000, lambda: "No se pudo arrancar el servidor" in str(js(v, "dbApp._aviso"))),
+              js(v, "dbApp._aviso"))
+    v.cerrar()
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
               "tareas": compilar_y_ejecutar,
               "editor": editor_avanzado, "ejecutar": ejecutar_python, "dividir": editor_dividido,
-              "ajuste": linea_y_ajuste, "columna": seleccion_en_columna, "sesion": sesion_restaurada}
+              "ajuste": linea_y_ajuste, "columna": seleccion_en_columna, "sesion": sesion_restaurada,
+              "basedatos": base_de_datos, "estudiar": estudiar_la_base, "graficar": graficar_una_tabla,
+              "dbcode": db_con_code, "sqlcode": sql_desde_code, "panorama": panorama_y_xampp,
+              "servidor": servidor_de_chimera}
 
 
 def principal() -> int:

@@ -5,11 +5,14 @@ Fuente: «Bellerophon on Pegasus kills the Chimera», grabado en madera de 1878
 (dominio público, Wikimedia Commons), en fuentes/quimera_1878.jpg.
 
 Cada sello es un medallón oscuro con el grabado en tinta color pergamino, un
-doble anillo de bronce y una greca griega entre los dos. En los tamaños chicos
-del .ico se quita la greca y se engruesa el anillo: a 16 px sólo sería ruido.
+doble anillo (bronce, brasa o pergamino, según la app) y una greca griega entre
+los dos. En los tamaños chicos del .ico se quita la greca y se engruesa el
+anillo: a 16 px sólo sería ruido. Cada app lleva otra figura del mismo grabado.
 
-    python packaging/identidad/emblemas.py
-Escribe icon/chimera-sello.png, chimera-code.png, chimera-analisis.png y los .ico.
+    python packaging/identidad/emblemas.py                 todos
+    python packaging/identidad/emblemas.py chimera-db      sólo ése (no reescribe los demás)
+    python packaging/identidad/emblemas.py icono           sólo el icono «quimera» de la interfaz
+Escribe icon/<sello>.png y su .ico, y resources/icons/quimera.png (ver `icono_quimera`).
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from PIL import Image
 
 AQUI = Path(__file__).resolve().parent
 ICON = AQUI.parents[1] / "icon"
+ICONO_QUIMERA = AQUI.parents[1] / "resources" / "icons" / "quimera.png"
 FUENTE = AQUI / "fuentes" / "quimera_1878.jpg"
 
 PERGAMINO = np.array([232, 220, 194], np.float32) / 255
@@ -42,6 +46,9 @@ SELLOS = {
                                                            (680, 360, 800, 485), (240, 430, 420, 580),
                                                            (250, 420, 430, 482)],
                              anillo=(214, 178, 96), ico="ChimeraAnalisis.ico", chico="silueta"),
+    # La cabeza de Pegaso, sin el jinete ni el ala; anillo pergamino: DB no lleva color propio.
+    "chimera-db": dict(caja=(458, 92, 215), borrar=[(0, 0, 483, 250), (0, 278, 900, 900), (662, 0, 900, 900)],
+                       anillo=(226, 222, 214), ico="ChimeraDB.ico", chico="silueta"),
 }
 
 
@@ -94,6 +101,42 @@ def letra_ji(lado: int) -> np.ndarray:
     return np.asarray(img, np.float32) / 255
 
 
+def _grabado(nombre: str) -> np.ndarray:
+    """El grabado en gris, con lo de otras figuras borrado (ver `SELLOS`)."""
+    fuente = cv2.imread(str(FUENTE), cv2.IMREAD_GRAYSCALE)
+    fuente = cv2.copyMakeBorder(fuente, 0, 400, 0, 200, cv2.BORDER_REPLICATE)
+    for x0, y0, x1, y1 in SELLOS[nombre]["borrar"]:
+        fuente[y0:y1, x0:x1] = 236
+    return fuente
+
+
+def icono_quimera(lado: int = 256) -> Image.Image:
+    """El icono «quimera» de la interfaz (`render/icons.py`): el anillo del sello y su
+    quimera, en blanco sobre transparente (la interfaz lo tiñe). Sin greca: a 12 px sólo
+    se leen el círculo y la forma. La figura se cierra poco (con `silueta`, que la
+    engorda para 32 px, las dos cabezas se fundían en una mancha)."""
+    S = lado * 4
+    x0, y0, s = SELLOS["chimera-sello"]["caja"]
+    lado_arte = int(S * 0.76)
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
+    c = (S - 1) / 2
+    r = np.hypot(xx - c, yy - c) / (S / 2)
+    # El círculo recorta ANTES de rellenar: si no, lo que toca el borde del recorte encierra
+    # huecos y el relleno los vuelve manchas.
+    trazo = np.zeros((S, S), np.uint8)
+    o = (S - lado_arte) // 2
+    trazo[o:o + lado_arte, o:o + lado_arte] = tinta(_grabado("chimera-sello")[y0:y0 + s, x0:x0 + s], lado_arte) > 0.5
+    trazo *= (r < 0.74).astype(np.uint8)
+    trazo = cv2.erode(cv2.dilate(trazo, np.ones((7, 7), np.uint8)), np.ones((5, 5), np.uint8))
+    relleno = trazo.copy()
+    cv2.floodFill(relleno, np.zeros((S + 2, S + 2), np.uint8), (0, 0), 1)
+    lienzo = (trazo | (1 - relleno)).astype(np.float32)
+    aro = np.clip(1 - np.abs(r - 0.9) / 0.045, 0, 1)
+    alfa = np.clip(np.maximum(lienzo, aro), 0, 1)
+    grande = Image.fromarray((np.dstack([np.ones_like(alfa)] * 3 + [alfa]) * 255 + 0.5).astype(np.uint8), "RGBA")
+    return grande.resize((lado, lado), Image.LANCZOS)
+
+
 def sello(nombre: str, lado: int, detalle: bool, chico: bool = False) -> Image.Image:
     if chico:
         # Se dibuja a 8x y se reduce: los bordes salen suaves a 16 px.
@@ -115,10 +158,7 @@ def sello_chico(nombre: str, S: int) -> Image.Image:
     if cfg["chico"] == "letra":
         figura = letra_ji(lado_arte)
     else:
-        fuente = cv2.imread(str(FUENTE), cv2.IMREAD_GRAYSCALE)
-        fuente = cv2.copyMakeBorder(fuente, 0, 400, 0, 200, cv2.BORDER_REPLICATE)
-        for x0, y0, x1, y1 in cfg["borrar"]:
-            fuente[y0:y1, x0:x1] = 236
+        fuente = _grabado(nombre)
         x0, y0, s = cfg["caja"]
         if nombre == "chimera-analisis":
             # La línea del suelo une las patas y el relleno las fundía en un bloque.
@@ -140,12 +180,8 @@ def sello_chico(nombre: str, S: int) -> Image.Image:
 
 def _sello(nombre: str, lado: int, detalle: bool) -> Image.Image:
     cfg = SELLOS[nombre]
-    fuente = cv2.imread(str(FUENTE), cv2.IMREAD_GRAYSCALE)
-    fuente = cv2.copyMakeBorder(fuente, 0, 400, 0, 200, cv2.BORDER_REPLICATE)
-    for x0, y0, x1, y1 in cfg["borrar"]:
-        fuente[y0:y1, x0:x1] = 236
     x0, y0, s = cfg["caja"]
-    recorte = fuente[y0:y0 + s, x0:x0 + s]
+    recorte = _grabado(nombre)[y0:y0 + s, x0:x0 + s]
 
     S = lado
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
@@ -194,9 +230,14 @@ def _sello(nombre: str, lado: int, detalle: bool) -> Image.Image:
     return Image.fromarray((rgba * 255 + 0.5).astype(np.uint8), "RGBA")
 
 
-def main() -> None:
+def main(nombres: list[str] | None = None) -> None:
     ICON.mkdir(exist_ok=True)
+    if not nombres or "icono" in nombres:
+        icono_quimera().save(ICONO_QUIMERA, optimize=True)
+        print("icono quimera →", ICONO_QUIMERA.name)
     for nombre, cfg in SELLOS.items():
+        if nombres and nombre not in nombres:
+            continue
         grande = sello(nombre, 1024, detalle=True)
         grande.save(ICON / f"{nombre}.png", optimize=True)
         # 20 y 40: los del menú contextual y la barra con escalado al 125 % y 250 %.
@@ -207,5 +248,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    import sys
     os.chdir(AQUI)
-    main()
+    desconocidos = [n for n in sys.argv[1:] if n not in SELLOS and n != "icono"]
+    if desconocidos:
+        raise SystemExit(f"No hay sello {', '.join(desconocidos)}. Hay: {', '.join(SELLOS)} (e «icono»)")
+    main(sys.argv[1:])

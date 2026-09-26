@@ -75,6 +75,27 @@ class Ventanas(unittest.TestCase):
     def test_las_pestanas_vuelven_al_reabrir_la_carpeta(self):
         self._revisar(escenario("sesion"))
 
+    def test_db_editar_guardar_y_consultar_con_teclado(self):
+        self._revisar(escenario("basedatos"))
+
+    def test_db_perfil_salud_y_diagrama(self):
+        self._revisar(escenario("estudiar"))
+
+    def test_db_grafica_que_filtra_sin_tirar_lo_editado(self):
+        self._revisar(escenario("graficar"))
+
+    def test_db_donde_se_usa_y_sql_que_llega_de_code(self):
+        self._revisar(escenario("dbcode"))
+
+    def test_code_manda_un_sql_a_db(self):
+        self._revisar(escenario("sqlcode"))
+
+    def test_db_panorama_densidad_y_xampp_apagado(self):
+        self._revisar(escenario("panorama"))
+
+    def test_db_servidor_de_chimera_sin_xampp(self):
+        self._revisar(escenario("servidor"))
+
     @unittest.skipIf(RAPIDAS, "CHIMERA_PRUEBAS_RAPIDAS")
     def test_launcher_abre_code_y_analisis_y_se_hablan(self):
         self._revisar(escenario("ipc"))
@@ -90,7 +111,8 @@ class Ventanas(unittest.TestCase):
     def test_cada_ventana_sale_con_cero(self):
         """Abrir y salir de verdad (`chimera.py <rol>`): los escenarios salen con
         `os._exit`, y un cierre que revienta sólo se ve aquí."""
-        for comando, rol in (("gui", "launcher"), ("code", "code"), ("analisis", "analysis")):
+        from chimera.apps import APPS
+        for comando, rol in ((app.comando, app.rol) for app in APPS):
             with self.subTest(rol=rol):
                 home = Path(tempfile.mkdtemp(prefix=f"chimera_salida_{rol}_"))
                 try:

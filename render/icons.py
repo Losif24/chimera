@@ -19,6 +19,7 @@ Añadir un icono es añadir una función a la tabla de abajo.
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QTransform
@@ -221,15 +222,6 @@ def _tree(p: QPainterPath) -> None:
     _rect(p, 12, 5.5, 7, 5)
     _rect(p, 12, 10.5, 7, 5)
     _rect(p, 12, 15.5, 7, 5)
-
-
-def _graph(p: QPainterPath) -> None:
-    _circle(p, 6, 17, 2.6)
-    _circle(p, 12, 6.5, 2.6)
-    _circle(p, 18.5, 15, 2.6)
-    _line(p, 7.4, 14.8, 10.8, 9)
-    _line(p, 14, 8.2, 17.2, 12.7)
-    _line(p, 8.6, 16.6, 15.9, 15.4)
 
 
 def _weight(p: QPainterPath) -> None:
@@ -602,6 +594,25 @@ def _edit(p: QPainterPath) -> None:
     _line(p, 13.5, 7, 17, 10.5)
 
 
+def _database(p: QPainterPath) -> None:
+    """Un cilindro con dos juntas: la forma con la que se dibuja una base de datos."""
+    p.addEllipse(QRectF(5, 3.5, 14, 5))
+    _line(p, 5, 6, 5, 18)
+    _line(p, 19, 6, 19, 18)
+    p.moveTo(5, 12)
+    p.arcTo(QRectF(5, 9.5, 14, 5), 180, 180)
+    p.moveTo(5, 18)
+    p.arcTo(QRectF(5, 15.5, 14, 5), 180, 180)
+
+
+def _table(p: QPainterPath) -> None:
+    """Una tabla: la fila de cabecera y la rejilla."""
+    _rect(p, 3.5, 5, 17, 14, 1.5)
+    _line(p, 3.5, 9.5, 20.5, 9.5)
+    _line(p, 3.5, 14.25, 20.5, 14.25)
+    _line(p, 10, 9.5, 10, 19)
+
+
 def _move(p: QPainterPath) -> None:
     """Una carpeta con una flecha que entra: mover a otra carpeta."""
     p.moveTo(3, 19)
@@ -624,7 +635,7 @@ ICONS: dict[str, Draw] = {
     "plus": _plus, "trash": _trash, "back": _back, "forward": _forward,
     "close": _close, "pin": _pin, "copy": _copy, "image": _image,
     "save": _save, "settings": _settings, "layers": _layers, "tree": _tree,
-    "graph": _graph, "weight": _weight, "target": _target,
+    "weight": _weight, "target": _target,
     "warning": _warning, "info": _info, "chevron-down": _chevron_down,
     "chevron-right": _chevron_right, "cycle": _cycle, "external": _external,
     "filter": _filter, "book": _book, "fit": _fit, "more": _more, "eye": _eye,
@@ -637,12 +648,38 @@ ICONS: dict[str, Draw] = {
     "panel-bottom": _panel_bottom, "panel-right": _panel_right,
     "expand": _expand, "compress": _compress, "link": _link,
     "scatter": _scatter, "share": _share, "histogram": _histogram, "history": _history,
-    "build": _build,
+    "build": _build, "database": _database, "table": _table,
 }
 
 #: Los que se rellenan en vez de trazarse.  Un icono de carpeta con relleno se
 #: lee mejor a tamaño pequeño; uno de lupa con relleno es una mancha.
 FILLED = frozenset({"back", "forward", "filter", "more", "pause", "stop"})
+
+
+#: Los que no son trazos: una imagen blanca sobre transparente que se tiñe igual que
+#: los demás. La quimera del sello (la saca `packaging/identidad/emblemas.py icono`).
+IMAGENES: dict[str, Path] = {
+    "quimera": Path(__file__).resolve().parent.parent / "resources" / "icons" / "quimera.png",
+}
+_cargadas: dict[str, QImage] = {}
+
+
+def _imagen(name: str, image: QImage, color: str) -> QImage:
+    fuente = _cargadas.get(name)
+    if fuente is None:
+        fuente = _cargadas[name] = QImage(str(IMAGENES[name]))
+    if fuente.isNull():
+        return image
+    lado = image.width()
+    painter = QPainter(image)
+    try:
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.drawImage(0, 0, fuente.scaled(lado, lado, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        painter.fillRect(image.rect(), QColor(color))
+    finally:
+        painter.end()
+    return image
 
 
 def render(name: str, size: int, color: str, ratio: float = 1.0) -> QImage:
@@ -652,6 +689,8 @@ def render(name: str, size: int, color: str, ratio: float = 1.0) -> QImage:
     image.setDevicePixelRatio(ratio)
     image.fill(Qt.transparent)
 
+    if name in IMAGENES:
+        return _imagen(name, image, color)
     draw = ICONS.get(name)
     if draw is None:
         return image
@@ -679,4 +718,4 @@ def render(name: str, size: int, color: str, ratio: float = 1.0) -> QImage:
 
 
 def names() -> list[str]:
-    return sorted(ICONS)
+    return sorted([*ICONS, *IMAGENES])

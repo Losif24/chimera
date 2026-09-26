@@ -6,10 +6,12 @@ Este archivo sólo despacha.  Todo vive repartido por responsabilidades, en las
 carpetas que rodean a este mismo archivo:
 
     core/      leer el código, indexarlo y analizarlo.  Sin Qt.
+    db/        las bases de datos de Chimera DB.  Sin Qt.
     report/    los informes: una estructura, varios formatos.
     render/    colores, colocación y dibujo.
     ui/        la ventana, en Qt Quick.
     cli/       la línea de órdenes.
+    apps.py    las apps (launcher, CODE, ANÁLISIS, DB): un .exe cada una.
 
 Se conserva como `chimera.py` y no como un módulo dentro de un paquete aparte
 porque hay accesos directos y costumbre apuntando a un archivo suelto, y romper
@@ -81,15 +83,15 @@ if getattr(sys, "frozen", False):
                 # dónde salir.
                 sys.argv.append("gui")
 
-    # Tres .exe con el mismo contenido: el nombre decide qué ventana abre.
-    # CODE y ANÁLISIS abren la suya aun lanzados desde una terminal; el
-    # launcher, desde una terminal y sin argumentos, sigue dando la ayuda.
-    # `ch`, `ch-code` y `ch-an` (Win+R y terminal) son copias con otro nombre.
+    # Un .exe por app con el mismo contenido: el nombre decide qué ventana
+    # abre (ver `apps.py`). CODE y ANÁLISIS abren la suya aun lanzados desde
+    # una terminal; el launcher, desde una terminal y sin argumentos, sigue
+    # dando la ayuda. Los alias (`ch`, `ch-code`…) son copias con otro nombre.
     _NOMBRE = Path(sys.executable).stem.lower()
-    _ROL = {"chimeracode": "code", "ch-code": "code",
-            "chimeraanalisis": "analisis", "ch-an": "analisis"}.get(_NOMBRE)
-    if _NOMBRE == "ch" and len(sys.argv) <= 1:
-        sys.argv.append("gui")
+    _APP = importlib.import_module("chimera.apps").por_exe(_NOMBRE)
+    _ROL = _APP.comando if _APP is not None and _APP.rol != "launcher" else None
+    if _APP is not None and _APP.rol == "launcher" and _NOMBRE == _APP.alias and len(sys.argv) <= 1:
+        sys.argv.append(_APP.comando)
     # CODE y ANÁLISIS son sólo ventanas: todo lo que llegue es para ellas
     # (`ch-code .`, «Abrir con Chimera CODE», `--mensaje` del launcher).
     _ARGS = sys.argv[1:]

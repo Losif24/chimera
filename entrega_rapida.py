@@ -18,10 +18,12 @@ import sys
 import threading
 from pathlib import Path
 
+from .apps import APPS
+
 #: El CODE preparado de fondo por el launcher (ver `ui/ipc.py`).
 RESERVA = "code-reserva"
 #: Comando de `chimera.py` → rol.
-ROLES = {"code": "code", "analisis": "analysis", "gui": "launcher"}
+ROLES = {app.comando: app.rol for app in APPS}
 
 
 def nombre_tuberia(rol: str) -> str:
@@ -55,6 +57,10 @@ def encargo_por_ruta(rol: str, texto: str, cwd: Path) -> dict | None:
         return {"cmd": "openFolder", "folder": str(ruta)}
     if rol == "analysis":
         return {"cmd": "openPath", "path": str(ruta)}
+    if rol == "db":
+        if ruta.is_file():
+            return {"cmd": "abrirBase", "path": str(ruta)}
+        return {"cmd": "focus", "aviso": f"«{ruta.name or ruta}» es una carpeta: DB abre el archivo de la base."}
     return {"cmd": "abrirRuta", "path": str(ruta)}
 
 

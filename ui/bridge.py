@@ -28,7 +28,7 @@ import re
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import (Property, QObject, QPoint, QThread, QTimer, QUrl,
+from PySide6.QtCore import (Property, QObject, QThread, QTimer, QUrl,
                             Signal, Slot)
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 
@@ -104,7 +104,8 @@ def _lang_icon_url(lang: str) -> str:
 #: Documentos que CODE enseña y abre aunque el indexador no los lea: fuera de
 #: `langs` a propósito, para que un README no entre en el grafo ni en los
 #: informes del análisis.
-_DOC_LANGS = {".md": "Markdown", ".markdown": "Markdown", ".sh": "Shell", ".bash": "Shell"}
+_DOC_LANGS = {".md": "Markdown", ".markdown": "Markdown", ".sh": "Shell", ".bash": "Shell",
+              ".sql": "SQL"}
 _DOC_EXTS = frozenset(_DOC_LANGS)
 _DOC_ICONS = {"Markdown": "markdown"}
 
@@ -130,7 +131,7 @@ def _lang_icon_url_for_ext(ext: str) -> str:
 
 
 MODES = [
-    {"id": "rama", "label": "Rama completa", "icon": "graph", "group": "grafo",
+    {"id": "rama", "label": "Rama completa", "icon": "quimera", "group": "grafo",
      "hint": "Todo el proyecto en un dibujo. Pasa el ratón por encima de un "
              "archivo para encender sólo sus conexiones."},
     {"id": "capas", "label": "Capas", "icon": "layers", "group": "grafo",
@@ -1884,15 +1885,6 @@ class Bridge(QObject):
         self._files.load(view.files, view.graph.fan_in)
 
     # ── utilidades sueltas ──────────────────────────────────────────────────
-    @Slot(int, int, result="QVariantMap")
-    def screenWorkArea(self, x: int, y: int) -> dict:
-        """El área útil (sin barra de tareas) de la pantalla que contiene el
-        punto: el editor, sin marco, maximiza a mano (ver `CodeEditor.qml`) y
-        QML sólo sabe el tamaño entero de cada pantalla, no el útil."""
-        screen = QGuiApplication.screenAt(QPoint(x, y)) or QGuiApplication.primaryScreen()
-        area = screen.availableGeometry()
-        return {"x": area.x(), "y": area.y(), "width": area.width(), "height": area.height()}
-
     @Slot(str)
     def copyText(self, text: str) -> None:
         QGuiApplication.clipboard().setText(text)

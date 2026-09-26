@@ -1,0 +1,1027 @@
+// DbDiagrama.qml — las tablas y sus claves foráneas, vivo y centrado: cada grupo de
+// tablas relacionadas con las madres a la izquierda, y las sueltas en un muro debajo.
+//
+// - Pasar por una tabla deja a la vista sólo sus relaciones: sus flechas van por encima,
+//   con pulsos que corren de la madre a la hija y las columnas que las unen.
+// - Un clic dice qué arrastra borrar en ella; doble clic abre sus datos.
+// - Las tarjetas se arrastran (las flechas las siguen) y se recuerda dónde se dejaron;
+//   «Reordenar» las devuelve a su sitio. Buscar una tabla la enciende y vuela hasta ella.
+// La colocación inicial llega de `db/diagrama.py`; las flechas se trazan aquí.
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import QtQuick.Shapes
+
+Item {
+    id: diagrama
+
+    property string ruta: ""
+    property string nombreBase: ""
+    //: Lo que devuelve `DbBridge.diagrama`.
+    property var datos: null
+    property bool cargando: false
+    property bool activa: false
+    readonly property int pendientes: 0
+    property real zoom: 1
+    //: La tabla bajo el ratón y la pulsada (la de «qué arrastra borrar»).
+    property string resaltada: ""
+    property string elegida: ""
+    property var arrastre: null
+
+    //: nombre → tarjeta. Se publica entero cuando están todas: las flechas se atan a ellas.
+    property var _items: ({})
+    property var _nuevas: ({})
+    property int _creadas: 0
+    //: Las movidas a mano: {tabla: [x, y]} (se guardan por base, ver `db/diagrama.py:posiciones`).
+    property var _movidas: ({})
+    //: «madre>hija» de las flechas que pasan por encima de otra tarjeta: van encima, a trazos
+    //: (por debajo parecería que acaban en ella).
+    property var _cruza: ({})
+    property real anchoLienzo: 0
+    property real altoLienzo: 0
+    property bool _animarPosiciones: false
+    property bool _ajustarAlLlegar: true
+    property real _entradaFlechas: 0
+    //: Por dónde va el pulso de las flechas vivas (0 → 1, en bucle).
+    property real _fase: 0
+    readonly property real _cabecera: diagrama.datos && diagrama.datos.cabecera ? diagrama.datos.cabecera : 30
+    readonly property real _alturaFila: diagrama.datos && diagrama.datos.fila ? diagrama.datos.fila : 20
+
+    signal abrirTabla(string nombre, string vista)
+    signal aviso(string texto)
+    //: Borrarla también rompe el código que la usa: dónde (ver `DbUsos`).
+    signal usos(string nombre)
+
+    readonly property string _foco: diagrama.resaltada || diagrama.elegida
+    //: Con quién se relaciona cada tabla: {tabla: {otra: true}}.
+    readonly property var _vecinos: {
+        var v = {};
+        var aristas = diagrama.datos && diagrama.datos.aristas ? diagrama.datos.aristas : [];
+        for (var i = 0; i < aristas.length; i++) {
+            var a = aristas[i];
+            (v[a.desde] = v[a.desde] || {})[a.hasta] = true;
+            (v[a.hasta] = v[a.hasta] || {})[a.desde] = true;
+        }
+        return v;
+    }
+    function _relacionada(nombre) {
+        var foco = diagrama._foco;
+        return !foco || nombre === foco || !!(diagrama._vecinos[foco] || {})[nombre];
+    }
+    //: Lo que dice el buscador: {tabla: true}, o null si no se busca nada.
+    readonly property var _halladas: {
+        var texto = buscador.text.trim().toLowerCase();
+        if (!texto || !diagrama.datos || !diagrama.datos.tablas) return null;
+        var h = {};
+        diagrama.datos.tablas.forEach(function(t) { if (t.nombre.toLowerCase().indexOf(texto) >= 0) h[t.nombre] = true; });
+        return h;
+    }
+    function _encendida(nombre) {
+        return diagrama._relacionada(nombre) && (!diagrama._halladas || !!diagrama._halladas[nombre]);
+    }
+    function _numero(n) { return Number(n).toLocaleString(Qt.locale("es_CO"), "f", 0); }
+
+    function cargar() {
+        if (diagrama.cargando || !diagrama.ruta) return;
+        diagrama.cargando = true;
+        app.diagrama(diagrama.ruta);
+    }
+    function elegir(nombre) {
+        diagrama.elegida = nombre;
+        diagrama.arrastre = nombre ? app.dependientes(diagrama.ruta, nombre) : null;
+    }
+    function buscar(texto) { buscador.text = texto; }
+
+    // ── las tarjetas, según se crean ──
+    function _registrar(caja) {
+        var m = diagrama._movidas[caja.nombre];
+        if (m) { caja.x = m[0]; caja.y = m[1]; }
+        diagrama._nuevas[caja.nombre] = caja;
+        if (++diagrama._creadas < diagrama.datos.tablas.length) return;
+        diagrama._items = diagrama._nuevas;
+        diagrama._limites();
+        diagrama._calcularCruces();
+        entradaFlechas.restart();
+        mostrarAyuda.restart();
+        if (diagrama._ajustarAlLlegar) {
+            diagrama._ajustarAlLlegar = false;
+            Qt.callLater(diagrama.ajustar);
+        }
+    }
+    //: El lienzo crece si una tarjeta se arrastra más allá.
+    function _limites() {
+        if (!diagrama.datos) return;
+        var w = diagrama.datos.ancho || 0, h = diagrama.datos.alto || 0;
+        for (var n in diagrama._items) {
+            var c = diagrama._items[n];
+            w = Math.max(w, c.x + c.width + 40);
+            h = Math.max(h, c.y + c.height + 40);
+        }
+        diagrama.anchoLienzo = w;
+        diagrama.altoLienzo = h;
+    }
+    function _soltada(caja) {
+        var m = Object.assign({}, diagrama._movidas);
+        m[caja.nombre] = [Math.round(caja.x), Math.round(caja.y)];
+        diagrama._movidas = m;
+        app.guardarPosicionesDiagrama(diagrama.ruta, m);
+        diagrama._limites();
+        diagrama._calcularCruces();
+    }
+    //: Cada tarjeta a su sitio (deslizándose) y se olvida lo movido.
+    function reordenar() {
+        diagrama._movidas = {};
+        app.guardarPosicionesDiagrama(diagrama.ruta, {});
+        diagrama._animarPosiciones = true;
+        for (var n in diagrama._items) {
+            var c = diagrama._items[n];
+            c.x = c.modelData.x;
+            c.y = c.modelData.y;
+        }
+        finReordenar.restart();
+    }
+    Timer {
+        id: finReordenar
+        interval: 480
+        onTriggered: {
+            diagrama._animarPosiciones = false;
+            diagrama._limites();
+            diagrama._calcularCruces();
+        }
+    }
+
+    // ── las flechas ──
+    //: Por dónde va una flecha con las tarjetas donde estén ahora: {x1, y1, x2, y2, l1, l2, c}.
+    function _geometria(mx, my, mw, hx, hy, hw, misma, a) {
+        var y1 = my + (a.filaDesde >= 0 ? diagrama._cabecera + diagrama._alturaFila * (a.filaDesde + 0.5) : diagrama._cabecera / 2);
+        var y2 = hy + (a.filaHasta >= 0 ? diagrama._cabecera + diagrama._alturaFila * (a.filaHasta + 0.5) : diagrama._cabecera / 2);
+        var mc = mx + mw / 2, hc = hx + hw / 2, g;
+        // En la misma columna (o la misma tabla): un lazo por la derecha.
+        if (misma || Math.abs(mc - hc) < mw * 0.6) g = { x1: mx + mw, l1: 1, x2: hx + hw, l2: 1 };
+        else if (mc < hc) g = { x1: mx + mw, l1: 1, x2: hx, l2: -1 };
+        else g = { x1: mx, l1: -1, x2: hx + hw, l2: 1 };
+        g.y1 = y1;
+        g.y2 = y2;
+        g.c = g.l1 === g.l2 ? 46 + Math.min(80, Math.abs(y2 - y1) * 0.12) : Math.max(40, Math.abs(g.x2 - g.x1) / 2);
+        return g;
+    }
+    function _punto(g, t) {
+        var u = 1 - t, c1x = g.x1 + g.l1 * g.c, c2x = g.x2 + g.l2 * g.c;
+        return Qt.point(u * u * u * g.x1 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * g.x2,
+                        u * u * u * g.y1 + 3 * u * u * t * g.y1 + 3 * u * t * t * g.y2 + t * t * t * g.y2);
+    }
+    //: Se muestrea la curva: exacto no hace falta. Con miles de flechas y tarjetas no se mira.
+    function _calcularCruces() {
+        var r = {};
+        var aristas = diagrama.datos && diagrama.datos.aristas ? diagrama.datos.aristas : [];
+        var nombres = Object.keys(diagrama._items);
+        if (aristas.length * nombres.length <= 250000) {
+            for (var i = 0; i < aristas.length; i++) {
+                var a = aristas[i], m = diagrama._items[a.desde], h = diagrama._items[a.hasta];
+                if (!m || !h) continue;
+                var g = diagrama._geometria(m.x, m.y, m.width, h.x, h.y, h.width, m === h, a);
+                muestras:
+                for (var k = 1; k < 20; k++) {
+                    var p = diagrama._punto(g, k / 20);
+                    for (var j = 0; j < nombres.length; j++) {
+                        var c = diagrama._items[nombres[j]];
+                        if (c === m || c === h) continue;
+                        if (p.x >= c.x - 4 && p.x <= c.x + c.width + 4 && p.y >= c.y - 4 && p.y <= c.y + c.height + 4) {
+                            r[a.desde + ">" + a.hasta] = true;
+                            break muestras;
+                        }
+                    }
+                }
+            }
+        }
+        diagrama._cruza = r;
+    }
+
+    // ── mirar: zoom y desplazamiento, siempre volando ──
+    //: (cx, cy) sin salirse; con el lienzo más pequeño que la vista, centrado.
+    function _limitado(cx, cy) {
+        var cw = diagrama.anchoLienzo * diagrama.zoom, ch = diagrama.altoLienzo * diagrama.zoom;
+        var mx = Math.max(0, (lienzo.width - cw) / 2), my = Math.max(0, (lienzo.height - ch) / 2);
+        return Qt.point(Math.max(-mx, Math.min(cx, cw - lienzo.width + mx)),
+                        Math.max(-my, Math.min(cy, ch - lienzo.height + my)));
+    }
+    function _llevar(cx, cy) {
+        var p = diagrama._limitado(cx, cy);
+        lienzo.contentX = p.x;
+        lienzo.contentY = p.y;
+    }
+    //: Un vuelo: el punto (px, py) del lienzo pasa de donde se ve ahora a (x1, y1) de la
+    //: vista mientras el zoom va a `z1`. Acercar con la rueda es un vuelo con el punto quieto.
+    //: El destino se guarda en proporción de la vista: si a medio vuelo se abre el panel de
+    //: la derecha (elegir una tabla), sigue yendo al centro de lo que queda.
+    property var _vuelo: null
+    property real _t: 0
+    property bool _volando: false
+    function _volar(px, py, z1, x1, y1, ms) {
+        vuelo.stop();
+        diagrama._vuelo = { px: px, py: py, z0: diagrama.zoom, z1: Math.max(0.15, Math.min(2.5, z1)),
+                            x0: px * diagrama.zoom - lienzo.contentX, y0: py * diagrama.zoom - lienzo.contentY,
+                            fx: x1 / Math.max(1, lienzo.width), fy: y1 / Math.max(1, lienzo.height) };
+        vuelo.duration = ms;
+        vuelo.start();
+    }
+    on_TChanged: {
+        var v = diagrama._vuelo;
+        if (!v) return;
+        diagrama._volando = true;
+        diagrama.zoom = v.z0 + (v.z1 - v.z0) * diagrama._t;
+        diagrama._volando = false;
+        var x1 = v.fx * lienzo.width, y1 = v.fy * lienzo.height;
+        diagrama._llevar(v.px * diagrama.zoom - (v.x0 + (x1 - v.x0) * diagrama._t),
+                         v.py * diagrama.zoom - (v.y0 + (y1 - v.y0) * diagrama._t));
+    }
+    // Un zoom puesto desde fuera (o por el vuelo) nunca deja el lienzo fuera de sitio.
+    onZoomChanged: {
+        if (diagrama._volando) return;
+        if (vuelo.running) { vuelo.stop(); diagrama._vuelo = null; }
+        diagrama._llevar(lienzo.contentX, lienzo.contentY);
+    }
+    NumberAnimation {
+        id: vuelo
+        target: diagrama
+        property: "_t"
+        from: 0
+        to: 1
+        easing.type: Easing.OutCubic
+        onFinished: diagrama._vuelo = null
+    }
+    //: Que quepa entero (sin pasar del 100 %), centrado.
+    function ajustar() {
+        if (!diagrama.datos || !diagrama.anchoLienzo) return;
+        var z = Math.max(0.15, Math.min(1, Math.min((lienzo.width - 48) / diagrama.anchoLienzo,
+                                                     (lienzo.height - 48) / diagrama.altoLienzo)));
+        diagrama._volar(diagrama.anchoLienzo / 2, diagrama.altoLienzo / 2, z, lienzo.width / 2, lienzo.height / 2, 420);
+    }
+    //: Cambia el zoom dejando quieto el punto (x, y) de la vista.
+    function acercar(factor, x, y) {
+        var base = diagrama._vuelo ? diagrama._vuelo.z1 : diagrama.zoom;
+        diagrama._volar((lienzo.contentX + x) / diagrama.zoom, (lienzo.contentY + y) / diagrama.zoom, base * factor, x, y, 160);
+    }
+    //: Vuela hasta una tabla: al centro de la vista, y legible.
+    function centrarEn(nombre) {
+        var c = diagrama._items[nombre];
+        if (!c) return;
+        diagrama._volar(c.x + c.width / 2, c.y + c.height / 2, Math.max(diagrama.zoom, 0.8), lienzo.width / 2, lienzo.height / 2, 460);
+    }
+    function guardarImagen(ruta) {
+        // Al doble de tamaño para que el texto se lea impreso, sin pasar de 8.000 px de lado.
+        var escala = Math.min(2, 8000 / Math.max(diagrama.anchoLienzo, diagrama.altoLienzo));
+        dibujo.grabToImage(function(resultado) {
+            diagrama.aviso(resultado.saveToFile(ruta) ? "Diagrama guardado" : "No se pudo guardar la imagen");
+        }, Qt.size(Math.round(diagrama.anchoLienzo * escala), Math.round(diagrama.altoLienzo * escala)));
+    }
+
+    NumberAnimation {
+        id: entradaFlechas
+        target: diagrama
+        property: "_entradaFlechas"
+        from: 0
+        to: 1
+        duration: 420
+        easing.type: Easing.OutCubic
+    }
+    NumberAnimation on _fase {
+        running: diagrama.activa && diagrama._foco !== ""
+        from: 0
+        to: 1
+        duration: 1500
+        loops: Animation.Infinite
+    }
+
+    Component.onCompleted: diagrama.cargar()
+    Shortcut { sequence: "F5"; enabled: diagrama.activa; onActivated: diagrama.cargar() }
+    Shortcut { sequence: "Ctrl+0"; enabled: diagrama.activa; onActivated: diagrama.ajustar() }
+    Shortcut { sequence: "Ctrl+="; enabled: diagrama.activa; onActivated: diagrama.acercar(1.2, lienzo.width / 2, lienzo.height / 2) }
+    Shortcut { sequence: "Ctrl+-"; enabled: diagrama.activa; onActivated: diagrama.acercar(1 / 1.2, lienzo.width / 2, lienzo.height / 2) }
+    Shortcut { sequence: "Ctrl+F"; enabled: diagrama.activa; onActivated: buscador.focusInput() }
+    Shortcut { sequence: "Esc"; enabled: diagrama.activa && diagrama.elegida !== ""; onActivated: diagrama.elegir("") }
+
+    Connections {
+        target: app
+        function onDiagramaListo(ruta, datos) {
+            if (ruta !== diagrama.ruta) return;
+            // Antes de publicarlo: las tarjetas se registran al crearse (ver `_registrar`).
+            diagrama._items = {};
+            diagrama._nuevas = {};
+            diagrama._creadas = 0;
+            diagrama._entradaFlechas = 0;
+            diagrama._movidas = datos.error ? {} : app.posicionesDiagrama(diagrama.ruta);
+            diagrama.anchoLienzo = datos.ancho || 0;
+            diagrama.altoLienzo = datos.alto || 0;
+            diagrama.datos = datos;
+            diagrama.cargando = false;
+            if (diagrama.elegida) diagrama.elegir(diagrama.elegida);
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // ── la barra ──
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: theme.db_barra || 40
+            color: theme.background
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 8
+                spacing: 6
+                RotuloSeccion { text: "DIAGRAMA" }
+                Text {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 6
+                    text: diagrama.cargando && !diagrama.datos ? "colocando las tablas…"
+                          : !diagrama.datos || diagrama.datos.error ? ""
+                          : diagrama.datos.conectadas + diagrama.datos.sueltas + " tablas  ·  "
+                            + diagrama.datos.aristas.length + (diagrama.datos.aristas.length === 1 ? " relación" : " relaciones")
+                            + (diagrama.datos.islas > 1 ? "  ·  " + diagrama.datos.islas + " grupos" : "")
+                            + (diagrama.datos.sueltas ? "  ·  " + diagrama.datos.sueltas + " sin relaciones" : "")
+                    elide: Text.ElideRight
+                    color: theme.ink_faint
+                    font.pixelSize: theme.small
+                    font.family: theme.ui
+                }
+                FilterField {
+                    id: buscador
+                    Layout.preferredWidth: Math.max(120, Math.min(220, diagrama.width * 0.18))
+                    compact: true
+                    escLimpia: true
+                    placeholder: "buscar tabla…"
+                    shortcutHint: "Ctrl+F"
+                    // Enter elige la primera que coincide y vuela hasta ella.
+                    onAccepted: {
+                        var h = diagrama._halladas ? Object.keys(diagrama._halladas) : [];
+                        if (h.length === 0) return;
+                        diagrama.elegir(h[0]);
+                        diagrama.centrarEn(h[0]);
+                    }
+                    onTextChanged: vistazo.restart()
+                }
+                // Mientras se escribe, si sólo queda una, se va hacia ella.
+                Timer {
+                    id: vistazo
+                    interval: 280
+                    onTriggered: {
+                        var h = diagrama._halladas ? Object.keys(diagrama._halladas) : [];
+                        if (h.length === 1) diagrama.centrarEn(h[0]);
+                    }
+                }
+                IconButton { quiet: true; iconName: "zoom-out"; iconSize: 14; tip: "Alejar  (Ctrl+-)"; onClicked: diagrama.acercar(1 / 1.2, lienzo.width / 2, lienzo.height / 2) }
+                Text {
+                    Layout.preferredWidth: 40
+                    horizontalAlignment: Text.AlignHCenter
+                    text: Math.round(diagrama.zoom * 100) + " %"
+                    color: theme.ink_dim
+                    font.pixelSize: theme.small
+                    font.family: theme.mono
+                }
+                IconButton { quiet: true; iconName: "zoom-in"; iconSize: 14; tip: "Acercar  (Ctrl+=)"; onClicked: diagrama.acercar(1.2, lienzo.width / 2, lienzo.height / 2) }
+                IconButton { quiet: true; iconName: "fit"; iconSize: 14; tip: "Que quepa entero, centrado  (Ctrl+0)"; onClicked: diagrama.ajustar() }
+                IconButton {
+                    quiet: true
+                    iconName: "tree"
+                    iconSize: 14
+                    visible: Object.keys(diagrama._movidas).length > 0
+                    tip: "Reordenar: cada tabla a su sitio (olvida lo movido a mano)"
+                    onClicked: diagrama.reordenar()
+                }
+                Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 20; color: theme.border; Layout.leftMargin: 4; Layout.rightMargin: 4 }
+                IconButton {
+                    quiet: true
+                    iconName: "image"
+                    iconSize: 14
+                    tip: "Guardar como imagen (PNG)"
+                    enabled: !!diagrama.datos && !diagrama.datos.error && diagrama.datos.tablas.length > 0
+                    onClicked: guardarComo.open()
+                }
+                IconButton {
+                    quiet: true
+                    iconName: diagrama.cargando ? "stop" : "refresh"
+                    iconSize: 14
+                    tip: diagrama.cargando ? "Cancelar (contar las filas de cada tabla puede tardar)" : "Volver a leer  (F5)"
+                    onClicked: diagrama.cargando ? app.cancelar(diagrama.ruta) : diagrama.cargar()
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            Item {
+                id: vista
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+
+                Text {
+                    anchors.centerIn: parent
+                    visible: !!diagrama.datos && (!!diagrama.datos.error || diagrama.datos.tablas.length === 0)
+                    width: Math.min(parent.width - 80, 520)
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: !diagrama.datos ? "" : diagrama.datos.error ? diagrama.datos.error : "Esta base no tiene tablas."
+                    color: theme.ink_dim
+                    font.pixelSize: theme.body
+                    font.family: theme.ui
+                }
+
+                Flickable {
+                    id: lienzo
+                    anchors.fill: parent
+                    contentWidth: diagrama.anchoLienzo * diagrama.zoom
+                    contentHeight: diagrama.altoLienzo * diagrama.zoom
+                    // Más pequeño que la vista: centrado.
+                    leftMargin: Math.max(0, (width - contentWidth) / 2)
+                    rightMargin: leftMargin
+                    topMargin: Math.max(0, (height - contentHeight) / 2)
+                    bottomMargin: topMargin
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ThinScrollBar {}
+                    ScrollBar.horizontal: ThinScrollBar {}
+                    onWidthChanged: Qt.callLater(function() { if (!vuelo.running) diagrama._llevar(lienzo.contentX, lienzo.contentY); })
+                    onHeightChanged: Qt.callLater(function() { if (!vuelo.running) diagrama._llevar(lienzo.contentX, lienzo.contentY); })
+
+                    // Un clic en el fondo suelta la tabla elegida.
+                    TapHandler { onTapped: diagrama.elegir("") }
+
+                    Item {
+                        id: dibujo
+                        width: diagrama.anchoLienzo
+                        height: diagrama.altoLienzo
+                        scale: diagrama.zoom
+                        transformOrigin: Item.TopLeft
+
+                        // El fondo va en la imagen guardada (si no, sale transparente).
+                        Rectangle { anchors.fill: parent; color: theme.background }
+
+                        Text {
+                            visible: !!diagrama.datos && diagrama.datos.ySueltas >= 0
+                            x: diagrama.datos ? diagrama.datos.xSueltas : 0
+                            y: diagrama.datos ? diagrama.datos.ySueltas + 6 : 0
+                            text: "SIN RELACIONES"
+                            color: theme.ink_faint
+                            opacity: diagrama._entradaFlechas
+                            font.pixelSize: theme.tiny
+                            font.family: theme.ui
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 1
+                        }
+
+                        // ── las flechas: debajo de las tarjetas, salvo las vivas y las que cruzan alguna ──
+                        Repeater {
+                            model: diagrama.datos && diagrama.datos.aristas ? diagrama.datos.aristas : []
+                            delegate: Item {
+                                id: arista
+                                required property var modelData
+                                readonly property Item madre: diagrama._items[modelData.desde] || null
+                                readonly property Item hija: diagrama._items[modelData.hasta] || null
+                                readonly property var g: arista.madre && arista.hija
+                                    ? diagrama._geometria(arista.madre.x, arista.madre.y, arista.madre.width,
+                                                          arista.hija.x, arista.hija.y, arista.hija.width,
+                                                          arista.madre === arista.hija, arista.modelData)
+                                    : null
+                                readonly property bool viva: !!diagrama._foco && (modelData.desde === diagrama._foco || modelData.hasta === diagrama._foco)
+                                readonly property bool apagada: (!!diagrama._foco && !viva)
+                                    || (!!diagrama._halladas && !diagrama._halladas[modelData.desde] && !diagrama._halladas[modelData.hasta])
+                                readonly property bool cruza: !!diagrama._cruza[modelData.desde + ">" + modelData.hasta]
+                                property color tinta: arista.viva ? theme.ink : theme.border_strong
+                                Behavior on tinta { ColorAnimation { duration: 160 } }
+                                property real atenuado: arista.apagada ? 0.18 : 1
+                                Behavior on atenuado { NumberAnimation { duration: 160 } }
+                                visible: !!arista.g
+                                z: arista.viva ? 3 : arista.cruza ? 2 : 0
+                                opacity: diagrama._entradaFlechas * arista.atenuado
+
+                                Shape {
+                                    preferredRendererType: Shape.CurveRenderer
+                                    ShapePath {
+                                        strokeColor: arista.tinta
+                                        strokeWidth: arista.viva ? 2 : 1.1
+                                        strokeStyle: arista.cruza && !arista.viva ? ShapePath.DashLine : ShapePath.SolidLine
+                                        dashPattern: [4, 3]
+                                        fillColor: "transparent"
+                                        startX: arista.g ? arista.g.x1 : 0
+                                        startY: arista.g ? arista.g.y1 : 0
+                                        PathCubic {
+                                            x: arista.g ? arista.g.x2 : 0
+                                            y: arista.g ? arista.g.y2 : 0
+                                            control1X: arista.g ? arista.g.x1 + arista.g.l1 * arista.g.c : 0
+                                            control1Y: arista.g ? arista.g.y1 : 0
+                                            control2X: arista.g ? arista.g.x2 + arista.g.l2 * arista.g.c : 0
+                                            control2Y: arista.g ? arista.g.y2 : 0
+                                        }
+                                    }
+                                }
+                                // «Uno» en la madre (raya) y «muchos» en la hija (punto).
+                                Rectangle {
+                                    x: arista.g ? arista.g.x1 + arista.g.l1 * 5 - 0.75 : 0
+                                    y: arista.g ? arista.g.y1 - 5 : 0
+                                    width: 1.5
+                                    height: 10
+                                    color: arista.tinta
+                                }
+                                Rectangle {
+                                    x: arista.g ? arista.g.x2 + arista.g.l2 * 3 - (arista.viva ? 4 : 3) : 0
+                                    y: arista.g ? arista.g.y2 - (arista.viva ? 4 : 3) : 0
+                                    width: arista.viva ? 8 : 6
+                                    height: width
+                                    radius: width / 2
+                                    color: arista.tinta
+                                }
+                                // Pulsos de la madre a la hija: por dónde corre la relación.
+                                Repeater {
+                                    model: arista.viva && arista.g ? 2 : 0
+                                    delegate: Rectangle {
+                                        required property int index
+                                        readonly property point p: diagrama._punto(arista.g, (diagrama._fase + index * 0.5) % 1)
+                                        x: p.x - 3.5
+                                        y: p.y - 3.5
+                                        width: 7
+                                        height: 7
+                                        radius: 3.5
+                                        color: theme.ink
+                                    }
+                                }
+                                // Qué columnas la unen, en medio de la curva.
+                                Rectangle {
+                                    readonly property point p: arista.g ? diagrama._punto(arista.g, 0.5) : Qt.point(0, 0)
+                                    visible: arista.viva && !!arista.g
+                                    x: p.x - width / 2
+                                    y: p.y - height - 7
+                                    width: etiqueta.implicitWidth + 14
+                                    height: 20
+                                    radius: 10
+                                    color: theme.overlay
+                                    border.width: 1
+                                    border.color: theme.border_strong
+                                    Text {
+                                        id: etiqueta
+                                        anchors.centerIn: parent
+                                        text: arista.modelData.columnas.join(", ") + "  →  " + arista.modelData.desde
+                                              + (arista.modelData.aColumnas && arista.modelData.aColumnas.length
+                                                 ? "." + arista.modelData.aColumnas.join(", ") : "")
+                                        color: theme.ink
+                                        font.pixelSize: 10
+                                        font.family: theme.mono
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── las tablas ──
+                        Repeater {
+                            model: diagrama.datos && diagrama.datos.tablas ? diagrama.datos.tablas : []
+                            delegate: Rectangle {
+                                id: caja
+                                required property var modelData
+                                required property int index
+                                readonly property string nombre: modelData.nombre
+                                readonly property bool enFoco: diagrama._foco === caja.nombre
+                                readonly property bool elegidaAqui: diagrama.elegida === caja.nombre
+                                readonly property bool hallada: !!diagrama._halladas && !!diagrama._halladas[caja.nombre]
+                                //: 0 → 1 al aparecer (una tras otra, deprisa).
+                                property real entrada: 0
+                                property real atenuado: diagrama._encendida(caja.nombre) ? 1 : 0.28
+                                Behavior on atenuado { NumberAnimation { duration: 160 } }
+                                x: modelData.x
+                                y: modelData.y
+                                Behavior on x { enabled: diagrama._animarPosiciones; NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                                Behavior on y { enabled: diagrama._animarPosiciones; NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                                z: raton.drag.active ? 5 : 1
+                                width: modelData.ancho
+                                height: modelData.alto
+                                radius: theme.radius
+                                color: theme.surface
+                                border.width: caja.enFoco || caja.hallada ? 1.5 : 1
+                                border.color: caja.enFoco || caja.hallada || raton.containsMouse ? theme.ink : theme.border_strong
+                                Behavior on border.color { ColorAnimation { duration: 140 } }
+                                opacity: caja.entrada * caja.atenuado
+                                scale: 0.92 + 0.08 * caja.entrada
+
+                                SequentialAnimation {
+                                    id: aparecer
+                                    PauseAnimation { duration: Math.min(caja.index * 16, 480) }
+                                    NumberAnimation { target: caja; property: "entrada"; to: 1; duration: 340; easing.type: Easing.OutCubic }
+                                }
+                                Component.onCompleted: {
+                                    diagrama._registrar(caja);
+                                    aparecer.start();
+                                }
+
+                                // Un halo: la que se arrastra o la que tiene el foco.
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: -5
+                                    radius: theme.radius + 5
+                                    color: "transparent"
+                                    border.width: 1
+                                    border.color: theme.ink
+                                    opacity: raton.drag.active ? 0.4 : caja.enFoco ? 0.2 : 0
+                                    Behavior on opacity { NumberAnimation { duration: 160 } }
+                                }
+
+                                MouseArea {
+                                    id: raton
+                                    property bool movida: false
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    // Arrastrar una tarjeta la mueve (el fondo sigue desplazando el lienzo).
+                                    preventStealing: true
+                                    drag.target: caja
+                                    drag.minimumX: 0
+                                    drag.minimumY: 0
+                                    drag.threshold: 6
+                                    cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                                    onPressed: movida = false
+                                    onPositionChanged: if (drag.active) movida = true
+                                    onReleased: if (movida) diagrama._soltada(caja)
+                                    onEntered: diagrama.resaltada = caja.nombre
+                                    onExited: if (diagrama.resaltada === caja.nombre) diagrama.resaltada = ""
+                                    onClicked: if (!movida) diagrama.elegir(caja.elegidaAqui ? "" : caja.nombre)
+                                    onDoubleClicked: diagrama.abrirTabla(caja.nombre, "datos")
+                                }
+
+                                // La cabecera: en bloque invertido la elegida.
+                                Rectangle {
+                                    width: parent.width
+                                    height: diagrama._cabecera
+                                    topLeftRadius: theme.radius
+                                    topRightRadius: theme.radius
+                                    color: caja.elegidaAqui ? theme.accent : theme.raised
+                                    Behavior on color { ColorAnimation { duration: 160 } }
+                                    Text {
+                                        x: 10
+                                        width: parent.width - 20 - filasTexto.implicitWidth
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: caja.nombre
+                                        elide: Text.ElideMiddle
+                                        color: caja.elegidaAqui ? theme.ink_inverse : theme.ink
+                                        font.pixelSize: theme.small
+                                        font.family: theme.ui
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        id: filasTexto
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: caja.modelData.filas === null || caja.modelData.filas === undefined ? ""
+                                              : (diagrama.datos.aproximadas ? "≈" : "") + diagrama._numero(caja.modelData.filas)
+                                        color: caja.elegidaAqui ? theme.ink_inverse : theme.ink_faint
+                                        font.pixelSize: theme.tiny
+                                        font.family: theme.mono
+                                    }
+                                }
+                                Repeater {
+                                    model: caja.modelData.columnas
+                                    delegate: Item {
+                                        id: columna
+                                        required property var modelData
+                                        required property int index
+                                        x: 0
+                                        y: diagrama._cabecera + index * diagrama._alturaFila
+                                        width: caja.width
+                                        height: diagrama._alturaFila
+                                        Text {
+                                            x: 8
+                                            width: 20
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: columna.modelData.pk ? "PK" : columna.modelData.fk ? "FK" : ""
+                                            color: columna.modelData.pk ? theme.ink : theme.ink_faint
+                                            font.pixelSize: 9
+                                            font.family: theme.mono
+                                            font.weight: Font.Bold
+                                        }
+                                        Text {
+                                            x: 32
+                                            width: parent.width * 0.55 - 32
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: columna.modelData.nombre
+                                            elide: Text.ElideRight
+                                            color: columna.modelData.pk || columna.modelData.fk ? theme.ink : theme.ink_dim
+                                            font.pixelSize: theme.tiny
+                                            font.family: theme.ui
+                                            font.weight: columna.modelData.pk ? Font.DemiBold : Font.Normal
+                                        }
+                                        Text {
+                                            x: parent.width * 0.55 + 4
+                                            width: parent.width * 0.45 - 14
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            horizontalAlignment: Text.AlignRight
+                                            text: columna.modelData.tipo
+                                            elide: Text.ElideRight
+                                            color: theme.ink_faint
+                                            font.pixelSize: 9
+                                            font.family: theme.mono
+                                        }
+                                    }
+                                }
+                                Text {
+                                    visible: caja.modelData.mas > 0
+                                    x: 32
+                                    y: diagrama._cabecera + caja.modelData.columnas.length * diagrama._alturaFila + 3
+                                    text: "+" + caja.modelData.mas + (caja.modelData.mas === 1 ? " columna más" : " columnas más")
+                                    color: theme.ink_faint
+                                    font.pixelSize: theme.tiny
+                                    font.family: theme.ui
+                                    font.italic: true
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Ctrl+rueda acerca hacia el ratón; sin Ctrl, la rueda sigue moviendo el lienzo.
+                MouseArea {
+                    anchors.fill: lienzo
+                    acceptedButtons: Qt.NoButton
+                    onWheel: function(rueda) {
+                        if (!(rueda.modifiers & Qt.ControlModifier)) { rueda.accepted = false; return; }
+                        diagrama.acercar(rueda.angleDelta.y > 0 ? 1.15 : 1 / 1.15, rueda.x, rueda.y);
+                    }
+                }
+
+                // Lo que se puede hacer: al llegar el diagrama, y se va sola (tapaba tarjetas).
+                Rectangle {
+                    id: ayudaCaja
+                    visible: opacity > 0 && vista.width > 620
+                    opacity: 0
+                    SequentialAnimation {
+                        id: mostrarAyuda
+                        NumberAnimation { target: ayudaCaja; property: "opacity"; to: 1; duration: 300 }
+                        PauseAnimation { duration: 6000 }
+                        NumberAnimation { target: ayudaCaja; property: "opacity"; to: 0; duration: 900 }
+                    }
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 14
+                    width: ayuda.implicitWidth + 20
+                    height: 24
+                    radius: 12
+                    color: Qt.alpha(theme.surface, 0.9)
+                    border.width: 1
+                    border.color: theme.border
+                    Text {
+                        id: ayuda
+                        anchors.centerIn: parent
+                        text: "arrastra una tabla para moverla  ·  doble clic abre sus datos  ·  Ctrl+rueda acerca"
+                        color: theme.ink_faint
+                        font.pixelSize: theme.tiny
+                        font.family: theme.ui
+                    }
+                }
+
+                // ── el minimapa: todo el lienzo en pequeño; pulsar o arrastrar lleva la vista ──
+                Rectangle {
+                    id: mapa
+                    readonly property real escala: diagrama.anchoLienzo > 0 && diagrama.altoLienzo > 0
+                                                   ? Math.min(200 / diagrama.anchoLienzo, 140 / diagrama.altoLienzo) : 0
+                    visible: !!diagrama.datos && !!diagrama.datos.tablas && diagrama.datos.tablas.length > 1
+                             && (lienzo.contentWidth > lienzo.width + 1 || lienzo.contentHeight > lienzo.height + 1)
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 14
+                    width: diagrama.anchoLienzo * escala + 12
+                    height: diagrama.altoLienzo * escala + 12
+                    radius: theme.radius
+                    color: Qt.alpha(theme.surface, 0.94)
+                    border.width: 1
+                    border.color: theme.border_strong
+
+                    Item {
+                        x: 6
+                        y: 6
+                        width: diagrama.anchoLienzo * mapa.escala
+                        height: diagrama.altoLienzo * mapa.escala
+                        Repeater {
+                            model: mapa.visible && diagrama.datos ? diagrama.datos.tablas : []
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property Item t: diagrama._items[modelData.nombre] || null
+                                visible: !!t
+                                x: t ? t.x * mapa.escala : 0
+                                y: t ? t.y * mapa.escala : 0
+                                width: Math.max(2, modelData.ancho * mapa.escala)
+                                height: Math.max(2, modelData.alto * mapa.escala)
+                                radius: 1
+                                color: diagrama._foco === modelData.nombre ? theme.ink : theme.ink_faint
+                                opacity: diagrama._encendida(modelData.nombre) ? 0.85 : 0.3
+                            }
+                        }
+                        // Lo que se ve ahora.
+                        Rectangle {
+                            x: Math.max(0, lienzo.contentX / diagrama.zoom * mapa.escala)
+                            y: Math.max(0, lienzo.contentY / diagrama.zoom * mapa.escala)
+                            width: Math.min(parent.width - x, lienzo.width / diagrama.zoom * mapa.escala)
+                            height: Math.min(parent.height - y, lienzo.height / diagrama.zoom * mapa.escala)
+                            color: Qt.alpha(theme.ink, 0.06)
+                            border.width: 1
+                            border.color: theme.ink
+                            radius: 2
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            function llevar(m) {
+                                vuelo.stop();
+                                diagrama._vuelo = null;
+                                diagrama._llevar(m.x / mapa.escala * diagrama.zoom - lienzo.width / 2,
+                                                 m.y / mapa.escala * diagrama.zoom - lienzo.height / 2);
+                            }
+                            onPressed: function(m) { llevar(m); }
+                            onPositionChanged: function(m) { if (pressed) llevar(m); }
+                        }
+                    }
+                }
+            }
+
+            // ── qué arrastra borrar en la tabla elegida ──
+            Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: theme.border; visible: panel.visible }
+            Rectangle {
+                id: panel
+                visible: diagrama.elegida !== "" && !!diagrama.arrastre
+                Layout.preferredWidth: Math.round(Math.max(250, Math.min(340, diagrama.width * 0.3)))
+                Layout.fillHeight: true
+                color: theme.surface
+                readonly property var efectos: diagrama.arrastre && diagrama.arrastre.efectos ? diagrama.arrastre.efectos : []
+                readonly property var vistas: diagrama.arrastre && diagrama.arrastre.vistas ? diagrama.arrastre.vistas : []
+
+                Flickable {
+                    anchors.fill: parent
+                    contentWidth: width
+                    contentHeight: panelColumna.implicitHeight + 32
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ThinScrollBar {}
+
+                    ColumnLayout {
+                        id: panelColumna
+                        x: 16
+                        y: 14
+                        width: parent.width - 32
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: diagrama.elegida
+                                elide: Text.ElideMiddle
+                                color: theme.ink
+                                font.pixelSize: theme.body
+                                font.family: theme.ui
+                                font.weight: Font.DemiBold
+                            }
+                            IconButton { quiet: true; iconName: "target"; iconSize: 12; tip: "Llevar la vista hasta ella"; onClicked: diagrama.centrarEn(diagrama.elegida) }
+                            IconButton { quiet: true; iconName: "close"; iconSize: 10; tip: "Soltar  (Esc)"; onClicked: diagrama.elegir("") }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            IconButton { text: "Datos"; iconName: "table"; onClicked: diagrama.abrirTabla(diagrama.elegida, "datos") }
+                            IconButton { text: "Estructura"; onClicked: diagrama.abrirTabla(diagrama.elegida, "estructura") }
+                            IconButton { text: "Perfil"; iconName: "histogram"; onClicked: diagrama.abrirTabla(diagrama.elegida, "perfil") }
+                        }
+
+                        RotuloSeccion { text: "SI BORRAS FILAS DE AQUÍ" }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            visible: !!diagrama.arrastre && diagrama.arrastre.bloquea
+                            implicitHeight: bloqueaTexto.implicitHeight + 14
+                            radius: theme.radius_small
+                            color: theme.accent
+                            Text {
+                                id: bloqueaTexto
+                                x: 10
+                                y: 7
+                                width: parent.width - 20
+                                text: "La base no lo dejará mientras otras filas las referencien (RESTRICT / NO ACTION)."
+                                wrapMode: Text.WordWrap
+                                color: theme.ink_inverse
+                                font.pixelSize: theme.small
+                                font.family: theme.ui
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: panel.efectos.length === 0
+                            text: "Ninguna tabla la referencia: se borran sin tocar nada más."
+                            wrapMode: Text.WordWrap
+                            color: theme.ink_dim
+                            font.pixelSize: theme.small
+                            font.family: theme.ui
+                        }
+                        Repeater {
+                            model: panel.efectos
+                            delegate: RowLayout {
+                                id: efecto
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Layout.leftMargin: (modelData.nivel - 1) * 16
+                                spacing: 8
+                                Text {
+                                    Layout.alignment: Qt.AlignTop
+                                    visible: efecto.modelData.nivel > 1
+                                    text: "↳"
+                                    color: theme.ink_faint
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    RowLayout {
+                                        spacing: 6
+                                        Text {
+                                            text: efecto.modelData.tabla
+                                            color: theme.ink
+                                            font.underline: efectoRaton.containsMouse
+                                            font.pixelSize: theme.small
+                                            font.family: theme.mono
+                                            MouseArea {
+                                                id: efectoRaton
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                // Elegirla también lleva la vista hasta ella.
+                                                onClicked: {
+                                                    diagrama.elegir(efecto.modelData.tabla);
+                                                    diagrama.centrarEn(efecto.modelData.tabla);
+                                                }
+                                            }
+                                        }
+                                        Rectangle {
+                                            implicitWidth: reglaTexto.implicitWidth + 10
+                                            implicitHeight: 16
+                                            radius: 8
+                                            color: efecto.modelData.bloquea ? theme.accent : "transparent"
+                                            border.width: efecto.modelData.bloquea ? 0 : 1
+                                            border.color: theme.border_strong
+                                            Text {
+                                                id: reglaTexto
+                                                anchors.centerIn: parent
+                                                text: efecto.modelData.regla
+                                                color: efecto.modelData.bloquea ? theme.ink_inverse : theme.ink_dim
+                                                font.pixelSize: 9
+                                                font.family: theme.ui
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: efecto.modelData.efecto
+                                        wrapMode: Text.WordWrap
+                                        color: theme.ink_dim
+                                        font.pixelSize: theme.small
+                                        font.family: theme.ui
+                                    }
+                                }
+                            }
+                        }
+
+                        RotuloSeccion { text: "SI BORRAS LA TABLA"; Layout.topMargin: 6 }
+                        Text {
+                            Layout.fillWidth: true
+                            text: panel.vistas.length === 0 ? "Ninguna vista la usa."
+                                  : (panel.vistas.length === 1 ? "Deja de funcionar la vista " : "Dejan de funcionar las vistas ")
+                                    + panel.vistas.join(", ") + "."
+                            wrapMode: Text.WordWrap
+                            color: panel.vistas.length ? theme.ink : theme.ink_dim
+                            font.pixelSize: theme.small
+                            font.family: theme.ui
+                        }
+                        IconButton {
+                            iconName: "search"
+                            text: "Dónde se usa en el código"
+                            onClicked: diagrama.usos(diagrama.elegida)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    FileDialog {
+        id: guardarComo
+        title: "Guardar el diagrama"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Imagen PNG (*.png)"]
+        onAccepted: {
+            var ruta = app.localPath(selectedFile.toString());
+            diagrama.guardarImagen(/\.png$/i.test(ruta) ? ruta : ruta + ".png");
+        }
+    }
+}

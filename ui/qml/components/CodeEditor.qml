@@ -1,11 +1,11 @@
 // CodeEditor.qml — el IDE de Chimera.
 //
-// Ventana propia, no una tarjeta flotando encima de la principal: por eso
-// llega minimizar/maximizar/redimensionar gratis, de la barra del propio
-// sistema operativo, sin escribir un solo botón para ello.  `ApplicationWindow`
-// y no `Window` a secas porque el diálogo de «hay cambios sin guardar» es un
-// `Dialog`, y un `Dialog` necesita el `Overlay` que sólo trae `ApplicationWindow`
-// —con `Window` a secas se dibuja sin fondo oscurecido y sin bloquear el resto.
+// Ventana propia, no una tarjeta flotando encima de la principal, sin el marco
+// del sistema: minimizar, maximizar y redimensionar vienen de `VentanaSinMarco`,
+// que es un `ApplicationWindow` —no un `Window` a secas— porque el diálogo de
+// «hay cambios sin guardar» es un `Dialog`, y un `Dialog` necesita el `Overlay`
+// que sólo trae `ApplicationWindow` —con `Window` a secas se dibuja sin fondo
+// oscurecido y sin bloquear el resto.
 //
 // Varios archivos a la vez, en pestañas —cada una con su propio `EditorPane`
 // (ver ese archivo): su propio documento, su propio deshacer, su propio
@@ -23,70 +23,10 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import chimera 1.0
 
-ApplicationWindow {
+// La barra de título es la propia (`titleBar`): junta en una sola fila de
+// 30 px lo que antes eran dos —título de Windows y botones—.
+VentanaSinMarco {
     id: root
-
-    // Ventana independiente, no «propiedad» de la de Análisis (donde está
-    // declarada). Siendo transitoria, Windows la escondía al minimizar la
-    // principal al elegir CODE y quedaban dos ventanas a medias.
-    transientParent: null
-    // Sin la barra de título del sistema: la propia (`titleBar`) junta en
-    // una sola fila de 30 px lo que antes eran dos —título de Windows y
-    // botones—. Maximizada respeta la barra de tareas (comprobado, Qt 6.10).
-    flags: Qt.Window | Qt.FramelessWindowHint
-
-    // ── maximizar a mano ─────────────────────────────────────────────────────
-    // El maximizado nativo sobre una ventana sin marco falla en Qt 6.10
-    // (probado aparte): queda 24 px desplazada, pisando la barra de tareas, y
-    // restaurar no vuelve a ningún tamaño. Aquí «maximizar» es ocupar el área
-    // útil de la pantalla y «restaurar», volver a la geometría guardada.
-    property bool _maximized: false
-    property rect _normalGeometry: Qt.rect(0, 0, 0, 0)
-    //: También cuenta el maximizado nativo, el que hace Windows al acoplar.
-    readonly property bool _isMaximized: root._maximized || root.visibility === Window.Maximized
-
-    function _maximize() {
-        if (!root._maximized && root.visible)
-            root._normalGeometry = Qt.rect(root.x, root.y, root.width, root.height);
-        var area = app.screenWorkArea(root.x + root.width / 2, root.y + root.height / 2);
-        root._maximized = true;
-        root.x = area.x;
-        root.y = area.y;
-        root.width = area.width;
-        root.height = area.height;
-    }
-
-    function _restore() {
-        if (root.visibility === Window.Maximized) { root.showNormal(); return; }
-        root._maximized = false;
-        var area = app.screenWorkArea(root.x + root.width / 2, root.y + root.height / 2);
-        var g = root._normalGeometry;
-        // Sin tamaño guardado —nació maximizada— o uno que no cabe: 80 %, centrada.
-        if (g.width < root.minimumWidth || g.width > area.width || g.height > area.height) {
-            var w = Math.round(area.width * 0.8), h = Math.round(area.height * 0.8);
-            g = Qt.rect(area.x + Math.round((area.width - w) / 2),
-                        area.y + Math.round((area.height - h) / 2), w, h);
-        }
-        root.x = g.x;
-        root.y = g.y;
-        root.width = g.width;
-        root.height = g.height;
-    }
-
-    function _toggleMaximized() {
-        if (root._isMaximized) root._restore();
-        else root._maximize();
-    }
-
-    // Arrastrar la barra con la ventana maximizada la restaura bajo el cursor
-    // —el mismo punto relativo de la barra—, como hace Windows.
-    function _restoreForDrag(pointerX) {
-        var ratio = pointerX / Math.max(1, root.width);
-        var globalX = root.x + pointerX;
-        root._restore();
-        root.x = Math.round(globalX - root.width * ratio);
-        root.y = app.screenWorkArea(globalX, root.y + 1).y;
-    }
 
     // Mostrar la ventana: maximizada la primera vez (y si estaba oculta);
     // si ya está a la vista, se respeta el tamaño que le haya dado el usuario.
@@ -349,142 +289,10 @@ ApplicationWindow {
         }
     }
 
-    //: Una tecla dibujada como tecla: «Ctrl», «Mayús», «F»… (ver la bienvenida).
-    component Tecla: Rectangle {
-        property string texto: ""
-        implicitWidth: teclaTexto.implicitWidth + 10
-        implicitHeight: 18
-        radius: 4
-        color: theme.surface
-        border.width: 1
-        border.color: theme.border_strong
-        Text {
-            id: teclaTexto
-            anchors.centerIn: parent
-            text: parent.texto
-            color: theme.ink_dim
-            font.pixelSize: theme.tiny
-            font.family: theme.mono
-        }
-    }
-
-    //: Un atajo entero: sus teclas separadas, «Ctrl+Mayús+F» → [Ctrl][Mayús][F].
-    component Atajo: Row {
-        property string secuencia: ""
-        spacing: 3
-        Repeater {
-            model: parent.secuencia ? parent.secuencia.split(/\+(?!$)|\s+/).filter(function(s) { return s !== ""; }) : []
-            delegate: Tecla { required property var modelData; texto: modelData }
-        }
-    }
-
-    //: Una fila de la bienvenida: icono, qué hace, un detalle y su atajo.
-    component AccionBienvenida: Rectangle {
-        id: accion
-        property string iconName: ""
-        property string texto: ""
-        property string detalle: ""
-        property string atajo: ""
-        signal clicked()
-        implicitHeight: 32
-        radius: 6
-        color: accionMouse.containsMouse ? theme.raised : "transparent"
-        Behavior on color { ColorAnimation { duration: theme.fast } }
-        Icon {
-            id: accionIcono
-            x: 10
-            anchors.verticalCenter: parent.verticalCenter
-            name: accion.iconName
-            size: 14
-            tint: accionMouse.containsMouse ? theme.accent : theme.ink_dim
-        }
-        Text {
-            id: accionTexto
-            anchors.left: accionIcono.right
-            anchors.leftMargin: 10
-            anchors.verticalCenter: parent.verticalCenter
-            text: accion.texto
-            color: accionMouse.containsMouse ? theme.ink : theme.ink_dim
-            font.pixelSize: theme.body
-            font.family: theme.ui
-        }
-        Text {
-            anchors.left: accionTexto.right
-            anchors.leftMargin: 8
-            anchors.right: accionAtajo.left
-            anchors.rightMargin: 10
-            anchors.verticalCenter: parent.verticalCenter
-            text: accion.detalle
-            elide: Text.ElideMiddle
-            color: theme.ink_faint
-            font.pixelSize: theme.small
-            font.family: theme.ui
-        }
-        Atajo {
-            id: accionAtajo
-            anchors.right: parent.right
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            secuencia: accion.atajo
-        }
-        MouseArea {
-            id: accionMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: accion.clicked()
-        }
-    }
-
-    //: El rótulo de un grupo de la bienvenida.
-    component Seccion: Text {
-        color: theme.ink_faint
-        font.pixelSize: theme.tiny
-        font.family: theme.ui
-        font.weight: Font.DemiBold
-        font.letterSpacing: 1.2
-        bottomPadding: 4
-    }
-
     //: Entrada de los menús de la barra de título; `hint` es el atajo que se
     //: escribe a la derecha (ver `ThemedMenu`).
     component MenuAction: Action {
         property string hint: ""
-    }
-
-    //: Minimizar, maximizar y cerrar, al tamaño de los de Windows.
-    component WindowButton: Rectangle {
-        id: winButton
-        property string iconName: ""
-        property bool closeButton: false
-        property string tip: ""
-        signal clicked()
-        width: 42
-        height: root._titleHeight
-        color: winMouse.containsMouse
-               ? (winButton.closeButton ? theme.danger : theme.raised) : "transparent"
-        Behavior on color { ColorAnimation { duration: theme.fast } }
-        Icon {
-            anchors.centerIn: parent
-            name: winButton.iconName
-            size: 14
-            tint: winMouse.containsMouse ? theme.ink : theme.ink_dim
-        }
-        MouseArea {
-            id: winMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            onClicked: winButton.clicked()
-        }
-        ToolTip.visible: winMouse.containsMouse && winButton.tip !== ""
-        ToolTip.delay: 700
-        ToolTip.text: winButton.tip
-    }
-
-    //: Sin marco del sistema tampoco hay bordes con los que redimensionar.
-    component ResizeEdge: MouseArea {
-        property int edges: 0
-        onPressed: root.startSystemResize(edges)
     }
 
     property bool sidebarOpen: true
@@ -783,9 +591,44 @@ ApplicationWindow {
     function continuarOEjecutar() {
         if (depuracion.estado === "pausa") depuracion.orden("seguir");
         else if (root.depurando) return;
+        // En un .sql, F5 lo ejecuta en Chimera DB (como en su editor).
+        else if (root._esSql) root.ejecutarSqlEnDb("todo");
         // Fuera de un archivo de Python, F5 ejecuta el proyecto (TradingTuff, un .sln, npm…).
         else if (!root._esPython) root.ejecutarProyecto();
         else root.ejecutarPython("depurar");
+    }
+
+    // ── un .sql, en Chimera DB (ver `ui/sql_en_db.py`) ─────────────────────
+    // CODE no abre bases: manda el texto a DB, que lo ejecuta contra la base elegida para
+    // ESE archivo (se pregunta la primera vez) con todo lo suyo. Ctrl+Intro, la sentencia
+    // del cursor; Ctrl+Mayús+Intro o F5, lo elegido o el archivo entero.
+    SqlEnDb { id: sqlEnDb }
+    readonly property bool _esSql: /\.sql$/i.test(root.path)
+    readonly property var _destinoSql: {
+        sqlEnDb.revision; root.currentIndex; root.path;
+        var pane = root._activePane();
+        return root._esSql && pane && !pane.untitled ? sqlEnDb.elegido(pane.diskPath) : ({});
+    }
+    function ejecutarSqlEnDb(modo) {
+        var pane = root._activePane();
+        if (!pane || pane.untitled || !/\.sql$/i.test(pane.path)) {
+            root.flash("Guárdalo como .sql para ejecutarlo en Chimera DB");
+            return;
+        }
+        var destino = sqlEnDb.elegido(pane.diskPath);
+        if (!destino.tipo) { root.elegirBaseSql(modo); return; }
+        var s = pane.cursorYSeleccion();
+        var ok = sqlEnDb.ejecutar(pane.diskPath, destino, pane.text, s.cursor, s.desde, s.hasta, modo);
+        root.flash(!ok ? "No se pudo abrir Chimera DB"
+                   : (modo === "actual" ? "La sentencia del cursor, en Chimera DB · " : "En Chimera DB · ") + destino.nombre);
+    }
+    //: Contra qué base va este .sql; con `luego` («actual»/«todo»), se ejecuta al elegirla.
+    function elegirBaseSql(luego) {
+        var pane = root._activePane();
+        if (!pane || pane.untitled) return;
+        destinoSqlPopup.abrir(pane.diskPath,
+                              sqlEnDb.destinos(pane.diskPath, root._nothingOpen ? "" : root._openFolderPath()),
+                              root._destinoSql.clave || "", luego || "");
     }
 
     // ── compilar y ejecutar el proyecto (ver `ui/tareas.py`) ──────────────
@@ -1228,6 +1071,8 @@ ApplicationWindow {
     Shortcut { sequences: root.atajo("cursor.apariciones"); onActivated: { var p = root._paneEditable(); if (p) p.cursorsAtOccurrences(); } }
     Shortcut { sequences: root.atajo("buscar.reemplazarProyecto"); onActivated: root.openReplace() }
     Shortcut { sequences: root.atajo("ejecutar.depurar"); onActivated: root.continuarOEjecutar() }
+    Shortcut { sequences: root.atajo("sql.actual"); enabled: root._esSql; onActivated: root.ejecutarSqlEnDb("actual") }
+    Shortcut { sequences: root.atajo("sql.todo"); enabled: root._esSql; onActivated: root.ejecutarSqlEnDb("todo") }
     Shortcut { sequences: root.atajo("ejecutar.seguido"); onActivated: if (!root.depurando) root.ejecutarPython("seguido") }
     Shortcut { sequences: root.atajo("ejecutar.paso"); onActivated: root.pasoOSobre() }
     Shortcut { sequences: root.atajo("ejecutar.entrar"); onActivated: root.ordenDepuracion("entrar") }
@@ -2167,21 +2012,9 @@ ApplicationWindow {
             Layout.preferredHeight: root._titleHeight
             color: theme.background
 
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+            AsaVentana { ventana: root }
 
-            // Arrastrar mueve la ventana (con el acople a los bordes de
-            // Windows); doble clic maximiza o restaura.
-            DragHandler {
-                target: null
-                onActiveChanged: {
-                    if (!active) return;
-                    if (root._isMaximized) root._restoreForDrag(centroid.position.x);
-                    root.startSystemMove();
-                }
-            }
-            TapHandler {
-                onDoubleTapped: root._toggleMaximized()
-            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
 
             Row {
                 id: titleLeft
@@ -2202,30 +2035,9 @@ ApplicationWindow {
                     mipmap: true
                 }
 
-                MenuBar {
+                BarraMenus {
                     id: titleMenus
                     anchors.verticalCenter: parent.verticalCenter
-                    background: Item {}
-                    delegate: MenuBarItem {
-                        id: menuTitle
-                        implicitHeight: 24
-                        leftPadding: 8
-                        rightPadding: 8
-                        topPadding: 0
-                        bottomPadding: 0
-                        contentItem: Text {
-                            text: menuTitle.text
-                            color: menuTitle.highlighted ? theme.ink : theme.ink_dim
-                            font.pixelSize: theme.body
-                            font.family: theme.ui
-                            verticalAlignment: Text.AlignVCenter
-                            horizontalAlignment: Text.AlignHCenter
-                        }
-                        background: Rectangle {
-                            radius: theme.radius_small
-                            color: menuTitle.highlighted ? theme.raised : "transparent"
-                        }
-                    }
 
                     ThemedMenu {
                         id: fileMenu
@@ -2662,6 +2474,24 @@ ApplicationWindow {
                         }
                         MenuLine {}
                         MenuAction {
+                            text: "SQL en Chimera DB: la sentencia del cursor"
+                            hint: root.textoAtajo("sql.actual")
+                            enabled: root._esSql
+                            onTriggered: root.ejecutarSqlEnDb("actual")
+                        }
+                        MenuAction {
+                            text: "SQL en Chimera DB: lo elegido o todo"
+                            hint: root.textoAtajo("sql.todo")
+                            enabled: root._esSql
+                            onTriggered: root.ejecutarSqlEnDb("todo")
+                        }
+                        MenuAction {
+                            text: "Elegir la base de este archivo…"
+                            enabled: root._esSql
+                            onTriggered: root.elegirBaseSql("")
+                        }
+                        MenuLine {}
+                        MenuAction {
                             text: "Compilar el proyecto"
                             hint: root.textoAtajo("proyecto.compilar")
                             enabled: !root._nothingOpen
@@ -2814,13 +2644,7 @@ ApplicationWindow {
                     }
                 }
 
-                WindowButton { iconName: "win-minimize"; tip: "Minimizar"; onClicked: root.showMinimized() }
-                WindowButton {
-                    iconName: root._isMaximized ? "win-restore" : "win-maximize"
-                    tip: root._isMaximized ? "Restaurar" : "Maximizar"
-                    onClicked: root._toggleMaximized()
-                }
-                WindowButton { iconName: "close"; closeButton: true; tip: "Cerrar"; onClicked: root.close() }
+                BotonesVentana { ventana: root; alto: root._titleHeight }
             }
         }
 
@@ -3647,22 +3471,87 @@ ApplicationWindow {
                             tip: "Ejecutar paso a paso desde la primera línea  (" + root.textoAtajo("ejecutar.paso") + ")"
                             onClicked: root.ejecutarPython("paso")
                         }
+                        // Un .sql: contra qué base (clic para cambiarla) y ejecutarlo en Chimera DB.
+                        Rectangle {
+                            id: baseSql
+                            visible: root._esSql && !root.depurando
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: baseSqlFila.implicitWidth + 16
+                            height: 22
+                            radius: theme.radius_small
+                            color: baseSqlRaton.containsMouse ? theme.raised : "transparent"
+                            border.width: 1
+                            border.color: theme.border
+                            Row {
+                                id: baseSqlFila
+                                anchors.centerIn: parent
+                                spacing: 6
+                                Icon { name: "database"; size: 11; tint: theme.ink_dim; anchors.verticalCenter: parent.verticalCenter }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.min(implicitWidth, 180)
+                                    text: root._destinoSql.nombre || "Elegir base"
+                                    elide: Text.ElideMiddle
+                                    color: root._destinoSql.nombre ? theme.ink : theme.ink_dim
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                }
+                                // Producción: en DB es sólo lectura, y aquí tiene que verse.
+                                Rectangle {
+                                    visible: !!root._destinoSql.produccion
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: prodSqlTexto.implicitWidth + 8
+                                    height: 14
+                                    radius: 2
+                                    color: theme.accent
+                                    Text {
+                                        id: prodSqlTexto
+                                        anchors.centerIn: parent
+                                        text: "PROD"
+                                        color: theme.ink_inverse
+                                        font.pixelSize: 8
+                                        font.family: theme.ui
+                                        font.weight: Font.Bold
+                                    }
+                                }
+                                Icon { name: "chevron-down"; size: 10; tint: theme.ink_faint; anchors.verticalCenter: parent.verticalCenter }
+                            }
+                            MouseArea {
+                                id: baseSqlRaton
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.elegirBaseSql("")
+                            }
+                            ToolTip.visible: baseSqlRaton.containsMouse
+                            ToolTip.delay: 600
+                            ToolTip.text: root._destinoSql.detalle ? root._destinoSql.detalle + " · clic para cambiarla"
+                                                                   : "Contra qué base se ejecuta este archivo en Chimera DB"
+                        }
+                        BarButton {
+                            iconName: "run"
+                            active: true
+                            visible: root._esSql && !root.depurando
+                            tip: "Ejecutar en Chimera DB: lo elegido o todo  (" + root.textoAtajo("sql.todo")
+                                 + " o F5) · la sentencia del cursor: " + root.textoAtajo("sql.actual")
+                            onClicked: root.ejecutarSqlEnDb("todo")
+                        }
                         // Fuera de Python, los comandos del proyecto (si están configurados).
                         BarButton {
                             iconName: "build"
-                            visible: !root._esPython && !root.depurando && root._hayCompilar && root.path !== ""
+                            visible: !root._esPython && !root._esSql && !root.depurando && root._hayCompilar && root.path !== ""
                             tip: "Compilar el proyecto  (" + root.textoAtajo("proyecto.compilar") + ")"
                             onClicked: root.compilarProyecto()
                         }
                         BarButton {
                             iconName: "run"
                             active: true
-                            visible: !root._esPython && !root.depurando && root._hayEjecutar && root.path !== ""
+                            visible: !root._esPython && !root._esSql && !root.depurando && root._hayEjecutar && root.path !== ""
                             tip: "Ejecutar el proyecto  (" + root.textoAtajo("proyecto.ejecutar") + " o F5)"
                             onClicked: root.ejecutarProyecto()
                         }
                         Rectangle {
-                            visible: root._esPython || root.depurando
+                            visible: root._esPython || root._esSql || root.depurando
                                      || (root.path !== "" && (root._hayCompilar || root._hayEjecutar))
                             width: 1
                             height: 14
@@ -3734,7 +3623,7 @@ ApplicationWindow {
                             id: filaDependientes
                             spacing: 5
                             Icon {
-                                name: "graph"
+                                name: "quimera"
                                 size: 10
                                 tint: dependientesMouse.containsMouse ? theme.ink : theme.ink_faint
                                 anchors.verticalCenter: parent.verticalCenter
@@ -4014,7 +3903,7 @@ ApplicationWindow {
                                         Layout.preferredWidth: 1
                                         Layout.alignment: Qt.AlignTop
                                         spacing: 2
-                                        Seccion { text: "EMPEZAR" }
+                                        RotuloSeccion { text: "EMPEZAR" }
                                         AccionBienvenida {
                                             Layout.fillWidth: true
                                             iconName: "folder"
@@ -4059,13 +3948,13 @@ ApplicationWindow {
                                         Layout.preferredWidth: 1
                                         Layout.alignment: Qt.AlignTop
                                         spacing: 2
-                                        Seccion { text: "RECIENTES" }
+                                        RotuloSeccion { text: "RECIENTES" }
                                         Repeater {
                                             model: bienvenida.recientes
                                             delegate: AccionBienvenida {
                                                 required property var modelData
                                                 Layout.fillWidth: true
-                                                iconName: modelData.kind === "project" ? "graph" : "folder"
+                                                iconName: modelData.kind === "project" ? "quimera" : "folder"
                                                 texto: modelData.kind === "project" ? modelData.value
                                                        : modelData.value.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
                                                 detalle: modelData.kind === "project" ? "proyecto" : modelData.value
@@ -4078,7 +3967,7 @@ ApplicationWindow {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 6
-                                    Seccion { text: "ATAJOS QUE AHORRAN TIEMPO" }
+                                    RotuloSeccion { text: "ATAJOS QUE AHORRAN TIEMPO" }
                                     Flow {
                                         Layout.fillWidth: true
                                         spacing: 8
@@ -4801,7 +4690,7 @@ ApplicationWindow {
                         font.family: theme.ui
                     }
 
-                    Seccion {
+                    RotuloSeccion {
                         visible: depuracion.variables.length > 0
                         text: "VARIABLES" + (depuracion.funcion && depuracion.funcion !== "<module>"
                                              ? "  ·  en " + depuracion.funcion + "()" : "")
@@ -4863,7 +4752,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                     }
 
-                    Seccion {
+                    RotuloSeccion {
                         visible: depuracion.pila.length > 1
                         text: "LLAMADAS"
                     }
@@ -4899,7 +4788,7 @@ ApplicationWindow {
                         }
                     }
 
-                    Seccion { text: "PUNTOS DE PARADA" }
+                    RotuloSeccion { text: "PUNTOS DE PARADA" }
                     Text {
                         visible: root._listaPuntos.length === 0
                         Layout.fillWidth: true
@@ -5653,6 +5542,17 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    DestinoSqlPopup {
+        id: destinoSqlPopup
+        onElegido: function(destino, luego) {
+            var elegido = sqlEnDb.elegir(destinoSqlPopup.ruta, destino);
+            if (!elegido.tipo) { root.flash("Ese archivo no es una base SQLite"); return; }
+            if (luego) root.ejecutarSqlEnDb(luego);
+            else root.flash("Este archivo se ejecutará contra " + elegido.nombre);
+        }
+        onAbrirDb: ipc.send("db", { cmd: "focus", aviso: "Las conexiones nuevas se crean con «+» en el árbol" })
     }
 
     TareasPopup {
@@ -6465,28 +6365,5 @@ ApplicationWindow {
             font.pixelSize: theme.small
             font.family: theme.ui
         }
-    }
-
-    // Bordes para redimensionar y un marco de 1 px, sólo con la ventana sin
-    // maximizar: sin marco del sistema no habría ni lo uno ni lo otro.
-    Item {
-        anchors.fill: parent
-        z: 100000
-        visible: root.visibility === Window.Windowed && !root._maximized
-
-        Rectangle {
-            anchors.fill: parent
-            color: "transparent"
-            border.width: 1
-            border.color: theme.border_strong
-        }
-        ResizeEdge { edges: Qt.LeftEdge; cursorShape: Qt.SizeHorCursor; x: 0; y: 8; width: 5; height: parent.height - 16 }
-        ResizeEdge { edges: Qt.RightEdge; cursorShape: Qt.SizeHorCursor; x: parent.width - 5; y: 8; width: 5; height: parent.height - 16 }
-        ResizeEdge { edges: Qt.TopEdge; cursorShape: Qt.SizeVerCursor; x: 8; y: 0; width: parent.width - 16; height: 4 }
-        ResizeEdge { edges: Qt.BottomEdge; cursorShape: Qt.SizeVerCursor; x: 8; y: parent.height - 5; width: parent.width - 16; height: 5 }
-        ResizeEdge { edges: Qt.TopEdge | Qt.LeftEdge; cursorShape: Qt.SizeFDiagCursor; x: 0; y: 0; width: 8; height: 8 }
-        ResizeEdge { edges: Qt.TopEdge | Qt.RightEdge; cursorShape: Qt.SizeBDiagCursor; x: parent.width - 8; y: 0; width: 8; height: 8 }
-        ResizeEdge { edges: Qt.BottomEdge | Qt.LeftEdge; cursorShape: Qt.SizeBDiagCursor; x: 0; y: parent.height - 8; width: 8; height: 8 }
-        ResizeEdge { edges: Qt.BottomEdge | Qt.RightEdge; cursorShape: Qt.SizeFDiagCursor; x: parent.width - 8; y: parent.height - 8; width: 8; height: 8 }
     }
 }

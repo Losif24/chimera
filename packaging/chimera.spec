@@ -1,13 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
-# chimera.spec — tres .exe sobre una sola carpeta (dist\Chimera).
+# chimera.spec — un .exe por app sobre una sola carpeta (dist\Chimera).
 #
 #   Chimera.exe          el launcher
 #   ChimeraCode.exe      CODE
 #   ChimeraAnalisis.exe  ANÁLISIS
 #
-# Los tres son el mismo programa: `chimera.py` mira el nombre del .exe y abre
-# su ventana. Comparten `_internal` (Qt, Python, QML), así que el tercero cuesta
-# unos pocos MB y no otros 300. Se construye con `commands\build.bat`.
+# Todos son el mismo programa: `chimera.py` mira el nombre del .exe y abre su
+# ventana. Comparten `_internal` (Qt, Python, QML), así que cada uno más cuesta
+# unos pocos MB y no otros 300. La lista sale de `apps.py`: una app nueva no
+# se toca aquí. Se construye con `commands\build.bat`.
+import importlib.util
 import os
 import re
 
@@ -28,6 +30,12 @@ os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [os.path.dirname(ROOT), 
 with open(os.path.join(ROOT, "__init__.py"), encoding="utf-8") as fh:
     VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', fh.read()).group(1)
 
+# El registro de apps, leído por su ruta (sólo biblioteca estándar).
+_spec_apps = importlib.util.spec_from_file_location("chimera_apps", os.path.join(ROOT, "apps.py"))
+_apps = importlib.util.module_from_spec(_spec_apps)
+_spec_apps.loader.exec_module(_apps)
+APPS = _apps.APPS
+
 import PySide6  # noqa: E402
 import winpty  # noqa: E402
 
@@ -46,14 +54,28 @@ binaries += [(os.path.join(WINPTY, name), "winpty")
              for name in ("conpty.dll", "OpenConsole.exe", "winpty-agent.exe", "winpty.dll")
              if os.path.exists(os.path.join(WINPTY, name))]
 
+# Chimera DB: PostgreSQL (psycopg) y MySQL (PyMySQL). Sin ellos DB se abre pero no conecta a
+# un servidor, así que la compilación se niega. psycopg busca su libpq (y OpenSSL) en
+# «psycopg_binary.libs», al lado de su paquete: ahí se copian.
+try:
+    import psycopg  # noqa: E402,F401  (antes que psycopg_binary: si no, éste se niega a cargarse)
+    import psycopg_binary  # noqa: E402
+    import pymysql  # noqa: E402,F401
+except ImportError as falta:
+    raise SystemExit(f"Falta un driver de Chimera DB ({falta.name}): pip install \"psycopg[binary]\" PyMySQL")
+PSYCOPG_LIBS = os.path.join(os.path.dirname(os.path.dirname(psycopg_binary.__file__)), "psycopg_binary.libs")
+binaries += [(dll, "psycopg_binary.libs") for dll in _glob(PSYCOPG_LIBS, "*.dll")]
+if not _glob(PSYCOPG_LIBS, "libpq*.dll"):
+    raise SystemExit(f"No encuentro la libpq de psycopg en {PSYCOPG_LIBS}.")
+
 datas = [
     (os.path.join(ROOT, "ui", "qml"), "chimera/ui/qml"),
     (os.path.join(ROOT, "resources", "icons"), "chimera/resources/icons"),
     # Se ejecuta con el Python del usuario: va como archivo, no dentro del .exe.
     (os.path.join(ROOT, "resources", "depurador"), "chimera/resources/depurador"),
 ]
-for name in ("Chimera.ico", "ChimeraCode.ico", "ChimeraAnalisis.ico", "chimera-sello.png",
-             "chimera-code.png", "chimera-analisis.png", "chimera-portada.mp4", "chimera-portada.png"):
+for name in [app.icono for app in APPS] + [app.imagen for app in APPS] + ["chimera-portada.mp4",
+                                                                        "chimera-portada.png"]:
     datas.append((os.path.join(ICON, name), "chimera/icon"))
 
 # Módulos de Qt que el programa no usa y PyInstaller arrastra igual al copiar
@@ -72,7 +94,10 @@ HIDDEN = sorted(set(collect_submodules("chimera", filter=lambda name: ".pruebas"
     "chimera.ui.app", "chimera.ui.bridge", "chimera.ui.ipc", "chimera.ui.updater",
     "chimera.ui.launcher_bridge", "chimera.ui.terminal", "chimera.ui.terminal_suggest",
     "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtNetwork", "PySide6.QtMultimedia", "PySide6.QtSvg",
-})
+    # psycopg elige su parte en C al vuelo (import dinámico): hay que nombrarla.
+    "psycopg_binary", "psycopg_binary.pq", "psycopg_binary._psycopg", "psycopg_binary._uuid",
+    "psycopg_binary.version",
+} | set(collect_submodules("psycopg")) | set(collect_submodules("pymysql")))
 if len(HIDDEN) < 40:
     raise SystemExit(f"collect_submodules sólo vio {len(HIDDEN)} módulos: el paquete no está en el camino.")
 
@@ -145,14 +170,10 @@ def _exe(name, icon, product, description):
     )
 
 
-launcher = _exe("Chimera", "Chimera.ico", "Chimera", "Chimera — launcher")
-code = _exe("ChimeraCode", "ChimeraCode.ico", "Chimera CODE", "Chimera CODE — editor")
-analysis = _exe("ChimeraAnalisis", "ChimeraAnalisis.ico", "Chimera ANÁLISIS", "Chimera ANÁLISIS — grafo")
+exes = [_exe(app.exe, app.icono, app.titulo, app.descripcion) for app in APPS]
 
 coll = COLLECT(
-    launcher,
-    code,
-    analysis,
+    *exes,
     a.binaries,
     a.datas,
     strip=False,

@@ -657,6 +657,10 @@ Item {
         if (pane.comparando) { pane.refreshGit(); if (pane.comparacion.modo !== "commit") pane._pedirComparacion(); }
     }
     function focusEditor() { editor.forceActiveFocus(); }
+    //: El cursor y lo elegido, en posiciones de `text` (para mandar un .sql a Chimera DB).
+    function cursorYSeleccion() {
+        return { cursor: editor.cursorPosition, desde: editor.selectionStart, hasta: editor.selectionEnd };
+    }
     //: Si el teclado está en el texto de esta pestaña (el panel es un `Item`, no un `FocusScope`).
     readonly property bool conFoco: editor.activeFocus
 

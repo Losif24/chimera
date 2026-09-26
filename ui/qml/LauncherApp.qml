@@ -19,7 +19,7 @@ ApplicationWindow {
     // Centrado en el área útil (sin la barra de tareas) de la pantalla donde
     // está el ratón. `Screen.desktopAvailable*` suma todos los monitores y,
     // sin x/y, Windows lo dejaba arriba a la izquierda.
-    readonly property var _area: app.workArea()
+    readonly property var _area: pantallas.areaDelRaton()
     width: Math.min(1280, _area.width - 40)
     height: Math.min(760, _area.height - 40)
     x: _area.x + Math.round((_area.width - width) / 2)
@@ -33,7 +33,8 @@ ApplicationWindow {
 
     readonly property string display: "Bahnschrift"
     property string page: "home"
-    property string selectedApp: app.pref("selectedApp") === "analysis" ? "analysis" : "code"
+    //: La pestaña de app del inicio; una guardada que ya no existe vuelve a la primera.
+    property string selectedApp: app.apps.indexOf(app.pref("selectedApp")) >= 0 ? app.pref("selectedApp") : app.apps[0]
     onSelectedAppChanged: {
         app.setPref("selectedApp", win.selectedApp);
         heroFade.restart();
@@ -47,7 +48,9 @@ ApplicationWindow {
                          + "grafo que se recorre a golpe de clic.",
             features: ["Grafo de dependencias", "Ciclos e impacto", "Informes copiables"],
             accent: "#C9A45C", deep: "#261D0E", icon: appIcons.analysis,
-            secondary: "Añadir proyecto…"
+            secondary: "Añadir proyecto…",
+            continuar: "TUS PROYECTOS",
+            vacio: "Aún no hay proyectos. Pulsa «Añadir proyecto…» para indexar el primero."
         },
         code: {
             id: "code", name: "CODE", tagline: "Edita con contexto",
@@ -56,7 +59,21 @@ ApplicationWindow {
                          + "Ejecuta tu Python y, si falla, te explica por qué.",
             features: ["Ejecutar y depurar Python", "Git y reemplazar en el proyecto", "Terminal con autocompletado"],
             accent: "#D4703F", deep: "#2B130A", icon: appIcons.code,
-            secondary: "Abrir carpeta…"
+            secondary: "Abrir carpeta…",
+            continuar: "CONTINUAR EN CODE",
+            vacio: "Aún no has abierto nada en CODE. Pulsa ABRIR o «Abrir carpeta…»."
+        },
+        // Sin color propio: el pergamino de su sello (la marca es blanco y negro).
+        db: {
+            id: "db", name: "DB", tagline: "Tus bases de datos, por dentro",
+            description: "Abre bases SQLite o conéctate a PostgreSQL y MySQL, o trae las de XAMPP a su "
+                         + "propio servidor sin abrir XAMPP: recorre sus tablas, edita sus datos viendo el SQL "
+                         + "antes de guardar y consúltalas con un editor que completa nombres.",
+            features: ["SQLite, PostgreSQL y MySQL", "Servidor propio: XAMPP sin XAMPP", "Edición revisada antes de guardar"],
+            accent: "#E2DED6", deep: "#1C1A17", icon: appIcons.db,
+            secondary: "Abrir base de datos…",
+            continuar: "BASES RECIENTES",
+            vacio: "Aún no has abierto ninguna base. Pulsa «Abrir base de datos…»."
         }
     })
     readonly property var current: win.apps[win.selectedApp]
@@ -66,9 +83,25 @@ ApplicationWindow {
 
     property var projectList: app.projects()
     property var recentList: app.recentCode()
+    property var recentDbList: app.recentDb()
     function refreshLibrary() {
         win.projectList = app.projects();
         win.recentList = app.recentCode();
+        win.recentDbList = app.recentDb();
+    }
+
+    //: El botón de al lado de ABRIR: cada app el suyo.
+    function accionSecundaria(rol) {
+        if (rol === "code") folderDialog.open();
+        else if (rol === "db") baseDialog.open();
+        else win.openApp("analysis", { cmd: "addProject" });
+    }
+
+    //: Las tarjetas de «Continuar» de cada app.
+    function tarjetasDe(rol) {
+        if (rol === "code") return win.recentList;
+        if (rol === "db") return win.recentDbList;
+        return win.projectList.slice(0, 10);
     }
     onActiveChanged: if (active) refreshLibrary()
 
@@ -277,7 +310,7 @@ ApplicationWindow {
         onTriggered: {
             ticks++;
             if (!app.anyAppRunning()) { stop(); win._runInstaller(); }
-            else if (ticks > 120) { stop(); win.notify("Guarda y cierra CODE y ANÁLISIS para actualizar."); }
+            else if (ticks > 120) { stop(); win.notify("Guarda y cierra las apps abiertas para actualizar."); }
         }
     }
 
@@ -553,7 +586,7 @@ ApplicationWindow {
                     }
 
                     Repeater {
-                        model: ["code", "analysis"]
+                        model: app.apps
                         delegate: Rectangle {
                             id: tile
                             required property string modelData
@@ -886,10 +919,7 @@ ApplicationWindow {
                                     }
                                     ActionButton {
                                         label: win.current.secondary
-                                        onClicked: {
-                                            if (win.selectedApp === "code") folderDialog.open();
-                                            else win.openApp("analysis", { cmd: "addProject" });
-                                        }
+                                        onClicked: win.accionSecundaria(win.selectedApp)
                                     }
                                     // La carga: el sello de la app gira mientras arranca.
                                     Image {
@@ -923,7 +953,7 @@ ApplicationWindow {
                             spacing: 8
                             RowLayout {
                                 Layout.fillWidth: true
-                                SectionTitle { text: win.selectedApp === "code" ? "CONTINUAR EN CODE" : "TUS PROYECTOS"; font.pixelSize: 11; font.letterSpacing: 1.6 }
+                                SectionTitle { text: win.current.continuar; font.pixelSize: 11; font.letterSpacing: 1.6 }
                                 Item { Layout.fillWidth: true }
                                 Text {
                                     text: "Ver biblioteca  ›"
@@ -942,12 +972,13 @@ ApplicationWindow {
                                 spacing: 8
                                 clip: true
                                 boundsBehavior: Flickable.StopAtBounds
-                                model: win.selectedApp === "code" ? win.recentList : win.projectList.slice(0, 10)
+                                model: win.tarjetasDe(win.selectedApp)
                                 ScrollBar.horizontal: ThinScrollBar { visible: size < 1.0 }
                                 delegate: Rectangle {
                                     id: card
                                     required property var modelData
-                                    readonly property bool isCode: win.selectedApp === "code"
+                                    //: De qué app es la tarjeta: cambia su rótulo, sus textos y qué abre.
+                                    readonly property string rol: win.selectedApp
                                     //: Medida con la letra del rótulo; el espaciado entre letras se suma
                                     //: aparte (FontMetrics no lo cuenta) para no quedarse corto.
                                     FontMetrics {
@@ -993,8 +1024,9 @@ ApplicationWindow {
                                             id: lenguajesCard
                                             width: parent.width
                                             elide: Text.ElideRight
-                                            text: card.isCode ? (card.modelData.kind === "project" ? "PROYECTO" : "CARPETA")
-                                                              : card.lenguajesQueCaben(card.modelData.languages || [], width)
+                                            text: card.rol === "code" ? (card.modelData.kind === "project" ? "PROYECTO" : "CARPETA")
+                                                  : card.rol === "db" ? String(card.modelData.motorNombre || card.modelData.motor || "").toUpperCase()
+                                                  : card.lenguajesQueCaben(card.modelData.languages || [], width)
                                             color: win.current.accent
                                             font.family: win.display
                                             font.pixelSize: 8
@@ -1003,7 +1035,8 @@ ApplicationWindow {
                                         }
                                         Text {
                                             width: parent.width
-                                            text: card.isCode ? card.modelData.title : card.modelData.name
+                                            text: card.rol === "code" ? card.modelData.title
+                                                  : card.rol === "db" ? card.modelData.nombre : card.modelData.name
                                             color: "#FFFFFF"
                                             font.family: theme.ui
                                             font.pixelSize: 12
@@ -1012,8 +1045,10 @@ ApplicationWindow {
                                         }
                                         Text {
                                             width: parent.width
-                                            text: card.isCode ? card.modelData.subtitle
-                                                              : card.modelData.files + " archivos · " + Number(card.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
+                                            text: card.rol === "code" ? card.modelData.subtitle
+                                                  : card.rol === "db" ? (card.modelData.conexion ? card.modelData.detalle
+                                                                                                 : app.rutaNativa(card.modelData.carpeta || ""))
+                                                  : card.modelData.files + " archivos · " + Number(card.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
                                             color: "#9A9080"
                                             font.family: theme.ui
                                             font.pixelSize: 10
@@ -1026,11 +1061,14 @@ ApplicationWindow {
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
                                         //: Con «+N», los que no cupieron se leen al pasar por encima.
-                                        ToolTip.visible: containsMouse && !card.isCode && lenguajesCard.text.indexOf("+") >= 0
+                                        ToolTip.visible: containsMouse && card.rol === "analysis" && lenguajesCard.text.indexOf("+") >= 0
                                         ToolTip.delay: 500
                                         ToolTip.text: (card.modelData.languages || []).join(" · ")
                                         onClicked: {
-                                            if (!card.isCode) win.openApp("analysis", { cmd: "openProject", name: card.modelData.name });
+                                            // Una conexión (a un servidor o del servidor de Chimera) se conecta; un archivo se abre.
+                                            if (card.rol === "db" && card.modelData.conexion) win.openApp("db", { cmd: "conectar", id: card.modelData.id });
+                                            else if (card.rol === "db") win.openApp("db", { cmd: "abrirBase", path: card.modelData.ruta });
+                                            else if (card.rol === "analysis") win.openApp("analysis", { cmd: "openProject", name: card.modelData.name });
                                             else if (card.modelData.kind === "project") win.openApp("code", { cmd: "openProject", name: card.modelData.value });
                                             else win.openApp("code", { cmd: "openFolder", folder: card.modelData.value });
                                         }
@@ -1039,8 +1077,7 @@ ApplicationWindow {
                             }
                             Text {
                                 visible: continueList.count === 0
-                                text: win.selectedApp === "code" ? "Aún no has abierto nada en CODE. Pulsa ABRIR o «Abrir carpeta…»."
-                                                                 : "Aún no hay proyectos. Pulsa «Añadir proyecto…» para indexar el primero."
+                                text: win.current.vacio
                                 color: "#7C7264"
                                 font.family: theme.ui
                                 font.pixelSize: 11
@@ -1945,7 +1982,14 @@ ApplicationWindow {
         onAccepted: win.openApp("code", { cmd: "openFolder", folder: app.localPath(selectedFolder.toString()) })
     }
 
-    // Antes de instalar: CODE y ANÁLISIS se cierran (CODE pregunta si hay
+    FileDialog {
+        id: baseDialog
+        title: "Abrir base de datos en DB"
+        nameFilters: ["Bases de datos (" + app.extensionesDb().join(" ") + ")", "Todos los archivos (*)"]
+        onAccepted: win.openApp("db", { cmd: "abrirBase", path: app.localPath(selectedFile.toString()) })
+    }
+
+    // Antes de instalar: las apps se cierran (CODE pregunta si hay
     // cambios sin guardar) y el instalador sólo arranca cuando ya no corren.
     Popup {
         id: installDialog
@@ -1977,7 +2021,7 @@ ApplicationWindow {
                         app.closeApps();
                         installWait.ticks = 0;
                         installWait.start();
-                        win.notify("Esperando a que se cierren CODE y ANÁLISIS…");
+                        win.notify("Esperando a que se cierren las apps abiertas…");
                     }
                 }
             }
@@ -2225,6 +2269,16 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "Return"; enabled: win.page === "home"; onActivated: win.openApp(win.selectedApp) }
-    Shortcut { sequence: "Ctrl+1"; onActivated: { win.selectedApp = "code"; win.page = "home"; } }
-    Shortcut { sequence: "Ctrl+2"; onActivated: { win.selectedApp = "analysis"; win.page = "home"; } }
+    // Ctrl+1, Ctrl+2…: la app de ese puesto en el carril.
+    Repeater {
+        model: app.apps
+        delegate: Item {
+            required property string modelData
+            required property int index
+            Shortcut {
+                sequence: "Ctrl+" + (index + 1)
+                onActivated: { win.selectedApp = modelData; win.page = "home"; }
+            }
+        }
+    }
 }

@@ -53,7 +53,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RELEASES_REPO = "Losif24/chimera-releases"
 RAMA = "main"
-EXES = ("Chimera.exe", "ChimeraCode.exe", "ChimeraAnalisis.exe")
+
+
+def _registro_de_apps():
+    """`apps.py` leído por su ruta: este script no importa el paquete."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("chimera_apps", ROOT / "apps.py")
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+APPS = _registro_de_apps().APPS
+EXES = tuple(app.exe + ".exe" for app in APPS)
 ISCC_CANDIDATES = (
     Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe",
     Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
@@ -66,16 +78,24 @@ ESCAPARATE = f"https://raw.githubusercontent.com/{RELEASES_REPO}/main/escaparate
 #: De dos en dos, cada fila con imágenes del mismo tamaño (CODE y ANÁLISIS 1600x975,
 #: el launcher 1280x680). Los nombres viejos se quedan: las notas publicadas los usan.
 CAPTURAS = (("code", "CODE · editor con git, plegado y esquema"),
+            ("dividido", "CODE · dos archivos a la vez y selección en columna"),
+            ("avisos", "CODE · avisa al escribir si rompes una regla del proyecto"),
+            ("historia", "CODE · la historia de cada archivo y qué cambió en cada commit"),
+            ("compilar", "CODE · compilar cualquier proyecto y saltar a cada error"),
             ("depurar", "CODE · ejecutar y depurar Python"),
             ("reemplazar", "CODE · buscar y reemplazar en todo el proyecto"),
             ("analisis", "ANÁLISIS · grafo de dependencias"),
+            ("capas", "ANÁLISIS · capas del proyecto: en rojo, lo que va contra la arquitectura"),
+            ("impacto", "ANÁLISIS · qué se rompe si tocas un archivo"),
             ("launcher", "Launcher"),
+            ("novedades", "Launcher · actualizaciones verificadas y vuelta a una versión anterior"),
+            ("biblioteca", "Launcher · biblioteca de proyectos"),
             ("proyecto", "Launcher · explorador de proyectos"))
 CAMBIOS_JSON = ROOT / "packaging" / "escaparate" / "cambios.json"
 
 #: Lo que va dentro del instalador: si cambia algo de aquí, hay versión nueva.
-PROGRAMA = ("chimera.py", "__init__.py", "__main__.py", "entrega_rapida.py", "cli/", "core/", "render/", "report/",
-            "ui/", "icon/", "resources/", "packaging/chimera.spec", "installer/")
+PROGRAMA = ("chimera.py", "__init__.py", "__main__.py", "entrega_rapida.py", "apps.py", "cli/", "core/", "db/",
+            "render/", "report/", "ui/", "icon/", "resources/", "packaging/chimera.spec", "installer/")
 
 #: Lo que sale en las capturas: si cambia, se rehacen antes del commit.
 VISUAL = ("ui/qml/", "render/", "icon/", "ui/highlighter.py", "ui/iconprovider.py",
@@ -91,7 +111,9 @@ AREAS = (
               "ui/qml/components/Terminal", "ui/terminal", "ui/highlighter.py",
               "ui/qml/components/Minimap.qml", "ui/qml/components/ReferencesPanel.qml",
               "ui/qml/components/AtajosDialog.qml", "ui/atajos.py")),
-    ("la comunicación entre apps", ("ui/app.py", "ui/ipc.py", "entrega_rapida.py", "ui/logs.py", "ui/bridge.py",
+    ("DB", ("ui/qml/DbApp.qml", "ui/qml/components/Db", "ui/db_", "db/")),
+    ("la comunicación entre apps", ("ui/app.py", "ui/ipc.py", "entrega_rapida.py", "apps.py", "ui/logs.py",
+                                    "ui/pantallas.py", "ui/bridge.py",
                                     "ui/iconprovider.py", "ui/qml/shaders/")),
     ("ANÁLISIS", ("ui/qml/Main.qml", "ui/qml/components/", "ui/graphitem.py", "render/", "report/",
                   "core/analysis/")),
@@ -520,7 +542,7 @@ def probar_exes() -> None:
     paso("Arrancando cada .exe de prueba")
     malas = ("TypeError", "ReferenceError", "is not a type", "excepción", "No se ha podido cargar",
              "module \"", "Cannot assign")
-    for exe, rol in zip(EXES, ("launcher", "code", "analysis")):
+    for exe, rol in ((app.exe + ".exe", app.rol) for app in APPS):
         home = Path(tempfile.mkdtemp(prefix="chimera_publicar_"))
         env = {**os.environ, "CHIMERA_HOME": str(home), "QT_QPA_PLATFORM": "offscreen",
                "CHIMERA_SMOKE_MS": "4000", "CHIMERA_SIN_RED": "1", "CHIMERA_SIN_RESERVA": "1",

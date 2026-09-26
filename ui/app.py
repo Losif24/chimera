@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import shiboken6
@@ -24,51 +25,50 @@ from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent, QQmlContext
 from PySide6.QtQuick import QQuickWindow
 
 from .. import __version__
+from ..apps import APPS, POR_ROL, VENTANAS
 from ..render.theme import THEME, tema_code
-from . import ipc, logs
+from . import db_bridge, ipc, logs
 from .bridge import ESCALA_ARRANQUE, Bridge, escala_guardada, para_qml
+from .db_bridge import DbBridge
 from .iconprovider import PROVIDER_ID, IconProvider
 from .launcher_bridge import LauncherBridge
+from .pantallas import pantallas
 from .updater import Updater
 
 # Importar el módulo es lo que REGISTRA `GraphItem` como tipo de QML.  Sin esta
 # línea el `import chimera 1.0` de la ventana falla con un mensaje que habla de
 # un módulo que no existe, y no de un import que falta.
+from . import db_grafica  # noqa: F401
 from . import depuracion  # noqa: F401
 from . import edicion  # noqa: F401
 from . import graphitem  # noqa: F401
 from . import highlighter  # noqa: F401
 from . import historia  # noqa: F401
+from . import sql_en_db  # noqa: F401
 from . import terminal  # noqa: F401
 
 QML_DIR = Path(__file__).resolve().parent / "qml"
-MAIN_QML = QML_DIR / "Main.qml"
 
 # Relativo a este archivo y no al directorio de trabajo: así se encuentra
 # igual si se lanza como `python chimera.py gui` desde cualquier sitio o
 # como el .exe empaquetado —en ese caso commands/build.bat lo copia a esta
 # misma ruta relativa dentro del propio paquete, con --add-data.
 ICON_DIR = Path(__file__).resolve().parent.parent / "icon"
-ICON_PATH = ICON_DIR / "Chimera.ico"
+ICON_PATH = ICON_DIR / POR_ROL["launcher"].icono
 #: La identidad: sellos y portada hechos con grabados de dominio público
 #: (ver `packaging/identidad/`).
-BRAND_IMAGE = ICON_DIR / "chimera-sello.png"
-APP_IMAGES = {"code": ICON_DIR / "chimera-code.png", "analysis": ICON_DIR / "chimera-analisis.png"}
+BRAND_IMAGE = ICON_DIR / POR_ROL["launcher"].imagen
+APP_IMAGES = {rol: ICON_DIR / POR_ROL[rol].imagen for rol in VENTANAS}
 #: La portada animada del launcher: bucle de 8 s, color y alfa lado a lado
 #: (ver `ui/qml/shaders/alpha_video.frag`); y la lámina fija de reserva.
 HERO_VIDEO = ICON_DIR / "chimera-portada.mp4"
 HERO_IMAGE = ICON_DIR / "chimera-portada.png"
 
 
-#: La ventana raíz de cada rol (un .exe por rol, ver `ipc.EXE_NAMES`).
-ROLE_QML = {
-    "launcher": QML_DIR / "LauncherApp.qml",
-    "code": QML_DIR / "CodeApp.qml",
-    "analysis": MAIN_QML,
-}
-ROLE_TITLES = {"launcher": "Chimera", "code": "Chimera CODE", "analysis": "Chimera ANÁLISIS"}
-ROLE_ICONS = {"launcher": ICON_PATH, "code": ICON_DIR / "ChimeraCode.ico",
-              "analysis": ICON_DIR / "ChimeraAnalisis.ico"}
+#: La ventana raíz, el nombre y el icono de cada rol (ver `apps.py`).
+ROLE_QML = {app.rol: QML_DIR / app.qml for app in APPS}
+ROLE_TITLES = {app.rol: app.titulo for app in APPS}
+ROLE_ICONS = {app.rol: ICON_DIR / app.icono for app in APPS}
 
 
 class Ventana:
@@ -88,6 +88,11 @@ class Ventana:
             anfitrion.cerrar_todo()
             self.engine = self.root = None
             return
+        # DB: cada base termina su hilo antes que nada, para que no llegue un
+        # resultado a una ventana a medio desmontar.
+        cerrar_bases = getattr(self.bridge, "cerrar_todo", None)
+        if cerrar_bases is not None:
+            cerrar_bases()
         # El motor se desmonta ANTES que el puente: al revés, los enlaces de
         # QML se reevalúan contra un objeto muerto y llenan el registro de
         # «no puedo leer una propiedad de null». Y las ventanas, antes que el
@@ -101,8 +106,10 @@ class Ventana:
         self.engine.clearComponentCache()
         self.engine = None
         self.hub.close()
-        if self.role != "launcher":
-            self.bridge.session.close()
+        # Sólo CODE y ANÁLISIS abren el índice de un proyecto (`Bridge.session`).
+        sesion = getattr(self.bridge, "session", None)
+        if sesion is not None:
+            sesion.close()
 
 
 class CanalVentana(QObject):
@@ -379,6 +386,7 @@ def _contexto_comun(context, role: str, updater: Updater) -> None:
     context.setContextProperty("heroVideo", _file_url(HERO_VIDEO))
     context.setContextProperty("heroImage", _file_url(HERO_IMAGE))
     context.setContextProperty("appIcons", {r: _file_url(path) for r, path in APP_IMAGES.items()})
+    context.setContextProperty("pantallas", pantallas())
 
 
 def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None = None,
@@ -399,6 +407,9 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
     if role == "launcher":
         bridge = LauncherBridge(hub)
         opened = False
+    elif role == "db":
+        bridge = DbBridge()
+        opened = False
     else:
         bridge = Bridge()
         # El reindexado automático lo lleva ANÁLISIS: dos procesos
@@ -409,10 +420,16 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
     _contexto_comun(context, role, updater)
     if role == "analysis":
         bridge.usar_densidad(bridge.uiPref("densidad") or "compacta")
+    if role == "db":
+        # Los colores de CODE (grises, acento blanco): DB es un banco de trabajo
+        # como el editor, no un lienzo como ANÁLISIS; con las medidas de su densidad.
+        bridge.attach_context(context)
+        bridge.poner_tema()
+        context.setContextProperty("servidor", bridge.servidor)
     context.setContextProperty("app", bridge)
     context.setContextProperty("ipc", hub)
     context.setContextProperty("hasProject", opened)
-    if role != "launcher":
+    if role in ("code", "analysis"):
         # Si la última sesión dejó puesto un preset de color, se aplica AQUÍ,
         # antes de cargar: así el primer fotograma ya sale con esos colores en
         # vez de con el ámbar de fábrica un instante.
@@ -446,8 +463,10 @@ def run(project_name: str | None = None, role: str = "analysis",
     QQuickWindow.setTextRenderType(QQuickWindow.NativeTextRendering)
     _set_app_user_model_id(role)
 
-    # El tamaño de ANÁLISIS: Qt sólo lo lee al crear la aplicación, y no se hereda a CODE.
-    escala = escala_guardada() if role == "analysis" and "QT_SCALE_FACTOR" not in os.environ else ""
+    # El tamaño de ANÁLISIS y el de DB: Qt sólo lo lee al crear la aplicación, y no se hereda a CODE.
+    escala = ""
+    if "QT_SCALE_FACTOR" not in os.environ:
+        escala = escala_guardada() if role == "analysis" else db_bridge.escala_guardada() if role == "db" else ""
     if escala and escala != "1":
         os.environ["QT_SCALE_FACTOR"] = escala
     app = QGuiApplication(sys.argv)
@@ -456,6 +475,12 @@ def run(project_name: str | None = None, role: str = "analysis",
         ESCALA_ARRANQUE[0] = escala
     if role == "code":
         return _run_code(app, project_name, message)
+    if os.environ.pop("CHIMERA_REABRIENDO", None):
+        # La ventana de antes se está cerrando (se reabre con otro tamaño): se espera a que
+        # suelte su candado; si no, ésta le pasaría el encargo a ella y se cerraría.
+        limite = time.monotonic() + 15
+        while ipc.is_running(role) and time.monotonic() < limite:
+            time.sleep(0.1)
     # Una sola copia por rol: la segunda le pasa su encargo a la primera.
     hub = ipc.Hub(role, message)
     if not hub.listen():
@@ -529,13 +554,13 @@ def _run_code(app: QGuiApplication, project_name: str | None, message: dict | No
 
 def _set_app_user_model_id(role: str) -> None:
     """Cada rol con su propio botón en la barra de tareas (y su icono), en
-    vez de agruparse los tres bajo el mismo proceso."""
+    vez de agruparse todos bajo el mismo proceso. El mismo ID que lleva su
+    acceso del menú Inicio en el instalador."""
     if sys.platform != "win32":
         return
     try:
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            f"Losif24.Chimera.{role.capitalize()}")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(POR_ROL[role].aumid)
     except (AttributeError, OSError):
         pass
 

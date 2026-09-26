@@ -13,6 +13,7 @@ la línea que se está escribiendo y la carpeta donde está la shell de verdad
     python -m …       paquetes y módulos del proyecto
     python / node …   archivos de ese tipo
     ch-code / ch-an   proyectos de la biblioteca, carpetas y archivos
+    ch-db             bases de datos (.db, .sqlite…) y carpetas
 
 Cada sugerencia trae la línea ENTERA ya reescrita (el panel borra lo tecleado y
 la escribe) y las posiciones que coinciden, para resaltarlas. Sin Qt: se prueba
@@ -28,6 +29,7 @@ import time
 from pathlib import Path
 
 from ..core.store import registry
+from ..db.archivo import EXTENSIONES as EXTENSIONES_DB
 
 #: Carpetas que no se proponen (salvo que se empiece a escribir con un punto).
 IGNORADAS = frozenset({".git", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".venv",
@@ -37,6 +39,7 @@ _ARCHIVOS = {
     "python": (".py", ".pyw"), "python3": (".py", ".pyw"), "py": (".py", ".pyw"), "pythonw": (".py", ".pyw"),
     "node": (".js", ".mjs", ".cjs"), "deno": (".ts", ".js", ".mjs"), "bun": (".ts", ".js", ".mjs"),
     "tsx": (".ts", ".tsx"), "php": (".php",), "ruby": (".rb",), "bash": (".sh",), "sh": (".sh",),
+    "ch-db": EXTENSIONES_DB,
 }
 _CUALQUIERA = frozenset({"ch-code", "code", "notepad", "type", "cat", "gc", "get-content", "more", "less",
                          "start", "explorer", "ii", "invoke-item", "rm", "del", "remove-item", "cp", "copy",

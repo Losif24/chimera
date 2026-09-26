@@ -1,0 +1,718 @@
+"""
+db_bridge.py — lo que ve `DbApp.qml`.
+
+Un puente propio y pequeño, no el de CODE y ANÁLISIS (`Bridge`): DB no abre el
+índice de ningún proyecto, así que no carga nada de eso. La lógica vive en
+`db/` (sin Qt); aquí se abre una `Conexion` (un hilo) por base, se piden las
+cosas y se devuelven a QML por señales, sin esperar nunca en el hilo de la
+ventana.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+
+from ..core.store import registry
+from ..db import (archivo, conexiones, copias, credenciales, destinos, estudio, graficas, historial, recientes,
+                  servidor_propio, servidores_locales, usos)
+from ..db import diagrama as dbdiagrama
+from ..db import panorama as dbpanorama
+from ..db import sql as dbsql
+from ..db.esquema import Esquema
+from ..db.motores.base import ErrorDeBase
+from ..db.motores.sqlite import Sqlite
+from ..render.theme import SINTAXIS_CODE, tema_code
+from . import ipc
+from .bridge import ESCALA_ARRANQUE, _local_path, para_qml
+from .db_modelo import PAGINA, ModeloDatos, texto_de, tipo_de
+from .db_servidor import ServidorPuente
+from .db_trabajo import Conexion, Tareas
+
+
+#: Tamaños de toda la interfaz de DB; Qt los aplica al abrir la ventana (ver `app.run`).
+#: Por debajo del 100 %, Windows dibuja algunas letras con un trazo de menos: para ver más
+#: filas, mejor la densidad compacta (nítida); la escala, para quien la quiera.
+ESCALAS = ("0.8", "0.9", "1", "1.1", "1.25")
+ESCALA_DE_FABRICA = "1"
+#: Alto de las piezas de DB por densidad (los componentes leen `theme.db_…`). Compacta, de fábrica.
+DENSIDADES = {
+    "comoda": {"db_fila": 26, "db_cabecera": 38, "db_barra": 40, "db_pestana": 34, "db_arbol": 26,
+               "db_arbol_base": 34, "db_vista": 26},
+    "compacta": {"db_fila": 22, "db_cabecera": 32, "db_barra": 34, "db_pestana": 30, "db_arbol": 23,
+                 "db_arbol_base": 30, "db_vista": 24},
+}
+
+
+def _prefs_archivo() -> Path:
+    return registry.HOME / "db_prefs.json"
+
+
+def _prefs() -> dict:
+    try:
+        datos = json.loads(_prefs_archivo().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return datos if isinstance(datos, dict) else {}
+
+
+def escala_guardada() -> str:
+    valor = str(_prefs().get("escala", ESCALA_DE_FABRICA))
+    return valor if valor in ESCALAS else ESCALA_DE_FABRICA
+
+
+def _clave(ruta: str) -> str:
+    """Un archivo, por su ruta normalizada; una conexión a un servidor («postgres://…»), tal cual."""
+    return ruta if "://" in ruta else os.path.normcase(os.path.abspath(ruta))
+
+
+def _numero(valor) -> str:
+    return ("%.4f" % float(valor)).rstrip("0").rstrip(".")
+
+
+def _perfil_para_qml(datos: dict) -> dict:
+    """Los valores, como se ven en la rejilla (Decimal, fechas, binarios… no cruzan a QML)."""
+    for c in datos["columnas"]:
+        for campo in ("minimo", "maximo"):
+            c[campo] = "" if c[campo] is None else texto_de(c[campo])
+        c["media"] = "" if c["media"] is None else _numero(c["media"])
+        for r in c["repetidos"]:
+            binario = isinstance(r["valor"], (bytes, bytearray, memoryview))
+            r["tipo"] = tipo_de(r["valor"])
+            r["valor"] = texto_de(r["valor"])
+            if binario:
+                r["filtro"] = ""        # un binario no se escribe bien como literal en todos los motores
+    return datos
+
+
+def _motor_de_servidor(perfil: dict, clave: str):
+    """El motor de un perfil. Se importa aquí: psycopg y PyMySQL sólo se cargan si se usan."""
+    if perfil.get("motor") == "postgres":
+        from ..db.motores.postgres import Postgres
+        return Postgres(perfil, clave)
+    from ..db.motores.mysql import MySql
+    return MySql(perfil, clave)
+
+
+class DbBridge(QObject):
+    #: El esquema de una base (ver `Esquema.a_dict`), o su error.
+    esquemaListo = Signal(str, "QVariantMap")
+    esquemaFallo = Signal(str, str)
+    #: Lo que devolvió cada sentencia de un «ejecutar»: [{tipo, sql, inicio, fin, ms, …}].
+    ejecutado = Signal(int, "QVariantList")
+    aviso = Signal(str)
+    #: «Probar» del diálogo de conexión: (ok, «PostgreSQL 17.6» o el error).
+    pruebaHecha = Signal(bool, str)
+    #: La definición (CREATE …) de una tabla, pedida al abrir su estructura.
+    definicionLista = Signal(str, str, str)
+    #: No se pudo ni conectar (la base ya se soltó): (ruta, el error del servidor).
+    conexionFallida = Signal(str, str)
+    #: Estudiar la base (ver `db/estudio.py` y `db/diagrama.py`); si falla, el dict trae «error».
+    perfilListo = Signal(str, str, "QVariantMap")
+    saludLista = Signal(str, "QVariantMap")
+    diagramaListo = Signal(str, "QVariantMap")
+    #: Una gráfica: (petición, lo que se dibuja o {"error"}); ver `db/graficas.py`.
+    graficaLista = Signal(int, "QVariantMap")
+    #: Dónde se usa una tabla en el código: (petición, ver `db/usos.py:buscar` o {"error"}).
+    usosListos = Signal(int, "QVariantMap")
+    #: Su servidor local está apagado y es el de un XAMPP: (ruta, id, datos). Se ofrece abrir
+    #: su base con el servidor de Chimera (una copia) o, si se prefiere, arrancar el de XAMPP.
+    servidorApagado = Signal(str, str, "QVariantMap")
+    #: Todas las tablas de un vistazo (ver `db/panorama.py`), o {"error"}.
+    panoramaListo = Signal(str, "QVariantMap")
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+        self._conexiones: dict[str, Conexion] = {}
+        self._esquemas: dict[str, dict] = {}
+        self._modelos: list[ModeloDatos] = []
+        self._pruebas: list[Conexion] = []
+        self._peticion = 0
+        self._tareas = Tareas(self)
+        #: Petición → cierto si se canceló (una búsqueda nueva deja la anterior sin terminar).
+        self._busquedas: dict[int, bool] = {}
+        #: Conexiones a las que se les arranca el servidor la próxima vez (lo pidió la ventanita),
+        #: y a las que ya se intentó: si vuelve a fallar, se dice por qué y no se pregunta otra vez.
+        self._arrancar_una_vez: set[str] = set()
+        self._arranque_intentado: set[str] = set()
+        #: Conexiones recién abiertas: van a recientes cuando llega su esquema (si conectan).
+        self._por_anotar: dict[str, dict] = {}
+        #: El servidor propio de Chimera (ver `db/servidor_propio.py`); QML lo ve como `servidor`.
+        self.servidor = ServidorPuente(self)
+
+    # ── conexiones a servidores ─────────────────────────────────────────────
+    @Slot(result="QVariantList")
+    def conexiones(self) -> list:
+        return conexiones.leer()
+
+    @Slot("QVariantMap", str, bool, result="QVariantMap")
+    def guardarConexion(self, datos: dict, clave: str, recordar: bool) -> dict:
+        return conexiones.guardar(dict(datos), clave or None, recordar)
+
+    @Slot(str, str)
+    def recordarClave(self, id_: str, clave: str) -> None:
+        """La contraseña escrita al conectar, al Administrador de credenciales de Windows.
+        Vacía: se recuerda que el servidor no la pide (y no se vuelve a preguntar)."""
+        perfil = conexiones.perfil(id_)
+        if perfil is None:
+            return
+        if clave:
+            credenciales.guardar(id_, perfil["usuario"], clave)
+            if perfil.get("sin_clave"):
+                conexiones.marcar_sin_clave(id_, False)
+        else:
+            conexiones.marcar_sin_clave(id_, True)
+
+    @Slot(str)
+    def borrarConexion(self, id_: str) -> None:
+        perfil = conexiones.perfil(id_)
+        if perfil is not None:
+            self.cerrarBase(perfil["ruta"])
+        conexiones.borrar(id_)
+
+    @Slot("QVariantMap", str)
+    def probarConexion(self, datos: dict, clave: str) -> None:
+        """Conecta, pregunta la versión y cierra; la respuesta llega por `pruebaHecha`."""
+        error = conexiones.validar(datos)
+        if error:
+            self.pruebaHecha.emit(False, error)
+            return
+        if datos.get("sin_clave"):
+            clave = ""
+        elif not clave and datos.get("id"):
+            clave = credenciales.leer(datos["id"]) or ""
+        prueba = Conexion(_motor_de_servidor(dict(datos), clave), self)
+        self._pruebas.append(prueba)
+
+        def hecho(version, fallo):
+            self.pruebaHecha.emit(fallo is None, fallo.mensaje if fallo is not None else version)
+            self._pruebas.remove(prueba)
+            prueba.cerrar()
+            prueba.deleteLater()
+
+        prueba.pedir(lambda m: m.version(), hecho)
+
+    @Slot(str, str, result="QVariantMap")
+    def conectar(self, id_: str, clave: str) -> dict:
+        """Abre una conexión guardada. Sin contraseña escrita usa la recordada; si no hay y
+        el perfil no dice «sin contraseña», devuelve {pideClave}. No espera al servidor: el
+        esquema (o el error) llega por las señales de siempre."""
+        perfil = conexiones.perfil(id_)
+        if perfil is None:
+            return {"ok": False, "error": "Esa conexión ya no existe."}
+        if perfil.get("propio"):
+            return self._conectar(perfil, servidor_propio.clave())
+        if not clave:
+            clave = credenciales.leer(id_) or ""
+        if not clave and not perfil.get("sin_clave"):
+            return {"ok": False, "pideClave": True, "id": id_, "nombre": perfil["nombre"]}
+        return self._conectar(perfil, clave)
+
+    @Slot(str, str, result="QVariantMap")
+    def conectarCon(self, id_: str, clave: str) -> dict:
+        """Con la contraseña escrita en la ventanita, TAL CUAL: vacía es «sin contraseña»
+        (un servidor local que no la pide), no «pregúntala otra vez»."""
+        perfil = conexiones.perfil(id_)
+        if perfil is None:
+            return {"ok": False, "error": "Esa conexión ya no existe."}
+        return self._conectar(perfil, clave)
+
+    def _conectar(self, perfil: dict, clave: str) -> dict:
+        id_ = perfil["id"]
+        ruta = perfil["ruta"]
+        if _clave(ruta) not in self._conexiones:
+            antes = None
+            if perfil.get("propio"):
+                antes = servidor_propio.asegurar     # el servidor de Chimera se arranca solo, siempre
+            elif perfil.get("arrancar_local") or id_ in self._arrancar_una_vez:
+                # El MySQL de XAMPP apagado se arranca en el hilo de la conexión (no se congela nada).
+                self._arrancar_una_vez.discard(id_)
+                self._arranque_intentado.add(ruta)
+                antes = lambda: servidores_locales.asegurar(perfil)     # noqa: E731
+            self._conexiones[_clave(ruta)] = Conexion(_motor_de_servidor(perfil, clave), self, antes=antes)
+            self._por_anotar[_clave(ruta)] = perfil
+            self.recargarEsquema(ruta)
+        return {"ok": True, "ruta": ruta, "nombre": perfil["nombre"], "carpeta": "", "motor": perfil["motor"],
+                "tamano": 0, "tamanoTexto": f"{perfil['host']}:{perfil['puerto']}", "servidor": True,
+                "id": id_, "base": perfil["base"], "usuario": perfil["usuario"],
+                "produccion": perfil["produccion"], "motorNombre": conexiones.nombre_motor(perfil),
+                "propio": bool(perfil.get("propio"))}
+
+    def _servidor_apagado(self, ruta: str) -> bool:
+        """Tras no poder conectar: si es porque el servidor de ESTA máquina está apagado, lo
+        dice claro (y, si hay un XAMPP que lo sirve, ofrece arrancarlo) en vez del error del
+        controlador. False si es otra cosa (contraseña, un servidor remoto…)."""
+        if ruta in self._arranque_intentado:
+            self._arranque_intentado.discard(ruta)
+            return False                # se intentó arrancar: el error de verdad es el del arranque
+        perfil = next((p for p in conexiones.leer() if p["ruta"] == ruta), None)
+        if perfil is None or perfil.get("propio"):
+            return False                # el del servidor de Chimera ya dice por qué no arrancó
+        texto = servidores_locales.apagado(perfil)
+        if not texto:
+            return False
+        instalacion = servidores_locales.encontrar(perfil["motor"], int(perfil["puerto"]))
+        if instalacion is not None:
+            estado = servidor_propio.estado()
+            copia = next((b for b in estado["bases"] if b["nombre"].lower() == (perfil["base"] or "").lower()), None)
+            self.servidorApagado.emit(ruta, perfil["id"], {
+                **instalacion, "origen": instalacion, "texto": texto, "nombre": perfil["nombre"],
+                "base": perfil["base"] or "",
+                "chimeraCreado": estado["creado"], "copia": copia["nombre"] if copia else "",
+                "importada": estado["importadas"].get(copia["nombre"], {}).get("fecha", "") if copia else ""})
+            return True
+        if perfil["motor"] == "mysql":
+            texto += " Arráncalo (el panel de XAMPP, o el servicio de MySQL) y vuelve a conectar."
+        else:
+            texto += " Arráncalo (su servicio en Windows) y vuelve a conectar."
+        self.conexionFallida.emit(ruta, texto)
+        return True
+
+    @Slot(str, bool)
+    def prepararArranque(self, id_: str, recordar: bool) -> None:
+        """La ventanita de «no está en marcha»: la próxima conexión arranca el servidor antes;
+        con `recordar`, todas (ya no se pregunta)."""
+        self._arrancar_una_vez.add(id_)
+        if recordar:
+            conexiones.marcar_arranque(id_, True)
+
+    @Slot(str, str)
+    def definicion(self, ruta: str, tabla: str) -> None:
+        conexion = self._conexiones.get(_clave(ruta))
+        if conexion is None:
+            return
+
+        def lista(texto, error):
+            self.definicionLista.emit(ruta, tabla, "" if error is not None else (texto or ""))
+
+        conexion.pedir(lambda m: m.definicion(tabla), lista)
+
+    # ── bases ───────────────────────────────────────────────────────────────
+    @Slot(str, result="QVariantMap")
+    def abrirBase(self, ruta: str) -> dict:
+        """Mira qué es y, si es una base, la anota en recientes, la conecta y pide su esquema."""
+        info = archivo.que_es(ruta)
+        if not info["ok"]:
+            return info
+        recientes.anotar(info["ruta"], info["motor"])
+        info["tamanoTexto"] = archivo.tamano_legible(info["tamano"])
+        if _clave(info["ruta"]) not in self._conexiones:
+            self._conexiones[_clave(info["ruta"])] = Conexion(Sqlite(info["ruta"]), self)
+            self.recargarEsquema(info["ruta"])
+        return info
+
+    @Slot(str)
+    def cerrarBase(self, ruta: str) -> None:
+        conexion = self._conexiones.pop(_clave(ruta), None)
+        self._por_anotar.pop(_clave(ruta), None)
+        self._esquemas.pop(_clave(ruta), None)
+        for modelo in [m for m in self._modelos if m._con is conexion]:
+            self._soltar(modelo)
+        if conexion is not None:
+            conexion.cerrar()
+            conexion.deleteLater()
+
+    def cerrar_todo(self) -> None:
+        """Al cerrar la ventana: cada hilo termina y cada base se cierra bien. Luego, el
+        servidor de Chimera (se apaga si así se eligió)."""
+        for ruta in list(self._conexiones):
+            self.cerrarBase(ruta)
+        for prueba in list(self._pruebas):
+            prueba.cerrar()
+        self._pruebas.clear()
+        self.servidor.al_cerrar()
+
+    @Slot(str)
+    def recargarEsquema(self, ruta: str) -> None:
+        conexion = self._conexiones.get(_clave(ruta))
+        if conexion is None:
+            return
+
+        def listo(esquema, error):
+            if error is not None:
+                if getattr(conexion.motor, "_con", None) is None:
+                    # Ni llegó a conectar (contraseña, servidor apagado…): se suelta para reintentar.
+                    self.cerrarBase(ruta)
+                    if not self._servidor_apagado(ruta):
+                        self.conexionFallida.emit(ruta, error.mensaje)
+                    return
+                self.esquemaFallo.emit(ruta, error.mensaje)
+                return
+            self._arranque_intentado.discard(ruta)
+            perfil = self._por_anotar.pop(_clave(ruta), None)
+            if perfil is not None:
+                recientes.anotar_conexion(perfil)
+            datos = esquema.a_dict()
+            self._esquemas[_clave(ruta)] = datos
+            self.esquemaListo.emit(ruta, datos)
+
+        conexion.pedir(lambda m: m.esquema(), listo)
+
+    @Slot(str)
+    def cancelar(self, ruta: str) -> None:
+        conexion = self._conexiones.get(_clave(ruta))
+        if conexion is not None:
+            conexion.cancelar()
+
+    # ── la rejilla ──────────────────────────────────────────────────────────
+    @Slot(str, str, result=QObject)
+    def modeloTabla(self, ruta: str, tabla: str) -> QObject | None:
+        conexion = self._conexiones.get(_clave(ruta))
+        datos = self._esquemas.get(_clave(ruta), {})
+        info = next((t for t in datos.get("tablas", []) if t["nombre"] == tabla), None)
+        if conexion is None or info is None:
+            return None
+        # Con padre: devuelto a QML sin él, el recolector de JavaScript se lo podía llevar.
+        modelo = ModeloDatos(conexion, ruta, self)
+        self._modelos.append(modelo)
+        modelo.abrir_tabla(info, datos.get("motor", "sqlite"))
+        return modelo
+
+    @Slot(QObject)
+    def soltarModelo(self, modelo: QObject) -> None:
+        if isinstance(modelo, ModeloDatos) and modelo in self._modelos:
+            self._soltar(modelo)
+
+    def _soltar(self, modelo: ModeloDatos) -> None:
+        self._modelos.remove(modelo)
+        modelo.soltar()
+        modelo.deleteLater()
+
+    # ── estudiar la base ────────────────────────────────────────────────────
+    def _estudiar(self, ruta: str, trabajo, entregar) -> None:
+        """En el hilo de la base, con el esquema que ya tiene la ventana (sin releer el catálogo)."""
+        conexion = self._conexiones.get(_clave(ruta))
+        datos = self._esquemas.get(_clave(ruta))
+        if conexion is None or datos is None:
+            entregar({"error": "La base no está abierta."})
+            return
+        esquema = Esquema.desde_dict(datos)
+        conexion.pedir(lambda m: trabajo(m, esquema),
+                       lambda r, e: entregar(r if e is None else {"error": e.mensaje}))
+
+    @Slot(str, str)
+    def perfil(self, ruta: str, tabla: str) -> None:
+        def trabajo(motor, esquema):
+            info = esquema.tabla(tabla)
+            if info is None:
+                raise ErrorDeBase(f"«{tabla}» ya no está en la base.")
+            return _perfil_para_qml(estudio.perfil(motor, info))
+
+        self._estudiar(ruta, trabajo, lambda d: self.perfilListo.emit(ruta, tabla, d))
+
+    @Slot(str)
+    def salud(self, ruta: str) -> None:
+        self._estudiar(ruta, estudio.salud, lambda d: self.saludLista.emit(ruta, d))
+
+    @Slot(str)
+    def diagrama(self, ruta: str) -> None:
+        def trabajo(motor, esquema):
+            try:
+                filas = motor.filas_aproximadas()
+            except Exception as e:
+                estudio.si_cancelada(motor, e)
+                filas = {}      # sin recuentos el diagrama sigue sirviendo
+            return dbdiagrama.diagrama(esquema, filas)
+
+        self._estudiar(ruta, trabajo, lambda d: self.diagramaListo.emit(ruta, d))
+
+    @Slot(str, result="QVariantMap")
+    def posicionesDiagrama(self, ruta: str) -> dict:
+        """Dónde se dejaron a mano las tarjetas del diagrama de esa base: {tabla: [x, y]}."""
+        return dbdiagrama.posiciones(_clave(ruta))
+
+    @Slot(str, "QVariantMap")
+    def guardarPosicionesDiagrama(self, ruta: str, posiciones: dict) -> None:
+        dbdiagrama.guardar_posiciones(_clave(ruta), dict(posiciones))
+
+    # ── el tamaño de la interfaz ────────────────────────────────────────────
+    def attach_context(self, contexto) -> None:
+        """El contexto de QML, para cambiar el tema (la densidad) en vivo."""
+        self._contexto = contexto
+
+    def poner_tema(self) -> None:
+        """Los colores de CODE (DB es un banco de trabajo como el editor) con las medidas de la densidad."""
+        tema = para_qml(tema_code())
+        tema.update(DENSIDADES[self.densidad()])
+        if getattr(self, "_contexto", None) is not None:
+            self._contexto.setContextProperty("theme", tema)
+
+    @Slot(result=str)
+    def densidad(self) -> str:
+        valor = str(_prefs().get("densidad", "compacta"))
+        return valor if valor in DENSIDADES else "compacta"
+
+    @Slot(str)
+    def setDensidad(self, valor: str) -> None:
+        """En vivo: el tema se reescribe con las medidas nuevas."""
+        if valor in DENSIDADES and valor != self.densidad():
+            self._guardar_pref("densidad", valor)
+            self.poner_tema()
+
+    def _guardar_pref(self, clave: str, valor) -> None:
+        datos = {**_prefs(), clave: valor}
+        ruta = _prefs_archivo()
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+
+    @Slot(result="QVariantList")
+    def escalas(self) -> list:
+        return list(ESCALAS)
+
+    @Slot(result=str)
+    def escalaGuardada(self) -> str:
+        return escala_guardada()
+
+    @Slot(result=str)
+    def escalaActual(self) -> str:
+        """Con la que se abrió esta ventana (la guardada se aplica al volver a abrirla)."""
+        return ESCALA_ARRANQUE[0]
+
+    @Slot(str)
+    def setEscala(self, valor: str) -> None:
+        if valor in ESCALAS:
+            self._guardar_pref("escala", valor)
+
+    @Slot("QVariantList")
+    def reabrir(self, bases: list) -> None:
+        """Otra ventana de DB (con el tamaño nuevo) que abre las mismas bases; ésta se cierra
+        después. La nueva espera a que ésta suelte su candado (`CHIMERA_REABRIENDO`, ver `app.run`)."""
+        programa, argumentos = ipc.launch_command("db", {"cmd": "reabrir", "bases": [dict(b) for b in bases]})
+        banderas = 0
+        if os.name == "nt":
+            banderas = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen([programa, *argumentos], env={**os.environ, "CHIMERA_REABRIENDO": "1"},
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=banderas, close_fds=True)
+
+    @Slot(str)
+    def panorama(self, ruta: str) -> None:
+        self._estudiar(ruta, dbpanorama.panorama, lambda d: self.panoramaListo.emit(ruta, d))
+
+    @Slot("QVariantList", float, float, result="QVariantList")
+    def repartir(self, filas: list, ancho: float, alto: float) -> list:
+        """El mapa del panorama: [x, y, ancho, alto] por tabla, el área por sus filas."""
+        return dbpanorama.repartir(dbpanorama.pesos(list(filas)), ancho, alto)
+
+    # ── gráficas ────────────────────────────────────────────────────────────
+    @Slot(str, str, "QVariantMap", str, bool, result=int)
+    def graficar(self, ruta: str, tabla: str, pedido: dict, sql_libre: str, conocer: bool) -> int:
+        """En el hilo de la base y en SÓLO LECTURA; llega por `graficaLista(petición, datos)`.
+        Con `conocer` (la primera vez) trae también qué es cada columna y un eje elegido."""
+        self._peticion += 1
+        peticion = self._peticion
+        conexion = self._conexiones.get(_clave(ruta))
+        datos = self._esquemas.get(_clave(ruta))
+        info = Esquema.desde_dict(datos).tabla(tabla) if datos else None
+        if conexion is None or info is None:
+            self.graficaLista.emit(peticion, {"error": "La tabla no está abierta."})
+            return peticion
+        p = graficas.Pedido.desde_dict(dict(pedido))
+        conexion.pedir(lambda m: graficas.graficar(m, info, p, sql_libre, conocer),
+                       lambda r, e: self.graficaLista.emit(peticion, r if e is None else {"error": e.mensaje}))
+        return peticion
+
+    # ── con CODE: dónde se usa una tabla ────────────────────────────────────
+    @Slot(str, result="QVariantMap")
+    def usosDondeBuscar(self, ruta: str) -> dict:
+        """El proyecto (o carpeta) donde buscar el código de esta base; {} si hay que preguntar."""
+        return usos.donde_buscar(ruta)
+
+    @Slot(str, result="QVariantList")
+    def usosOpciones(self, ruta: str) -> list:
+        return usos.opciones(ruta)
+
+    @Slot(str, str, str, result="QVariantMap")
+    def usosElegir(self, ruta: str, proyecto: str, carpeta: str) -> dict:
+        return usos.elegir(ruta, proyecto, carpeta)
+
+    @Slot(str, str, str, result=int)
+    def buscarUsos(self, ruta: str, tabla: str, carpeta: str) -> int:
+        """En un hilo aparte (no ocupa la conexión a la base); llega por `usosListos`."""
+        for peticion in self._busquedas:
+            self._busquedas[peticion] = True
+        self._peticion += 1
+        peticion = self._peticion
+        self._busquedas[peticion] = False
+        datos = self._esquemas.get(_clave(ruta))
+        info = Esquema.desde_dict(datos).tabla(tabla) if datos else None
+        nombre = usos.nombre_a_buscar(tabla, info.esquema if info else "")
+
+        def hecho(resultado, error):
+            self._busquedas.pop(peticion, None)
+            self.usosListos.emit(peticion, resultado if error is None else {"error": str(error)})
+
+        self._tareas.lanzar(lambda: usos.buscar(carpeta, nombre, cancelado=lambda: self._busquedas.get(peticion, True)),
+                            hecho)
+        return peticion
+
+    @Slot(str, result="QVariant")
+    def textoDeCode(self, ruta: str):
+        """El texto de un .sql que mandó CODE (ver `db/destinos.py:guardar_texto`), o null."""
+        return destinos.leer_texto(ruta)
+
+    @Slot(str, int)
+    def abrirEnCode(self, ruta: str, linea: int) -> None:
+        """Un archivo en CODE, en esa línea: dentro de su proyecto si es de la biblioteca (con
+        su árbol), si no, en una ventana sólo para él. CODE se abre si no lo estaba."""
+        dentro = registry.project_for_path(Path(ruta))
+        if dentro is not None:
+            mensaje = {"cmd": "openFile", "project": dentro[0].name, "path": dentro[1], "line": linea}
+        else:
+            mensaje = {"cmd": "soloArchivo", "path": str(Path(ruta)), "line": linea}
+        ipc.send("code", mensaje)
+
+    @Slot(str, str, result="QVariantMap")
+    def dependientes(self, ruta: str, tabla: str) -> dict:
+        datos = self._esquemas.get(_clave(ruta))
+        return dbdiagrama.dependientes(Esquema.desde_dict(datos), tabla) if datos else {}
+
+    # ── el editor SQL ───────────────────────────────────────────────────────
+    @Slot(str, result="QVariantList")
+    def analizar(self, texto: str) -> list:
+        """Las sentencias del texto: dónde están, qué hacen y si hay que confirmarlas."""
+        return [{"texto": s.texto, "inicio": s.inicio, "fin": s.fin, "clase": dbsql.clasificar(s.texto),
+                 "riesgo": dbsql.riesgo(s.texto) or {}} for s in dbsql.dividir(texto)]
+
+    @Slot(str, int, result="QVariantMap")
+    def sentenciaEn(self, texto: str, posicion: int) -> dict:
+        s = dbsql.sentencia_en(texto, posicion)
+        if s is None:
+            return {}
+        return {"texto": s.texto, "inicio": s.inicio, "fin": s.fin, "clase": dbsql.clasificar(s.texto),
+                "riesgo": dbsql.riesgo(s.texto) or {}}
+
+    @Slot(str, "QVariantList", result=int)
+    def ejecutar(self, ruta: str, sentencias: list) -> int:
+        """Ejecuta, en orden y en el hilo de la base, [{texto, inicio, fin}]; se para en el
+        primer error. Llega por `ejecutado(peticion, resultados)`."""
+        conexion = self._conexiones.get(_clave(ruta))
+        self._peticion += 1
+        peticion = self._peticion
+        if conexion is None:
+            self.ejecutado.emit(peticion, [{"tipo": "error", "mensaje": "La base no está abierta."}])
+            return peticion
+        lista = [(str(s["texto"]), int(s.get("inicio", 0)), int(s.get("fin", 0))) for s in sentencias]
+
+        def trabajo(motor):
+            hechos = []
+            for texto, inicio, fin in lista:
+                try:
+                    hechos.append((texto, inicio, fin, motor.ejecutar(texto, PAGINA), None))
+                except Exception as e:      # ErrorDeBase y el «una sentencia cada vez» de sqlite3
+                    hechos.append((texto, inicio, fin, None, getattr(e, "mensaje", str(e))))
+                    break
+            return hechos
+
+        def hecho(hechos, error):
+            salida = []
+            if error is not None:
+                salida.append({"tipo": "error", "mensaje": error.mensaje, "sql": "", "inicio": 0, "fin": 0})
+            for texto, inicio, fin, resultado, fallo in hechos or []:
+                base = {"sql": texto, "inicio": inicio, "fin": fin}
+                if fallo is not None:
+                    historial.anotar(ruta, texto, 0, error=fallo)
+                    salida.append({**base, "tipo": "error", "mensaje": fallo})
+                    continue
+                ms = int(resultado.duracion * 1000)
+                if resultado.columnas:
+                    modelo = ModeloDatos(conexion, ruta, self)
+                    self._modelos.append(modelo)
+                    modelo.abrir_resultado(texto, resultado)
+                    historial.anotar(ruta, texto, ms, len(resultado.filas))
+                    salida.append({**base, "tipo": "filas", "modelo": modelo, "ms": ms,
+                                   "filas": len(resultado.filas), "mas": resultado.mas,
+                                   "transaccion": resultado.transaccion})
+                else:
+                    historial.anotar(ruta, texto, ms, resultado.afectadas)
+                    salida.append({**base, "tipo": "hecho", "ms": ms, "afectadas": resultado.afectadas,
+                                   "clase": dbsql.clasificar(texto), "transaccion": resultado.transaccion})
+            # Algo cambió la estructura: el navegador tiene que verlo.
+            if any(dbsql.clasificar(t) == dbsql.ESTRUCTURA for t, *_ in hechos or []):
+                self.recargarEsquema(ruta)
+            self.ejecutado.emit(peticion, salida)
+
+        conexion.pedir(trabajo, hecho)
+        return peticion
+
+    @Slot(str, result="QVariantList")
+    def historial(self, ruta: str) -> list:
+        return historial.leer(ruta)
+
+    @Slot(str, result="QVariantList")
+    def nombres(self, ruta: str) -> list:
+        """Para completar en el editor: [{texto, tipo («tabla», «vista», «columna»), de}]."""
+        salida, vistas = [], set()
+        for t in self._esquemas.get(_clave(ruta), {}).get("tablas", []):
+            salida.append({"texto": t["nombre"], "tipo": t["tipo"], "de": ""})
+            for c in t.get("columnas", []):
+                if (c["nombre"], t["nombre"]) not in vistas:
+                    vistas.add((c["nombre"], t["nombre"]))
+                    salida.append({"texto": c["nombre"], "tipo": "columna", "de": t["nombre"]})
+        return salida
+
+    # ── copias de seguridad ─────────────────────────────────────────────────
+    @Slot(str)
+    def copiaDeSeguridad(self, ruta: str) -> None:
+        conexion = self._conexiones.get(_clave(ruta))
+        if conexion is None:
+            return
+        destino = str(copias.nueva(ruta))
+
+        def hecho(_nada, error):
+            self.aviso.emit(f"No se pudo copiar: {error.mensaje}" if error is not None
+                            else f"Copia guardada en {destino}")
+
+        conexion.pedir(lambda m: m.copia(destino), hecho)
+
+    @Slot(str)
+    def abrirCopias(self, ruta: str) -> None:
+        carpeta = copias.carpeta(ruta)
+        carpeta.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(carpeta)))
+
+    # ── lo de siempre ───────────────────────────────────────────────────────
+    @Slot(result="QVariantList")
+    def recientes(self) -> list:
+        return recientes.leer()
+
+    @Slot(str)
+    def olvidarReciente(self, ruta: str) -> None:
+        recientes.olvidar(ruta)
+
+    @Slot(result="QVariantList")
+    def extensiones(self) -> list:
+        """Para el filtro del diálogo de abrir: «*.db *.sqlite …»."""
+        return ["*" + e for e in archivo.EXTENSIONES]
+
+    @Slot(result="QVariantMap")
+    def coloresSintaxis(self) -> dict:
+        """Los de CODE: el SQL se lee igual en el editor y aquí."""
+        return dict(SINTAXIS_CODE)
+
+    @Slot(str, result=str)
+    def localPath(self, url: str) -> str:
+        path = _local_path(url)
+        return str(path) if path is not None else ""
+
+    @Slot(str, result=str)
+    def rutaNativa(self, ruta: str) -> str:
+        """La ruta como la escribe Windows (barras invertidas)."""
+        return str(Path(ruta)) if ruta else ""
+
+    @Slot(str)
+    def copyText(self, texto: str) -> None:
+        QGuiApplication.clipboard().setText(texto)
+
+    @Slot(str)
+    def mostrarEnCarpeta(self, ruta: str) -> None:
+        """El Explorador con el archivo elegido."""
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(Path(ruta))])
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(ruta).parent)))

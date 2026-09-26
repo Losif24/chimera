@@ -136,6 +136,18 @@ _KEYWORDS: dict[str, tuple[str, ...]] = {
         "select return break continue exit echo printf read cd export local "
         "readonly declare unset source set shift trap exec eval test true false"
     ).split(),
+    # SQL (Chimera DB y los .sql de CODE): se reconocen sin mirar mayúsculas.
+    "SQL": (
+        "select from where and or not in is null like glob between exists as on join left right "
+        "inner outer full cross natural using group by order having limit offset asc desc distinct "
+        "all union intersect except insert into values update set delete replace create table view "
+        "index trigger unique primary key foreign references default check constraint drop alter "
+        "add column rename to if with recursive begin commit rollback transaction savepoint release "
+        "pragma explain query plan vacuum analyze attach detach database collate autoincrement "
+        "without rowid strict returning conflict do nothing cast true false integer int text real "
+        "blob numeric varchar char boolean date datetime timestamp filter over partition window rows "
+        "range temp temporary virtual case when then else end"
+    ).split(),
 }
 
 #: El subconjunto de arriba que decide POR DÓNDE pasa la ejecución —el
@@ -155,6 +167,7 @@ _CONDITIONALS: dict[str, tuple[str, ...]] = {
     "Ruby": "if else elsif for while until case when break next redo retry return unless".split(),
     "Shell": "if then else elif fi for while until do done case esac select return break continue exit".split(),
     "QML": "if else for while do switch case break continue return try catch finally".split(),
+    "SQL": "case when then else end".split(),
 }
 
 
@@ -173,12 +186,12 @@ def _indent_color(color: str, alpha: int) -> str:
     return tint.name(QColor.NameFormat.HexArgb)
 
 
-def _pattern(words: tuple[str, ...]) -> re.Pattern | None:
+def _pattern(words: tuple[str, ...], flags: int = 0) -> re.Pattern | None:
     if not words:
         return None
     # `?` al final de una palabra (Ruby: `defined?`) es literal, no un
     # cuantificador: hay que escapar cada palabra, no pegarlas tal cual.
-    return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b")
+    return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b", flags)
 
 
 @QmlElement
@@ -384,8 +397,10 @@ class CodeHighlighter(QSyntaxHighlighter):
         self._language = value
         conditionals = set(_CONDITIONALS.get(value, ()))
         words = _KEYWORDS.get(value, ())
-        self._keywords = _pattern(tuple(w for w in words if w not in conditionals))
-        self._conditionals = _pattern(tuple(conditionals))
+        # SQL no distingue mayúsculas: `select` y `SELECT` son la misma palabra.
+        flags = re.IGNORECASE if value == "SQL" else 0
+        self._keywords = _pattern(tuple(w for w in words if w not in conditionals), flags)
+        self._conditionals = _pattern(tuple(conditionals), flags)
         self._spec = next((s for s in REGISTRY if s.name == value), None)
         self._markdown = value == "Markdown"
         self.rehighlight()
@@ -680,12 +695,92 @@ class CodeHighlighter(QSyntaxHighlighter):
             else:
                 self.setFormat(inicio, largo, self._decorator)
 
+    # ── SQL ─────────────────────────────────────────────────────────────────
+    # Tampoco es del indexador. Una cadena y un /* comentario */ pueden seguir en
+    # la línea de abajo: el estado del bloque dice en cuál de los dos se quedó.
+    _SQL_EN_COMENTARIO = 201
+    _SQL_EN_CADENA = 202
+
+    @staticmethod
+    def _cierre(text: str, desde: int, comilla: str) -> int | None:
+        """Dónde se cierra una comilla (doblada = comilla dentro), o None si sigue abajo."""
+        i = desde
+        while True:
+            i = text.find(comilla, i)
+            if i == -1:
+                return None
+            if comilla != "]" and text.startswith(comilla * 2, i):
+                i += 2
+                continue
+            return i
+
+    def _highlight_sql(self, text: str) -> None:
+        for m in self._CALL.finditer(text):                 # count(, coalesce(…
+            self.setFormat(m.start(1), m.end(1) - m.start(1), self._function)
+        for patron, formato in ((self._keywords, self._keyword), (self._conditionals, self._conditional)):
+            if patron is not None:
+                for m in patron.finditer(text):
+                    self.setFormat(m.start(), m.end() - m.start(), formato)
+        for m in self._NUMBER.finditer(text):
+            self.setFormat(m.start(), m.end() - m.start(), self._number)
+        # Lo de dentro de cadenas, comentarios y nombres entre comillas pinta encima.
+        n, i = len(text), 0
+        estado = self.previousBlockState()
+        self.setCurrentBlockState(-1)
+        if estado == self._SQL_EN_COMENTARIO:
+            fin = text.find("*/")
+            if fin == -1:
+                self.setFormat(0, n, self._comment)
+                self.setCurrentBlockState(self._SQL_EN_COMENTARIO)
+                return
+            self.setFormat(0, fin + 2, self._comment)
+            i = fin + 2
+        elif estado == self._SQL_EN_CADENA:
+            fin = self._cierre(text, 0, "'")
+            if fin is None:
+                self.setFormat(0, n, self._string)
+                self.setCurrentBlockState(self._SQL_EN_CADENA)
+                return
+            self.setFormat(0, fin + 1, self._string)
+            i = fin + 1
+        while i < n:
+            c = text[i]
+            if text.startswith("--", i):
+                self.setFormat(i, n - i, self._comment)
+                return
+            if text.startswith("/*", i):
+                fin = text.find("*/", i + 2)
+                if fin == -1:
+                    self.setFormat(i, n - i, self._comment)
+                    self.setCurrentBlockState(self._SQL_EN_COMENTARIO)
+                    return
+                self.setFormat(i, fin + 2 - i, self._comment)
+                i = fin + 2
+            elif c == "'":
+                fin = self._cierre(text, i + 1, "'")
+                if fin is None:
+                    self.setFormat(i, n - i, self._string)
+                    self.setCurrentBlockState(self._SQL_EN_CADENA)
+                    return
+                self.setFormat(i, fin + 1 - i, self._string)
+                i = fin + 1
+            elif c in '"`[':
+                fin = self._cierre(text, i + 1, "]" if c == "[" else c)
+                fin = n - 1 if fin is None else fin
+                self.setFormat(i, fin + 1 - i, self._decorator)     # un nombre, no un texto
+                i = fin + 1
+            else:
+                i += 1
+
     def highlightBlock(self, text: str) -> None:
         if self._markdown:
             self._highlight_markdown(text)
             return
         if self._language == "Shell":
             self._highlight_shell(text)
+            return
+        if self._language == "SQL":
+            self._highlight_sql(text)
             return
         # El orden decide quién gana cuando dos pasadas se pisan: `_CALL`
         # va primero porque "if (" también encaja con "identificador antes

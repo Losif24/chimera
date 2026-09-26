@@ -63,6 +63,10 @@ FABRICA: dict[str, tuple[str, str, list[str]]] = {
     "ejecutar.detener": ("Ejecutar", "Detener", ["Shift+F5"]),
     "ejecutar.reiniciar": ("Ejecutar", "Reiniciar", ["Ctrl+Shift+F5"]),
     "ejecutar.punto": ("Ejecutar", "Poner o quitar punto de parada", ["F9"]),
+    # En un .sql, contra la base elegida, en Chimera DB (los mismos que su editor; F5 también).
+    "sql.actual": ("Ejecutar", "SQL en Chimera DB: la sentencia del cursor", ["Ctrl+Return", "Ctrl+Enter"]),
+    "sql.todo": ("Ejecutar", "SQL en Chimera DB: lo elegido o el archivo entero",
+                 ["Ctrl+Shift+Return", "Ctrl+Shift+Enter"]),
     "proyecto.compilar": ("Ejecutar", "Compilar el proyecto", ["Ctrl+Shift+B"]),
     "proyecto.ejecutar": ("Ejecutar", "Ejecutar el proyecto", ["Ctrl+Shift+R"]),
     "vista.acercar": ("Vista", "Acercar", ["Ctrl+=", "Ctrl++"]),

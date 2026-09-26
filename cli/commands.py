@@ -601,6 +601,18 @@ def encargo_para(rol: str, texto: str, cwd: Path) -> tuple[dict, str | None]:
     o `ch-an`: una carpeta o archivo (relativos a donde se lanzó, así vale
     `ch-code .`) o el nombre de un proyecto registrado. Devuelve el mensaje y,
     si es un proyecto, su nombre para abrirlo al arrancar."""
+    if rol == "db":
+        # DB abre un archivo de base de datos o una conexión guardada por su nombre
+        # (`ch-db "Tienda (PostgreSQL)"`): ni proyectos ni enlaces a vistas.
+        por_ruta = encargo_por_ruta(rol, texto, cwd)
+        if por_ruta is not None:
+            return por_ruta, None
+        buscado = texto.strip().strip('"')
+        from ..db import conexiones
+        perfil = next((p for p in conexiones.leer() if p["nombre"].casefold() == buscado.casefold()), None)
+        if perfil is not None:
+            return {"cmd": "conectar", "id": perfil["id"]}, None
+        return {"cmd": "focus", "aviso": f"No encuentro «{buscado}»: no es un archivo ni una conexión guardada."}, None
     # Un enlace a una vista (`chimera://analisis/…`, de Ctrl+K → «Copiar el enlace»).
     from ..ui.paleta import leer_enlace
     enlace = leer_enlace(texto)
@@ -632,6 +644,14 @@ class Analisis(Gui):
     usage = "analisis [carpeta | proyecto]"
     summary = "abre ANÁLISIS, el grafo (ChimeraAnalisis.exe, o «ch-an»)"
     role = "analysis"
+
+
+@command
+class Db(Gui):
+    name = "db"
+    usage = "db [archivo de base de datos]"
+    summary = "abre DB, las bases de datos (ChimeraDB.exe, o «ch-db»)"
+    role = "db"
 
 
 @command

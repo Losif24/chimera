@@ -16,15 +16,19 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Property, QByteArray, QMimeData, QObject, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from .. import __version__
+from ..apps import POR_ROL, VENTANAS
 from ..core.store import registry
+from ..db import archivo as db_archivo
+from ..db import recientes as db_recientes
 from . import archivos_proyecto as archivos
 from . import ipc, logs
 from .bridge import _load_launcher_prefs, _local_path, _save_launcher_prefs
 
-APPS = ("analysis", "code")
+#: Las apps que abre el launcher, en el orden de sus pestañas (ver `apps.py`).
+APPS = VENTANAS
 
 #: Preferencias del launcher y su valor de fábrica (texto, como el resto).
 PREF_DEFAULTS = {
@@ -67,6 +71,8 @@ class LauncherBridge(QObject):
     # ── estado de las apps ──────────────────────────────────────────────────
     version = Property(str, lambda self: __version__, constant=True)
     frozen = Property(bool, lambda self: bool(getattr(sys, "frozen", False)), constant=True)
+    #: Las pestañas de apps del inicio; cada una necesita su ficha en `LauncherApp.qml`.
+    apps = Property("QVariantList", lambda self: list(APPS), constant=True)
     running = Property("QVariantMap", lambda self: dict(self._running), notify=appsChanged)
     launching = Property("QVariantMap",
                          lambda self: {r: r in self._launching for r in APPS}, notify=appsChanged)
@@ -135,7 +141,7 @@ class LauncherBridge(QObject):
 
     @Slot(result="QVariantList")
     def closeApps(self) -> list:
-        """Pide a CODE y ANÁLISIS que se cierren (CODE pregunta si hay cambios
+        """Pide a las apps abiertas que se cierren (CODE pregunta si hay cambios
         sin guardar). Devuelve los que estaban abiertos."""
         asked = [role for role in APPS if ipc.deliver(role, {"cmd": "quit"})]
         ipc.deliver(ipc.RESERVA, {"cmd": "quit"})
@@ -173,6 +179,17 @@ class LauncherBridge(QObject):
                 out.append({"kind": kind, "value": value, "title": Path(value).name or value,
                             "subtitle": value})
         return out[:8]
+
+    @Slot(result="QVariantList")
+    def recentDb(self) -> list:
+        """Las últimas bases abiertas en DB que siguen ahí (hasta 8): archivos que están en
+        disco y conexiones que no se han borrado (ver `db/recientes.py`)."""
+        return [d for d in db_recientes.leer() if d["existe"]][:8]
+
+    @Slot(result="QVariantList")
+    def extensionesDb(self) -> list:
+        """Para el filtro de «Abrir base de datos…»: «*.db *.sqlite …» (ver `db/archivo.py`)."""
+        return ["*" + e for e in db_archivo.EXTENSIONES]
 
     @Slot()
     def reloadLibrary(self) -> None:
@@ -458,15 +475,6 @@ class LauncherBridge(QObject):
                                lambda hechos: f"Copia guardada en {hechos[0]}" if hechos else "No había nada que copiar.",
                                str(raiz))
 
-    # ── ventana ─────────────────────────────────────────────────────────────
-    @Slot(result="QVariantMap")
-    def workArea(self) -> dict:
-        """El área útil de la pantalla donde está el ratón (la del icono que
-        se pulsó), o de la principal: donde se centra el launcher."""
-        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-        area = screen.availableGeometry()
-        return {"x": area.x(), "y": area.y(), "width": area.width(), "height": area.height()}
-
     # ── carpetas y enlaces ──────────────────────────────────────────────────
     @Slot()
     def openDataFolder(self) -> None:
@@ -482,7 +490,7 @@ class LauncherBridge(QObject):
 
 
 def _label(role: str) -> str:
-    return {"code": "CODE", "analysis": "ANÁLISIS", "launcher": "el launcher"}.get(role, role)
+    return POR_ROL[role].nombre if role in POR_ROL else role
 
 
 def _reveal(folder: Path) -> None:

@@ -1028,7 +1028,7 @@ ApplicationWindow {
             width: 460
 
             Icon {
-                name: "graph"
+                name: "quimera"
                 size: 46
                 tint: theme.accent
                 anchors.horizontalCenter: parent.horizontalCenter
