@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -152,6 +153,36 @@ class AvisoDeCarpeta(unittest.TestCase):
         terminal._entorno_carpeta(["C:/Git/bin/bash.exe", "--login", "-i"], env)
         self.assertIn("9;9;%s", env["PROMPT_COMMAND"])
         self.assertTrue(env["PROMPT_COMMAND"].endswith("; history -a"))
+
+
+class EjecutarDesdeLaCarpeta(unittest.TestCase):
+    """`run_release.bat` a secas, sin el `.\\` que exige PowerShell."""
+
+    def test_cmd_no_hereda_que_se_ignore_la_carpeta(self):
+        env = {"NoDefaultCurrentDirectoryInExePath": "1"}
+        terminal._entorno_carpeta(["cmd.exe"], env)
+        self.assertNotIn("NoDefaultCurrentDirectoryInExePath", env)
+
+    @unittest.skipUnless(shutil.which("pwsh.exe"), "hace falta PowerShell 7")
+    def test_powershell_ejecuta_lo_de_la_carpeta_sin_tapar_lo_demas(self):
+        argv = terminal._entorno_carpeta(["pwsh.exe"], {})
+        script = base64.b64decode(argv[-1]).decode("utf-16-le")
+        base = Path(tempfile.mkdtemp(prefix="chimera_desde_aqui_"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        escribir(base / "con espacio", {"run_release.bat": "@echo off\necho BAT %*\nexit /b 3\n",
+                                         "guion.ps1": 'Write-Output "PS1 $args"\n'})
+        lineas = ['run_release.bat uno "dos tres"', '"salida $LASTEXITCODE"', "run_release cuatro",
+                  "guion a b", "& { run_release.bat interno }", "no_existe_nada"]
+        hecho = subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                script + "\n" + "\n".join(lineas)],
+                               cwd=base / "con espacio", capture_output=True, text=True, encoding="utf-8")
+        self.assertIn('BAT uno "dos tres"', hecho.stdout)
+        self.assertIn("salida 3", hecho.stdout)
+        self.assertIn("BAT cuatro", hecho.stdout)
+        self.assertIn("PS1 a b", hecho.stdout)
+        # Dentro de un bloque (lo que haría un script) sigue como en PowerShell: no se encuentra.
+        self.assertNotIn("BAT interno", hecho.stdout)
+        self.assertIn("no_existe_nada", hecho.stderr)
 
 
 if __name__ == "__main__":

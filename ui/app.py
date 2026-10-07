@@ -42,6 +42,7 @@ from .updater import Updater
 from . import db_grafica  # noqa: F401
 from . import depuracion  # noqa: F401
 from . import edicion  # noqa: F401
+from . import explorar  # noqa: F401
 from . import graphitem  # noqa: F401
 from . import highlighter  # noqa: F401
 from . import historia  # noqa: F401

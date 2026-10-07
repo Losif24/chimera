@@ -33,6 +33,7 @@ TAB = 4
 #: Lo que cuenta como palabra para las sugerencias (lo mismo que buscaba el editor).
 _PALABRA = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
 _LETRA_PALABRA = re.compile(r"[A-Za-z0-9_]")
+_ASTRAL = re.compile("[\U00010000-\U0010FFFF]")
 
 
 def sangria(texto: str) -> int | None:
@@ -124,6 +125,13 @@ class EditorTools(QObject):
             self._ediciones += 1
         if self._doc is None:
             return
+        # Qué bloques tocó (para `trasEscribir`): dos búsquedas O(log n), nada por línea.
+        a = self._doc.findBlock(posicion).blockNumber()
+        b = self._doc.findBlock(posicion + puestos).blockNumber()
+        if b < 0:
+            b = self._doc.blockCount() - 1
+        tocado = getattr(self, "_tocado", None)
+        self._tocado = (a, b) if tocado is None else (min(tocado[0], a), max(tocado[1], b))
         total = self._doc.blockCount()
         delta, self._bloques = total - self._bloques, total
         if delta:
@@ -773,9 +781,213 @@ class EditorTools(QObject):
 
     @Slot()
     def refrescarPalabras(self) -> None:
-        """Las palabras del archivo, para las sugerencias: al abrir y al dejar de escribir, no en cada tecla."""
+        """Las palabras del archivo, para las sugerencias: al abrir (al escribir, `trasEscribir`)."""
         texto = self._doc.toPlainText() if self._doc is not None else ""
         self._palabras = list(dict.fromkeys(_PALABRA.findall(texto)))
+        self._conocidas = set(self._palabras)
+        self._bajas = None
+        self._tocado = None
+
+    # ── lo que antes leía `editor.text` entero al dejar de escribir ──────────
+    # En un archivo grande eran tres copias del documento (minimapa, tabla de líneas y palabras):
+    # cientos de ms congelado en cada pausa. Ahora se lee por bloques y sólo lo que cambió.
+    def texto_completo(self) -> str:
+        """El documento entero para mandarlo al proceso aparte (en Python: no pasa por QML)."""
+        return self._doc.toPlainText() if self._doc is not None else ""
+
+    @Slot(result=int)
+    def lineas(self) -> int:
+        return self._doc.blockCount() if self._doc is not None else 1
+
+    @Slot(int, result="QVariantMap")
+    def limitesDeLinea(self, posicion: int) -> dict:
+        """{start, end} de la línea de `posicion` (end = antes del salto), leyendo un bloque."""
+        if self._doc is None:
+            return {"start": 0, "end": 0}
+        bloque = self._doc.findBlock(max(0, posicion))
+        if not bloque.isValid():
+            bloque = self._doc.lastBlock()
+        return {"start": bloque.position(), "end": bloque.position() + bloque.length() - 1}
+
+    @Slot(int, int, result="QVariantMap")
+    def lineasDeTramo(self, inicio: int, fin: int) -> dict:
+        """Las líneas COMPLETAS que toca [inicio, fin); si `fin` cae al principio de una línea,
+        ésa no cuenta (seleccionar «hasta el principio de la de abajo» no la toca)."""
+        if self._doc is None:
+            return {"start": 0, "end": 0}
+        if fin > inicio and self._letra(fin - 1) == "\n":
+            fin -= 1
+        a = self._doc.findBlock(max(0, inicio))
+        b = self._doc.findBlock(max(0, fin))
+        if not b.isValid():
+            b = self._doc.lastBlock()
+        if not a.isValid():
+            a = b
+        return {"start": a.position(), "end": b.position() + b.length() - 1}
+
+    @Slot(str, bool, result="QVariantList")
+    def posicionesDe(self, aguja: str, mayusculas: bool) -> list:
+        """Dónde aparece `aguja` en el documento (posiciones del editor): buscar en el archivo."""
+        if self._doc is None or not aguja:
+            return []
+        texto = self._doc.toPlainText()
+        if not mayusculas:
+            texto, aguja = texto.lower(), aguja.lower()
+        salida, i, paso = [], texto.find(aguja), max(1, len(aguja))
+        while i >= 0 and len(salida) < 100_000:
+            salida.append(i)
+            i = texto.find(aguja, i + paso)
+        # Fuera del plano básico (emojis) el editor cuenta dos unidades por carácter.
+        astrales = [m.start() for m in _ASTRAL.finditer(texto)] if _ASTRAL.search(texto) else []
+        if astrales:
+            salida = [p + bisect_right(astrales, p - 1) for p in salida]
+        return salida
+
+    @Slot(int, result=int)
+    def inicioDeLinea(self, linea: int) -> int:
+        """Dónde empieza la línea `linea` (desde 1); pasada la última, el final del texto."""
+        if self._doc is None:
+            return 0
+        bloque = self._doc.findBlockByNumber(max(0, linea - 1))
+        return bloque.position() if bloque.isValid() else self._limite()
+
+    @Slot(int, result=str)
+    def primerasLineas(self, n: int) -> str:
+        if self._doc is None:
+            return ""
+        trozos, bloque = [], self._doc.begin()
+        while bloque.isValid() and len(trozos) < n:
+            trozos.append(bloque.text())
+            bloque = bloque.next()
+        return "\n".join(trozos)
+
+    @staticmethod
+    def _ancho(texto: str, cw: float, parada: float) -> float:
+        if "\t" not in texto:
+            return len(texto) * cw
+        resto = texto.lstrip("\t")
+        x = (len(texto) - len(resto)) * parada            # la sangría con tabuladores, de una vez
+        if "\t" not in resto:
+            return x + len(resto) * cw
+        for c in resto:
+            x = (x // parada + 1) * parada if c == "\t" else x + cw
+        return x
+
+    @Slot(float, float, result=float)
+    def anchoMaximo(self, cw: float, parada: float) -> float:
+        """El ancho de la línea más larga (al abrir): columnas × ancho de letra, tabuladores aparte."""
+        lineas = self._doc.toPlainText().split("\n") if self._doc is not None else []
+        larga = max(lineas, key=len, default="")
+        ancho = len(larga) * cw
+        for linea in lineas:
+            if "\t" in linea:
+                ancho = max(ancho, self._ancho(linea, cw, parada))
+        self._ancho_max = ancho
+        return ancho
+
+    # ── abrir por tramos (ver `EditorPane._cargarTexto`) ────────────────────
+    # El texto se guarda aquí una vez y QML pide trozos: leerlo desde una propiedad de QML lo
+    # copiaba entero (1,2 MB) en cada trozo y el recolector de JS paraba la ventana casi 1 s.
+    @Slot(str, int, result=str)
+    def primerTramo(self, texto: str, lineas: int) -> str:
+        self._resto, self._resto_desde = texto, 0
+        return self.siguienteTramo(lineas)
+
+    @Slot(int, result=str)
+    def siguienteTramo(self, lineas: int) -> str:
+        resto, desde = getattr(self, "_resto", ""), getattr(self, "_resto_desde", 0)
+        if not resto or desde >= len(resto):
+            self._resto = ""
+            return ""
+        pos = desde
+        for _ in range(lineas):
+            pos = resto.find("\n", pos + 1)
+            if pos < 0:
+                pos = len(resto)
+                break
+        self._resto_desde = pos
+        if pos >= len(resto):
+            self._resto = ""
+        return resto[desde:pos]
+
+    @Slot(result=bool)
+    def quedaResto(self) -> bool:
+        return bool(getattr(self, "_resto", ""))
+
+    @Slot(str, float, float, result=float)
+    def anchoDeTexto(self, texto: str, cw: float, parada: float) -> float:
+        """El ancho de la línea más larga de un texto ANTES de ponerlo en el editor: con el ancho
+        ya bueno se maqueta una vez (cambiarlo después re-maquetaba el archivo entero)."""
+        lineas = texto.split("\n")
+        ancho = len(max(lineas, key=len, default="")) * cw
+        for linea in lineas:
+            if "\t" in linea:
+                ancho = max(ancho, self._ancho(linea, cw, parada))
+        self._ancho_max = ancho
+        return ancho
+
+    @Slot(bool)
+    def deshacerActivo(self, activo: bool) -> None:
+        """Lo que llega al abrir un archivo grande por tramos no es una edición: sin deshacer."""
+        if self._doc is not None:
+            self._doc.setUndoRedoEnabled(activo)
+
+    @Slot(float, float, result=float)
+    def trasEscribir(self, cw: float, parada: float) -> float:
+        """Al dejar de escribir: las palabras nuevas y el ancho de lo que se tocó, nada más."""
+        tocado, self._tocado = getattr(self, "_tocado", None), None
+        ancho = getattr(self, "_ancho_max", 0.0)
+        if tocado is None or self._doc is None:
+            return ancho
+        conocidas = self.__dict__.setdefault("_conocidas", set(self._palabras))
+        bloque = self._doc.findBlockByNumber(tocado[0])
+        while bloque.isValid() and bloque.blockNumber() <= tocado[1]:
+            texto = bloque.text()
+            ancho = max(ancho, self._ancho(texto, cw, parada))
+            for palabra in _PALABRA.findall(texto):
+                if palabra not in conocidas:
+                    conocidas.add(palabra)
+                    self._palabras.append(palabra)
+            bloque = bloque.next()
+        self._ancho_max = ancho
+        return ancho
+
+    @Slot(str, int, result="QVariantList")
+    def palabrasParecidas(self, prefijo: str, tope: int) -> list:
+        """Las palabras del archivo que casan con `prefijo` como en BUSCAR (también por iniciales:
+        «gtv» → getTotalValue), de mejor a peor, con las letras que casan."""
+        from ..core.analysis.explorar import puntuar
+        q = prefijo.lower()
+        if not q:
+            return []
+        bajas = self.__dict__.get("_bajas")
+        if bajas is None or len(bajas) != len(self._palabras):
+            bajas = self._bajas = [p.lower() for p in self._palabras]
+            # Todas juntas, una por línea: buscar por iniciales es UNA pasada de regex en C.
+            self._bajas_texto = "\n".join(bajas)
+            self._bajas_inicios, pos = [], 0
+            for b in bajas:
+                self._bajas_inicios.append(pos)
+                pos += len(b) + 1
+        # Primero lo que contiene lo escrito (`in`, en C); por iniciales sólo si hace falta.
+        elegidas = [i for i, b in enumerate(bajas) if q in b and len(b) > len(q)]
+        if len(elegidas) < tope and len(q) >= 2:
+            letras = "".join(re.escape(c) + "[^\\n]*?" for c in q)
+            patron = re.compile("^[^\\n]*?" + letras + "$", re.MULTILINE)
+            vistos = set(elegidas)
+            for m in patron.finditer(self._bajas_texto):
+                i = bisect_right(self._bajas_inicios, m.start()) - 1
+                if i not in vistos:
+                    elegidas.append(i)
+                if len(elegidas) >= 400:
+                    break
+        hallados = []
+        for i in elegidas[:400]:
+            puntos, marcas = puntuar(q, self._palabras[i], bajas[i])
+            if puntos > 0:
+                hallados.append((puntos, self._palabras[i], marcas))
+        hallados.sort(key=lambda h: (-h[0], len(h[1])))
+        return [{"texto": p, "puntos": n, "marcas": m} for n, p, m in hallados[:tope]]
 
     @Slot(str, int, result="QVariantList")
     def palabras(self, prefijo: str, tope: int) -> list:
@@ -788,6 +1000,13 @@ class EditorTools(QObject):
                 if len(salida) >= tope:
                     break
         return salida
+
+    @Slot(int, result=int)
+    def lineaDe(self, posicion: int) -> int:
+        """La línea (desde 1) de `posicion`."""
+        if self._doc is None:
+            return 1
+        return self._doc.findBlock(max(0, posicion)).blockNumber() + 1
 
     @Slot(int, result=int)
     def columnOf(self, posicion: int) -> int:

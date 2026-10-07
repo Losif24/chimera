@@ -104,12 +104,42 @@ if ($ExecutionContext.InvokeCommand.PSObject.Properties['LocationChangedAction']
 __ChimeraCarpeta
 """
 
+# PowerShell no ejecuta lo que hay en la carpeta actual sin `.\` delante: `run_release.bat` a
+# secas da «no se reconoce». Cuando un comando escrito en la línea no existe en ningún otro
+# sitio y aquí hay un .bat/.exe/.ps1… con ese nombre (con o sin extensión), se ejecuta ése,
+# como en cmd. Nunca tapa un comando que sí existe, y los scripts siguen como fuera de Chimera.
+_PWSH_DESDE_AQUI = r"""
+$global:__ChimeraSinComando = $ExecutionContext.InvokeCommand.CommandNotFoundAction
+$ExecutionContext.InvokeCommand.CommandNotFoundAction = {
+    param($nombre, $busqueda)
+    $l = $ExecutionContext.SessionState.Path.CurrentLocation
+    if ($busqueda.CommandOrigin -eq 'Runspace' -and $l.Provider.Name -eq 'FileSystem' -and $nombre -notmatch '[\\/:*?]') {
+        $exts = @('.PS1') + ($env:PATHEXT -split ';' | Where-Object { $_ })
+        $candidatos = if ([IO.Path]::GetExtension($nombre) -in $exts) { @($nombre) } else { $exts | ForEach-Object { $nombre + $_ } }
+        foreach ($c in $candidatos) {
+            $ruta = Join-Path $l.ProviderPath $c
+            if ([IO.File]::Exists($ruta)) {
+                $busqueda.Command = $ExecutionContext.InvokeCommand.GetCommand($ruta, 'Application, ExternalScript')
+                $busqueda.StopSearch = $true
+                return
+            }
+        }
+    }
+    if ($global:__ChimeraSinComando) { & $global:__ChimeraSinComando $nombre $busqueda }
+}
+"""
+
 
 def _entorno_carpeta(shell_argv: list[str], env: dict) -> list[str]:
-    """El argv y el entorno con el aviso de carpeta de cada shell."""
+    """El argv y el entorno con el aviso de carpeta de cada shell, y que lo que hay en la
+    carpeta se pueda ejecutar por su nombre."""
+    # Hay herramientas que ponen NoDefaultCurrentDirectoryInExePath; heredada, cmd (y los .bat
+    # que llaman a otro .bat por su nombre) tampoco buscarían en la carpeta. Ver `tareas.py`.
+    env.pop("NoDefaultCurrentDirectoryInExePath", None)
     nombre = Path(shell_argv[0]).name.lower()
     if nombre in ("pwsh.exe", "powershell.exe"):
-        codificado = base64.b64encode(_PWSH_CARPETA.encode("utf-16-le")).decode("ascii")
+        script = _PWSH_CARPETA + _PWSH_DESDE_AQUI
+        codificado = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         return shell_argv + ["-NoExit", "-EncodedCommand", codificado]
     if nombre == "bash.exe":
         anterior = env.get("PROMPT_COMMAND", "")
@@ -153,6 +183,7 @@ class TerminalSession(QObject):
     finished = Signal()
     _pending = Signal()
     shellNameChanged = Signal()
+    _arrancada = Signal(int)
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
@@ -169,6 +200,15 @@ class TerminalSession(QObject):
         self._program_label = ""
         self._entorno: dict[str, str | None] = {}
         self._pending.connect(self._arm_flush)
+        # Arrancar va en un hilo (buscar la shell, crear ConPTY y conectarse: ~200 ms que la
+        # ventana se quedaba quieta). Lo que se escribe mientras, espera aquí.
+        self._arrancando = False
+        self._cancelada = False
+        self._en_espera: list[str] = []
+        self._tam_pendiente: tuple[int, int] | None = None
+        self._arranque = 0
+        self._nuevos: dict[int, tuple] = {}
+        self._arrancada.connect(self._al_arrancar)
 
     def _get_shell_name(self) -> str:
         return self._shell_name
@@ -202,46 +242,77 @@ class TerminalSession(QObject):
     @Slot(str, int, int, str, bool)
     def start(self, cwd: str, cols: int, rows: int, shell: str = "",
               load_profile: bool = True) -> None:
-        if self._alive:
+        if self._alive or (self._arrancando and not self._cancelada):
             return
+        self._arrancando, self._cancelada = True, False
+        self._arranque += 1
+        datos = (self._arranque, cwd, cols, rows, shell, load_profile, list(self._program),
+                 self._program_label, dict(self._entorno))
+        threading.Thread(target=self._hilo_arranque, args=datos, name="terminal-arranque", daemon=True).start()
+
+    def _hilo_arranque(self, numero, cwd, cols, rows, shell, load_profile, programa, etiqueta, entorno) -> None:
         try:
             import winpty
         except ImportError:
-            self.output.emit("No se encuentra pywinpty: la terminal no puede abrirse.\r\n")
-            self.finished.emit()
-            return
-
-        env = dict(os.environ)
-        env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor",
-                    "TERM_PROGRAM": "Chimera"})
-        if self._program:
-            argv, label = list(self._program), self._program_label or Path(self._program[0]).stem
-            env["PYTHONUNBUFFERED"] = "1"
+            self._nuevos[numero] = (None, "No se encuentra pywinpty: la terminal no puede abrirse.\r\n")
         else:
-            argv, label = _shell_command(shell, load_profile)
-            argv = _entorno_carpeta(argv, env)
-        for clave, valor in self._entorno.items():
-            if valor is None:
-                env.pop(clave, None)
+            env = dict(os.environ)
+            env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor",
+                        "TERM_PROGRAM": "Chimera"})
+            if programa:
+                argv, label = programa, etiqueta or Path(programa[0]).stem
+                env["PYTHONUNBUFFERED"] = "1"
             else:
-                env[clave] = valor
+                argv, label = _shell_command(shell, load_profile)
+                argv = _entorno_carpeta(argv, env)
+            for clave, valor in entorno.items():
+                if valor is None:
+                    env.pop(clave, None)
+                else:
+                    env[clave] = valor
+            try:
+                with _CANDADO_ARRANQUE, _ctrl_c_heredable():
+                    pty = winpty.PtyProcess.spawn(argv, cwd=cwd or None, env=env,
+                                                  dimensions=(max(4, rows), max(10, cols)))
+                self._nuevos[numero] = (pty, label)
+            except (OSError, ValueError) as error:
+                self._nuevos[numero] = (None, f"No se ha podido abrir la terminal: {error}\r\n")
         try:
-            with _ctrl_c_heredable():
-                self._pty = winpty.PtyProcess.spawn(
-                    argv, cwd=cwd or None, env=env,
-                    dimensions=(max(4, rows), max(10, cols)))
-        except (OSError, ValueError) as error:
-            self.output.emit(f"No se ha podido abrir la terminal: {error}\r\n")
+            self._arrancada.emit(numero)
+        except RuntimeError:
+            pty = self._nuevos.pop(numero, (None, ""))[0]
+            if pty is not None:
+                _terminate(pty)                  # se cerró la pestaña mientras arrancaba
+
+    def _al_arrancar(self, numero: int) -> None:
+        pty, dato = self._nuevos.pop(numero, (None, ""))
+        if numero != self._arranque:             # otro arranque (reiniciar) llegó después
+            if pty is not None:
+                threading.Thread(target=_terminate, args=(pty,), daemon=True).start()
+            return
+        self._arrancando = False
+        if self._cancelada:
+            if pty is not None:
+                threading.Thread(target=_terminate, args=(pty,), daemon=True).start()
+            return
+        if pty is None:
+            self.output.emit(dato)
             self.finished.emit()
             return
-
-        self._shell_name = label
+        self._pty = pty
+        self._shell_name = dato
         self.shellNameChanged.emit()
         self._exit_code = -1
         self._alive = True
         self._ultimo_dato = time.monotonic()
         threading.Thread(target=self._read_loop, args=(self._pty,), daemon=True).start()
         threading.Thread(target=self._vigilar, args=(self._pty,), daemon=True).start()
+        if self._tam_pendiente is not None:
+            self.resize(*self._tam_pendiente)
+            self._tam_pendiente = None
+        pendiente, self._en_espera = self._en_espera, []
+        if pendiente:
+            self.write("".join(pendiente))
 
     #: Tras morir el proceso, ConPTY sigue soltando lo que tenía pintado —con 3.000 líneas, casi
     #: 4 s más, en trozos seguidos—: se cierra cuando la consola lleva este rato callada (el EOF
@@ -325,6 +396,9 @@ class TerminalSession(QObject):
 
     @Slot(str)
     def write(self, data: str) -> None:
+        if self._arrancando:
+            self._en_espera.append(data)
+            return
         if self._alive and self._pty is not None:
             try:
                 self._pty.write(data)
@@ -333,6 +407,9 @@ class TerminalSession(QObject):
 
     @Slot(int, int)
     def resize(self, cols: int, rows: int) -> None:
+        if self._arrancando:
+            self._tam_pendiente = (cols, rows)
+            return
         if self._alive and self._pty is not None:
             try:
                 self._pty.setwinsize(max(4, rows), max(10, cols))
@@ -341,12 +418,19 @@ class TerminalSession(QObject):
 
     @Slot()
     def stop(self) -> None:
+        if self._arrancando:
+            self._cancelada = True
+            self._en_espera = []
         pty, self._pty = self._pty, None
         self._alive = False
         if pty is not None:
             # En otro hilo: `terminate()` duerme 0,1-0,2 s esperando al
             # proceso, y cerrar varias terminales congelaba la ventana.
             threading.Thread(target=_terminate, args=(pty,), daemon=True).start()
+
+
+#: Dos terminales arrancando a la vez no deben pisarse el manejador de Ctrl+C.
+_CANDADO_ARRANQUE = threading.Lock()
 
 
 @contextlib.contextmanager

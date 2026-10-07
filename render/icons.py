@@ -543,6 +543,21 @@ def _bug(p: QPainterPath) -> None:
         _line(p, 16.5, y, 20, y - 1.5)
 
 
+def _acoplar(p: QPainterPath) -> None:
+    """Devolver un panel suelto a su ventana: una flecha que entra en el marco."""
+    _rect(p, 3, 4.5, 18, 15, 2.5)
+    _line(p, 20, 1.5, 12, 9.5)
+    p.moveTo(12, 5.5)
+    p.lineTo(12, 9.5)
+    p.lineTo(16, 9.5)
+
+
+def _mini(p: QPainterPath) -> None:
+    """Modo mini: la ventana encogida en una esquina del marco."""
+    _rect(p, 3, 4.5, 18, 15, 2.5)
+    _rect(p, 11.5, 11.5, 7, 5.5, 1.2)
+
+
 def _split(p: QPainterPath) -> None:
     """Un marco partido en dos: varias terminales a la vista, lado a lado."""
     _rect(p, 3, 4, 18, 16, 2.5)
@@ -649,6 +664,7 @@ ICONS: dict[str, Draw] = {
     "expand": _expand, "compress": _compress, "link": _link,
     "scatter": _scatter, "share": _share, "histogram": _histogram, "history": _history,
     "build": _build, "database": _database, "table": _table,
+    "acoplar": _acoplar, "mini": _mini,
 }
 
 #: Los que se rellenan en vez de trazarse.  Un icono de carpeta con relleno se

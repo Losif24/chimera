@@ -83,6 +83,12 @@ Item {
     //: La celda desde la que se amplía con Mayús+clic (la última elegida sin Mayús).
     property var _ancla: null
     property bool _extendiendo: false
+    // Releer (guardar, filtrar) borra la celda actual sin avisar: sin esto, Mayús+clic
+    // ampliaba desde una celda que ya no estaba elegida.
+    Connections {
+        target: rejilla.modelo
+        function onModelReset() { rejilla._ancla = null; }
+    }
 
     HorizontalHeaderView {
         id: cabecera

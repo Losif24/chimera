@@ -1,5 +1,6 @@
 // Paleta.qml — Ctrl+K: ir a cualquier archivo, símbolo, carpeta, vista, informe u orden escribiendo un
 // trozo. «>» sólo órdenes · «@» sólo símbolos · «/» sólo carpetas. La fila elegida, en bloque invertido.
+// CODE la usa con su propia `fuente` (ver `paleta_code.py`): Ctrl+P, Ctrl+Mayús+P, F1.
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -9,9 +10,26 @@ Popup {
 
     //: Lo que hay que hacer con la fila elegida: {tipo, clave, texto}.
     signal elegido(var fila)
+    //: La fila encendida al moverse (CODE enseña esa línea mientras tanto) y el cierre sin elegir.
+    signal resaltada(var fila)
+    signal cancelada()
+    property bool _hecho: false
+    onActualChanged: if (root.opened && root.filas.length) root.resaltada(root.filas[root.actual])
+    onFilasChanged: if (root.opened && root.filas.length) root.resaltada(root.filas[Math.min(root.actual, root.filas.length - 1)])
+    onClosed: if (!root._hecho) root.cancelada()
 
     property var filas: []
     property int actual: 0
+    //: De dónde salen las filas para lo escrito; ANÁLISIS usa la de fábrica.
+    property var fuente: function(texto) { return app.paleta(texto); }
+    property string indicacion: "Archivo, símbolo, carpeta, vista u orden…"
+    property string ayuda: "> órdenes  ·  @ símbolos  ·  / carpetas"
+    //: Lo escrito ahora (para quien rellena `filas` más tarde, como el motor de BUSCAR).
+    readonly property string texto: campo.text
+    //: CODE la quiere a su escala: filas y letra más bajas.
+    property int altoFila: 34
+    property int letraCampo: 15
+    property int ancho: 640
     //: Lo secundario de la fila encendida (bloque blanco): gris medio, no el negro de la tinta.
     readonly property color grisSobreClaro: "#5C5C5C"
 
@@ -19,7 +37,7 @@ Popup {
     modal: true
     focus: true
     padding: 0
-    width: Math.min(640, (parent ? parent.width : 800) - 48)
+    width: Math.min(root.ancho, (parent ? parent.width : 800) - 48)
     height: cuerpo.implicitHeight
     x: ((parent ? parent.width : 0) - width) / 2
     y: (parent ? parent.height : 0) * 0.12
@@ -42,19 +60,24 @@ Popup {
     }
 
     function abrir(prefijo) {
+        root._hecho = false;
         campo.text = prefijo || "";
         root.open();
         campo.forceActiveFocus();
         buscar();
     }
     function buscar() {
-        root.filas = app.paleta(campo.text);
+        root.filas = root.fuente(campo.text);
         root.actual = 0;
         lista.positionViewAtBeginning();
     }
     function elegir(indice) {
         if (indice < 0 || indice >= root.filas.length) return;
         var fila = root.filas[indice];
+        // Una pista («> Órdenes»…) no cierra: escribe su prefijo y sigue.
+        if (fila.tipo === "pista") { campo.text = fila.clave; campo.forceActiveFocus(); root.buscar(); return; }
+        if (fila.tipo === "aviso") return;
+        root._hecho = true;
         root.close();
         root.elegido(fila);
     }
@@ -87,8 +110,8 @@ Popup {
             for (var i = 0; i < app.modes.length; i++)
                 if (app.modes[i].id === fila.clave) return app.modes[i].icon;
         }
-        return ({"archivo": "file", "símbolo": "code", "carpeta": "folder", "informe": "book",
-                 "orden": "chevron-right"})[fila.tipo] || "search";
+        return ({"archivo": "file", "símbolo": "code", "nombre": "code", "carpeta": "folder", "informe": "book",
+                 "orden": "chevron-right", "línea": "target", "pista": "info", "aviso": "info"})[fila.tipo] || "search";
     }
 
     // Unos milisegundos de espera: en un proyecto de diez mil archivos no se busca en cada letra.
@@ -100,16 +123,16 @@ Popup {
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.margins: 14
+            Layout.margins: root.altoFila < 30 ? 9 : 14
             spacing: 10
-            Icon { name: "search"; size: 16; tint: theme.ink_faint }
+            Icon { name: "search"; size: root.altoFila < 30 ? 14 : 16; tint: theme.ink_faint }
             TextField {
                 id: campo
                 Layout.fillWidth: true
-                placeholderText: "Archivo, símbolo, carpeta, vista u orden…"
+                placeholderText: root.indicacion
                 placeholderTextColor: theme.ink_faint
                 color: theme.ink
-                font.pixelSize: 15
+                font.pixelSize: root.letraCampo
                 font.family: theme.ui
                 background: Item {}
                 selectByMouse: true
@@ -123,7 +146,7 @@ Popup {
                 Keys.onEscapePressed: root.close()
             }
             Text {
-                text: "> órdenes  ·  @ símbolos  ·  / carpetas"
+                text: root.ayuda
                 color: theme.ink_faint
                 font.pixelSize: theme.tiny
                 font.family: theme.ui
@@ -152,7 +175,7 @@ Popup {
                 readonly property bool encendida: index === root.actual
                 width: lista.width - 12
                 x: 6
-                height: 34
+                height: root.altoFila
                 radius: 6
                 color: encendida ? theme.accent : (raton.containsMouse ? theme.raised : "transparent")
 

@@ -189,5 +189,8 @@
   ],
   "1.16.1": [
     "Detección archivos .bat en CODE"
+  ],
+  "1.17.0": [
+    "Mejora en rendimiento en Chimera CODE"
   ]
 }

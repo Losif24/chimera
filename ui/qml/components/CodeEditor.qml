@@ -58,6 +58,15 @@ VentanaSinMarco {
         if (!root.active) return;
         var pane = root._activePane();
         if (pane) pane.checkDisk();
+        arbolTimer.restart();
+    }
+    //: El árbol se relee al volver a la ventana (algo pudo crearse fuera), no en cada archivo
+    //: abierto como antes (0,2 s cada vez en un proyecto grande), y como mucho cada 8 s.
+    property real _arbolLeido: 0
+    Timer {
+        id: arbolTimer
+        interval: 400
+        onTriggered: if (Date.now() - root._arbolLeido > 8000 && !root._nothingOpen) sidebar.reload()
     }
 
     ListModel { id: openTabsModel }
@@ -92,7 +101,8 @@ VentanaSinMarco {
         root._vistaDe = vista;
         // Dividido, la pestaña de antes sigue a la vista y conservaría el teclado: se escribiría
         // en una mitad mientras Guardar actúa sobre la otra. El foco va con la pestaña.
-        if (root.dividido) {
+        // (Salvo que se esté eligiendo en BUSCAR: ahí la pestaña sólo enseña.)
+        if (root.dividido && !buscarPanel.conFoco) {
             var pane = root._activePane();
             if (pane && !pane.conFoco) root._enfocarActiva();
         }
@@ -212,7 +222,9 @@ VentanaSinMarco {
     readonly property int _titleHeight: 30
     //: Los paneles de los lados crecen con la ventana, con suelo y techo: en
     //: una pantalla grande el código gana el sitio, en una pequeña no se ahoga.
-    readonly property int _sidebarAncho: Math.round(Math.max(190, Math.min(260, root.width * 0.14)))
+    readonly property int _sidebarAncho: root._pestanaIzquierda === "buscar"
+        ? Math.round(Math.max(270, Math.min(400, root.width * 0.24)))
+        : Math.round(Math.max(190, Math.min(260, root.width * 0.14)))
     //: La historia pide más sitio que el esquema: el mensaje de cada commit tiene que leerse.
     readonly property int _outlineAncho: root.panelDerecho === "historia" && !root._panelDepuracion
                                          ? Math.round(Math.max(260, Math.min(340, root.width * 0.2)))
@@ -294,6 +306,269 @@ VentanaSinMarco {
     component MenuAction: Action {
         property string hint: ""
     }
+
+    // ── espacio de trabajo: paneles sueltos, BUSCAR, modo mini y enfoque ─────
+    // Cada panel puede salir a una ventana propia (`PanelSuelto`, por encima de ésta) y volver.
+    // Qué está suelto, dónde y si va encima se guarda en `code.espacio`.
+    readonly property var _titulosModulo: ({archivos: "ARCHIVOS", buscar: "BUSCAR", esquema: "ESQUEMA",
+                                            terminal: "TERMINAL", resultados: "RESULTADOS"})
+    property var espacio: root._leerEspacio()
+    function _leerEspacio() {
+        var e = {};
+        try { e = JSON.parse(app.uiPref("code.espacio") || "{}") || {}; } catch (error) { e = {}; }
+        return {sueltos: e.sueltos || {}, geo: e.geo || {}, encima: e.encima || {}, abiertos: e.abiertos || {}};
+    }
+    function _cambiarEspacio(cambio) {
+        var e = JSON.parse(JSON.stringify(root.espacio));
+        cambio(e);
+        root.espacio = e;
+        app.setUiPref("code.espacio", JSON.stringify(e));
+    }
+    function suelto(m) { return !!root.espacio.sueltos[m]; }
+    function soltarPanel(m) {
+        root._cambiarEspacio(function(e) { e.sueltos[m] = true; e.abiertos[m] = true; });
+        root.mostrarPanel(m);
+    }
+    function acoplarPanel(m) {
+        root._cambiarEspacio(function(e) { delete e.sueltos[m]; });
+        root.mostrarPanel(m);
+        root.requestActivate();
+    }
+    function acoplarTodo() { root._cambiarEspacio(function(e) { e.sueltos = {}; }); }
+    //: Que se vea, esté donde esté (en su sitio o suelto).
+    function mostrarPanel(m) {
+        if (m === "archivos" || m === "buscar") {
+            if (root.suelto(m)) {
+                if (root.espacio.abiertos[m] !== true) root._cambiarEspacio(function(e) { e.abiertos[m] = true; });
+            } else {
+                root.panelIzquierdo = m;
+                root.sidebarOpen = true;
+            }
+        } else if (m === "esquema") root.outlineOpen = true;
+        else if (m === "terminal") root.terminalOpen = true;
+        else if (m === "resultados") root.referencesOpen = true;
+        var v = root._ventanaDe(m);
+        if (v && root.suelto(m)) Qt.callLater(function() {
+            if (Qt.platform.pluginName !== "offscreen") v.raise();
+            v.requestActivate();
+        });
+    }
+    //: La × de un panel suelto: se oculta y sigue suelto para la próxima vez.
+    function ocultarSuelto(m) {
+        if (m === "archivos" || m === "buscar") root._cambiarEspacio(function(e) { e.abiertos[m] = false; });
+        else if (m === "esquema") root.outlineOpen = false;
+        else if (m === "terminal") root.terminalOpen = false;
+        else if (m === "resultados") root.referencesOpen = false;
+        root.requestActivate();
+    }
+    function alternarEncimaSuelto(m) { root._cambiarEspacio(function(e) { e.encima[m] = !e.encima[m]; }); }
+    function _ventanaDe(m) {
+        return ({archivos: ventanaArchivos, buscar: ventanaBuscar, esquema: ventanaEsquema,
+                 terminal: ventanaTerminal, resultados: ventanaResultados})[m] || null;
+    }
+    function _sueltoVisible(m) {
+        if (!root.visible || !root.suelto(m)) return false;
+        if (m === "archivos") return root.espacio.abiertos.archivos !== false;
+        if (m === "buscar") return root.espacio.abiertos.buscar === true;
+        if (m === "esquema") return root.outlineOpen || root._panelDepuracion;
+        if (m === "terminal") return root.terminalOpen;
+        return root.referencesOpen;
+    }
+    function guardarGeometria(m, v) {
+        root._cambiarEspacio(function(e) { e.geo[m] = {x: v.x, y: v.y, w: v.width, h: v.height}; });
+    }
+    //: La primera vez que sale: donde se dejó o, si no, junto al borde que le toca de esta ventana.
+    function _colocarSuelto(m, v) {
+        var g = root.espacio.geo[m];
+        var area = pantallas.areaUtil(g ? g.x + 20 : root.x + root.width / 2, g ? g.y + 10 : root.y + root.height / 2);
+        if (g && g.x >= area.x - 40 && g.y >= area.y - 10 && g.x < area.x + area.width - 60
+                && g.y < area.y + area.height - 40) {
+            v.width = Math.max(v.minimumWidth, g.w);
+            v.height = Math.max(v.minimumHeight, g.h);
+            v.x = g.x;
+            v.y = g.y;
+            return;
+        }
+        var lado = m === "archivos" || m === "buscar", abajo = m === "terminal" || m === "resultados";
+        var w = lado ? 320 : abajo ? Math.min(760, Math.round(Math.max(480, root.width * 0.6))) : 280;
+        var h = abajo ? 300 : Math.min(Math.round(Math.max(360, root.height * 0.75)), 680);
+        v.width = w;
+        v.height = h;
+        v.x = Math.max(area.x, Math.min(area.x + area.width - w, lado ? root.x + 24 : root.x + root.width - w - 24));
+        v.y = Math.max(area.y, Math.min(area.y + area.height - h, abajo ? root.y + root.height - h - 40 : root.y + 64));
+    }
+
+    //: Qué enseña la columna de la izquierda: «archivos» o «buscar» (de los que no están sueltos).
+    property string panelIzquierdo: app.uiPref("code.panelIzquierdo") === "buscar" ? "buscar" : "archivos"
+    onPanelIzquierdoChanged: app.setUiPref("code.panelIzquierdo", root.panelIzquierdo)
+    readonly property string _pestanaIzquierda: !root.suelto(root.panelIzquierdo) ? root.panelIzquierdo
+                                              : root.panelIzquierdo === "archivos" ? "buscar" : "archivos"
+    readonly property bool _izquierdaVisible: root._sidebarVisible && (!root.suelto("archivos") || !root.suelto("buscar"))
+    readonly property bool _derechaVisible: root._outlineVisible && !root.suelto("esquema")
+    readonly property bool _terminalDentro: root.terminalOpen && !root.suelto("terminal")
+    readonly property bool _resultadosDentro: root.referencesOpen && !root.suelto("resultados")
+    readonly property bool _esquemaALaVista: root.suelto("esquema") ? root._sueltoVisible("esquema") : root._outlineVisible
+    readonly property bool _buscarALaVista: root._sueltoVisible("buscar")
+                                           || (root._izquierdaVisible && root._pestanaIzquierda === "buscar")
+    //: Con la ventana estrecha, los interruptores de paneles de la barra de título se apartan (siguen en Ver).
+    readonly property bool _barraEstrecha: root.width < 820
+    readonly property string _nombreCarpeta: root.standalone
+        ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : (app.projects.current || "")
+    //: Dónde busca BUSCAR: la carpeta abierta o, con un archivo suelto, la suya.
+    readonly property string _raizBusqueda: root._openFolderPath()
+        || (root.rutaDisco ? root.rutaDisco.replace(/\\/g, "/").replace(/\/[^\/]*$/, "") : "")
+
+    //: Ctrl+B y el botón del árbol: el árbol de archivos, esté en la columna o suelto.
+    function alternarArchivos() {
+        if (root.suelto("archivos")) {
+            var abierto = root.espacio.abiertos.archivos !== false;
+            root._cambiarEspacio(function(e) { e.abiertos.archivos = !abierto; });
+        } else if (root.sidebarOpen && root._pestanaIzquierda !== "archivos") {
+            root.panelIzquierdo = "archivos";
+        } else {
+            root.sidebarOpen = !root.sidebarOpen;
+            if (root.sidebarOpen) root.panelIzquierdo = "archivos";
+        }
+    }
+    //: BUSCAR (Ctrl+T). Si la columna no cabe (ventana estrecha o modo mini), sale suelto.
+    function buscarSimbolos(texto, modo) {
+        if (!root.suelto("buscar") && (root.modoMini || root.width < 620)) root.soltarPanel("buscar");
+        else root.mostrarPanel("buscar");
+        Qt.callLater(function() { buscarPanel.enfocar(texto || "", modo || ""); });
+    }
+    //: Todo lo relacionado con un nombre (Alt+F12, el menú del editor).
+    function verRelacionado(nombre, ruta, linea) {
+        if (!nombre) return;
+        root.buscarSimbolos("", "");
+        Qt.callLater(function() { buscarPanel.verRelacionado(nombre, ruta || root.rutaDisco, linea || 0); });
+    }
+    function relacionadoDelCursor() {
+        var p = root._activePane();
+        var palabra = p ? p._wordNear() : "";
+        if (palabra) root.verRelacionado(palabra, root.rutaDisco, p.currentLine);
+        else root.buscarSimbolos("", "");
+    }
+    //: Lo elegido en el editor, si es corto y de una línea (para empezar a buscar con ello).
+    function _seleccionCorta() {
+        var p = root._activePane();
+        if (!p) return "";
+        var s = p.cursorYSeleccion();
+        if (s.hasta <= s.desde || s.hasta - s.desde > 80) return "";
+        var t = p.textoEntre(s.desde, s.hasta);
+        return t.indexOf("\n") >= 0 ? "" : t;
+    }
+    //: Un resultado de BUSCAR en el editor. Sin `enfocar` el teclado se queda en el panel.
+    function verEnEditor(ruta, linea, enfocar) {
+        var tab = root._pathForTab(ruta);
+        if (enfocar) {
+            root.openFile(tab, linea);
+            return;
+        }
+        var existente = root._tabIndexFor(tab);
+        if (existente >= 0) {
+            root.currentIndex = existente;
+        } else {
+            openTabsModel.append({path: tab, fileRoot: root._currentFileRoot(), untitled: false,
+                                  language: root._lenguajeDe(tab), dirty: false, newline: "LF",
+                                  grupo: root.grupoFoco, diferida: false});
+            root.currentIndex = openTabsModel.count - 1;
+            root._rememberSession();
+        }
+        Qt.callLater(function() {
+            var pane = root._activePane();
+            if (pane && linea) pane.verLinea(linea);
+        });
+    }
+
+    // ── modo mini, enfoque y siempre encima ──────────────────────────────────
+    //: Mini: una ventana ágil (media pantalla) con las pestañas y el código; lo suelto sigue a su lado.
+    property bool modoMini: false
+    property var _antesDeMini: null
+    //: Enfoque: sólo el código; lo de dentro se aparta y vuelve al salir.
+    property bool modoEnfoque: false
+    property var _antesDeEnfoque: null
+    property bool siempreEncima: app.uiPref("code.encima") === "true"
+    onSiempreEncimaChanged: app.setUiPref("code.encima", root.siempreEncima ? "true" : "false")
+    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
+           | (root.siempreEncima ? Qt.WindowStaysOnTopHint : 0)
+
+    function _paneles() {
+        return {sidebarOpen: root.sidebarOpen, outlineOpen: root.outlineOpen, terminalOpen: root.terminalOpen,
+                referencesOpen: root.referencesOpen, minimapOpen: root.minimapOpen};
+    }
+    //: Aparta lo que está DENTRO de la ventana; lo suelto se queda como está.
+    function _apartarPaneles(minimapa) {
+        root.sidebarOpen = false;
+        if (!root.suelto("esquema")) root.outlineOpen = false;
+        if (!root.suelto("terminal")) root.terminalOpen = false;
+        if (!root.suelto("resultados")) root.referencesOpen = false;
+        if (minimapa) root.minimapOpen = false;
+    }
+    function _reponerPaneles(p) {
+        if (!p) return;
+        root.sidebarOpen = p.sidebarOpen;
+        root.outlineOpen = p.outlineOpen;
+        root.terminalOpen = p.terminalOpen;
+        root.referencesOpen = p.referencesOpen;
+        root.minimapOpen = p.minimapOpen;
+    }
+    function alternarEnfoque() {
+        if (root.modoMini) return;
+        if (!root.modoEnfoque) {
+            root._antesDeEnfoque = root._paneles();
+            root._apartarPaneles(false);
+            root.modoEnfoque = true;
+        } else {
+            root.modoEnfoque = false;
+            root._reponerPaneles(root._antesDeEnfoque);
+            root._antesDeEnfoque = null;
+        }
+    }
+    function alternarMini() {
+        if (!root.modoMini) {
+            if (root.modoEnfoque) root.alternarEnfoque();
+            root._antesDeMini = {paneles: root._paneles(), maximizada: root._isMaximized, normal: root._normalGeometry,
+                                 x: root.x, y: root.y, w: root.width, h: root.height};
+            root._apartarPaneles(true);
+            root.modoMini = true;
+            var g = {};
+            try { g = JSON.parse(app.uiPref("code.mini") || "{}") || {}; } catch (error) { g = {}; }
+            var area = pantallas.areaUtil(g.w ? g.x + 20 : root.x + root.width / 2,
+                                          g.w ? g.y + 10 : root.y + root.height / 2);
+            // Ágil pero cómoda: ~la mitad de la pantalla (lo guardado, nunca por debajo de 720×480).
+            var w = Math.min(area.width, Math.max(720, g.w || Math.min(1120, Math.max(760, Math.round(area.width * 0.48)))));
+            var h = Math.min(area.height, Math.max(480, g.h || Math.min(820, Math.max(500, Math.round(area.height * 0.66)))));
+            var dentro = g.w && g.x >= area.x - 40 && g.y >= area.y - 10
+                         && g.x < area.x + area.width - 60 && g.y < area.y + area.height - 40;
+            root._maximized = false;
+            if (root.visibility === Window.Maximized) root.showNormal();
+            root.width = w;
+            root.height = h;
+            root.x = dentro ? g.x : area.x + area.width - w - 24;
+            root.y = dentro ? g.y : area.y + area.height - h - 24;
+        } else {
+            app.setUiPref("code.mini", JSON.stringify({x: root.x, y: root.y, w: root.width, h: root.height}));
+            var a = root._antesDeMini;
+            root.modoMini = false;
+            if (a) {
+                root._reponerPaneles(a.paneles);
+                root.width = a.w;
+                root.height = a.h;
+                root.x = a.x;
+                root.y = a.y;
+                if (a.maximizada) {
+                    root._maximize();
+                    root._normalGeometry = a.normal;
+                }
+            }
+            root._antesDeMini = null;
+        }
+        Qt.callLater(function() { var p = root._activePane(); if (p) p.focusEditor(); });
+    }
+    // En mini lo de dentro no cabe: lo que se abre sale suelto.
+    onSidebarOpenChanged: if (root.modoMini && root.sidebarOpen) { root.sidebarOpen = false; root.soltarPanel(root.panelIzquierdo); }
+    onOutlineOpenChanged: if (root.modoMini && root.outlineOpen && !root.suelto("esquema")) root.soltarPanel("esquema")
+    onReferencesOpenChanged: if (root.modoMini && root.referencesOpen && !root.suelto("resultados")) root.soltarPanel("resultados")
 
     property bool sidebarOpen: true
     //: Oculto de entrada: el sitio es para el código (se abre con su botón).
@@ -460,6 +735,10 @@ VentanaSinMarco {
     property var _instalando: null
     //: Para mirarlo desde fuera (las pruebas de `pruebas/_ventanas.py`).
     property alias depurador: depuracion
+    //: BUSCAR, para las pruebas (su id vive dentro de la columna).
+    property alias buscador: buscarPanel
+    property alias paleta: paletaCode
+    property alias arbol: sidebar
     //: {clave de ruta: {ruta, lineas}}: los puntos de parada de cada archivo.
     property var puntos: ({})
     //: La ruta en disco de lo último que se ejecutó (para reiniciar).
@@ -784,7 +1063,175 @@ VentanaSinMarco {
     }
 
     // ── símbolos del archivo: esquema, ruta y cuál contiene al cursor ────
-    readonly property var _simbolos: root.rutaDisco ? app.fileSymbols(root.rutaDisco) : []
+    //: El esquema del archivo activo. Del índice si lo sabe; si no, lo lee el proceso aparte y
+    //: llega por señal: escanear aquí un .cpp de 20.000 líneas congelaba la ventana 1,4 s al abrirlo.
+    property var _simbolos: []
+    property string _simbolosDe: ""
+    function _pedirSimbolos() {
+        var ruta = root.rutaDisco;
+        root._simbolosDe = ruta;
+        if (!ruta) { root._simbolos = []; return; }
+        var r = app.simbolosRapidos(ruta);
+        if (r.listo) root._simbolos = r.lista;
+        else motorCodigo.simbolos(root._raizBusqueda, ruta);
+    }
+
+    // El proceso aparte de CODE (ver `ui/explorar.py`): el esquema sin índice, los nombres del
+    // autocompletado, las marcas de git, las lentes y lo que completa la terminal. Nada de eso
+    // corre en el hilo de la ventana.
+    Explorador {
+        id: motorCodigo
+        onSimbolosListos: function(pedido, ruta, lista) { if (ruta === root._simbolosDe) root._simbolos = lista; }
+        onResultados: function(pedido, datos) { if (pedido === root._pedidoPaleta) root._filasDelMotor(datos); }
+    }
+
+    // ── la paleta: Ctrl+P archivos · Ctrl+Mayús+P o F1 órdenes · @ símbolos · # proyecto · : línea ──
+    // Las filas las arma `paleta_code.py`; «#» las trae el proceso aparte, como BUSCAR.
+    //: Lo último que se miró, lo más reciente primero (sólo esta sesión).
+    property var _vistos: []
+    onPathChanged: {
+        if (!root.path || !root._activeTabData || root._activeTabData.untitled) return;
+        var v = root._vistos.filter(function(r) { return r !== root.path; });
+        v.unshift(root.path);
+        root._vistos = v.slice(0, 30);
+    }
+    //: Las órdenes elegidas en la paleta, la última primero: salen arriba la próxima vez.
+    property var _ordenesUsadas: []
+    property int _pedidoPaleta: 0
+    //: Dónde estaba la vista al abrir la paleta: moverse por «@» o «:» la enseña, Esc vuelve.
+    property var _vistaPaleta: null
+    function abrirPaleta(prefijo) {
+        if (sidebar._all.length === 0) sidebar.reload();
+        var pane = root._paneEditable();
+        root._vistaPaleta = pane ? {pane: pane, y: pane.vistaY()} : null;
+        root.requestActivate();                 // desde una ventana suelta: el teclado, aquí
+        paletaCode.abrir(prefijo);
+    }
+    function _filasPaleta(texto) {
+        var t = texto.replace(/^\s+/, "");
+        if (t.charAt(0) === "#") {
+            var q = t.slice(1).trim();
+            root._pedidoPaleta = q && root._raizBusqueda ? motorCodigo.buscar(root._raizBusqueda, q, "nombres", {}) : 0;
+            if (q && root._raizBusqueda) return paletaCode.filas;     // se queda lo de antes hasta que llegue
+            return [{tipo: "aviso", texto: root._raizBusqueda ? "Escribe un nombre: función, clase, variable…"
+                                                              : "Abre una carpeta para buscar en todo el proyecto",
+                     clave: "", detalle: "", pista: "", marcas: []}];
+        }
+        root._pedidoPaleta = 0;
+        var abiertos = [];
+        for (var i = 0; i < openTabsModel.count; i++)
+            if (!openTabsModel.get(i).untitled) abiertos.push(openTabsModel.get(i).path);
+        var pane = root._paneEditable();
+        return app.paletaCode(texto, {
+            carpeta: root.standalone ? root.standaloneRoot : "",
+            base: root.standalone ? root._openFolderPath() : "",
+            abiertos: abiertos, vistos: root._vistos, actual: root.path,
+            ocultas: root._ordenesOcultas(), usadas: root._ordenesUsadas,
+            simbolos: root._simbolos, lineas: pane ? pane.totalLineas : 0
+        });
+    }
+    function _filasDelMotor(datos) {
+        if (!paletaCode.opened || paletaCode.texto.replace(/^\s+/, "").charAt(0) !== "#") return;
+        var filas = [], src = datos.filas || [];
+        for (var i = 0; i < src.length && filas.length < 50; i++) {
+            var f = src[i];
+            if (f.t !== "sim") continue;
+            var marcas = [], tramos = f.marcas || [];
+            for (var m = 0; m < tramos.length; m++)
+                for (var k = tramos[m][0]; k < tramos[m][1]; k++) marcas.push(k);
+            var donde = (f.dentro ? f.dentro + " · " : "") + f.rel + ":" + f.linea;
+            filas.push({tipo: "nombre", texto: f.corto, clave: f.ruta, linea: f.linea, detalle: donde,
+                        pista: f.tipo, marcas: marcas});
+        }
+        if (!filas.length)
+            filas.push({tipo: "aviso", texto: "Nada con ese nombre en el proyecto", clave: "", detalle: "",
+                        pista: "", marcas: []});
+        paletaCode.filas = filas;
+        paletaCode.actual = 0;
+    }
+    function _elegidoPaleta(fila) {
+        switch (fila.tipo) {
+        case "archivo": root.openFile(fila.clave); break;
+        case "nombre": root.verEnEditor(fila.clave, fila.linea, true); break;
+        case "símbolo":
+        case "línea": {
+            var pane = root._activePane();
+            if (pane) pane.jumpTo(fila.linea);
+            break;
+        }
+        case "orden": {
+            var usadas = root._ordenesUsadas.filter(function(x) { return x !== fila.clave; });
+            usadas.unshift(fila.clave);
+            root._ordenesUsadas = usadas.slice(0, 12);
+            // Un paso después: la paleta acaba de cerrarse y lo elegido puede abrir otro diálogo.
+            Qt.callLater(function() { root.orden(fila.clave); });
+            break;
+        }
+        }
+    }
+    //: Con una carpeta abierta, el proceso la lee por adelantado: BUSCAR y el autocompletado
+    //: están listos sin esperar (y no le cuesta nada a la ventana).
+    Timer {
+        id: prepararTimer
+        interval: 1500
+        onTriggered: if (root._raizBusqueda) motorCodigo.preparar(root._raizBusqueda)
+    }
+    on_RaizBusquedaChanged: { prepararTimer.restart(); root._vigilarArbol(); }
+    //: El vigía de la carpeta (`vigia_carpeta.py`): lo creado, borrado o renombrado fuera de CODE
+    //: llega solo al árbol, a Ctrl+P y (con `preparar`) a BUSCAR y al autocompletado.
+    function _vigilarArbol() { app.vigilarArbol(root.standalone ? root.standaloneRoot : "", root._openFolderPath()); }
+    Connections {
+        target: app
+        function onArbolCambiado(clave, filas) {
+            if (clave !== (root.standalone ? root.standaloneRoot : "")) return;
+            sidebar._all = filas;
+            root._arbolLeido = Date.now();
+            prepararTimer.restart();
+            if (paletaCode.opened && paletaCode.texto.charAt(0) !== "#") paletaCode.buscar();
+        }
+        //: Lo escrito por fuera en un archivo abierto: sin cambios propios se recarga ya (ver `checkDisk`).
+        function onArchivosTocados(rutas) {
+            var tocadas = {};
+            for (var k = 0; k < rutas.length; k++) tocadas[rutas[k].toLowerCase()] = true;
+            for (var i = 0; i < openTabsModel.count; i++) {
+                if (openTabsModel.get(i).untitled || !tocadas[root._rutaDePestana(i).toLowerCase()]) continue;
+                var pane = editorRepeater.itemAt(i);
+                if (pane) pane.checkDisk();
+            }
+        }
+    }
+
+    // ── a la Papelera (Supr en el árbol, o su menú) ─────────────────────────
+    //: Pregunta (Intro acepta) y manda a la Papelera de Windows: se puede recuperar. Las pestañas
+    //: de lo borrado se cierran; si alguna tenía cambios sin guardar, se avisa antes.
+    function aPapelera(ruta, esCarpeta) {
+        if (!ruta) return;
+        var nombre = ruta.replace(/[\\/]+$/, "").split("/").pop();
+        // Las carpetas del árbol van relativas aunque los archivos de una carpeta suelta no: en absoluto.
+        var absoluta = root._rutaDeFila(ruta), bajo = absoluta.toLowerCase();
+        var dentro = function(i) {
+            var p = root._rutaDePestana(i).toLowerCase();
+            return p === bajo || (esCarpeta && p.indexOf(bajo + "/") === 0);
+        };
+        var pestanas = root._indicesDe(dentro);
+        var sucias = pestanas.filter(function(i) { return openTabsModel.get(i).dirty; }).length;
+        var detalle = (esCarpeta ? "La carpeta y todo lo que tiene dentro. " : "")
+                      + (sucias ? (sucias === 1 ? "Tiene cambios sin guardar: se perderán. "
+                                                : sucias + " pestañas tienen cambios sin guardar: se perderán. ") : "")
+                      + "Se puede recuperar desde la Papelera.";
+        confirmarCode.preguntar("ENVIAR A LA PAPELERA",
+                                "¿Mandar <b>" + nombre + "</b> a la Papelera de Windows?",
+                                detalle, "A la Papelera", "trash", function() {
+            var r = app.trashPath(absoluta);
+            if (!r.ok) { root.flash(r.error); return; }
+            root._doCloseTabs(root._indicesDe(dentro).sort(function(a, b) { return b - a; }));
+            var fila = sidebar._indiceDe(ruta);
+            sidebar.reload();
+            if (!root.standalone) app.projects.reindex();
+            sidebar.elegirCercana(fila);
+            root.flash("En la Papelera: " + nombre);
+        });
+    }
     //: [{name, kind, line}] de fuera adentro: dónde está el cursor.
     readonly property var _rutaSimbolos: {
         var pane = root._activePane();
@@ -984,8 +1431,8 @@ VentanaSinMarco {
            + (root.dirty ? " ●" : "") + "  —  Chimera"
     width: 1240
     height: 820
-    minimumWidth: 760
-    minimumHeight: 460
+    minimumWidth: root.modoMini ? 520 : 560
+    minimumHeight: root.modoMini ? 320 : 360
     color: theme.background
 
     signal flash(string message)
@@ -1034,76 +1481,187 @@ VentanaSinMarco {
     //: del `Keys.onPressed` del texto: con el foco en el árbol de archivos o
     //: en el buscador —donde está justo después de abrir algo— Ctrl+S no
     //: hacía nada y el archivo se quedaba sin guardar sin decir ni pío.
-    Shortcut { sequences: root.atajo("archivo.guardar"); onActivated: root.save() }
-    Shortcut { sequences: root.atajo("terminal.alternar"); onActivated: root.terminalOpen = !root.terminalOpen }
-    Shortcut { sequences: root.atajo("terminal.nueva"); onActivated: root.newTerminal("") }
+    Shortcut { sequences: root.atajo("archivo.guardar"); onActivated: root.orden("archivo.guardar") }
+    Shortcut { sequences: root.atajo("terminal.alternar"); onActivated: root.orden("terminal.alternar") }
+    Shortcut { sequences: root.atajo("terminal.nueva"); onActivated: root.orden("terminal.nueva") }
     // Dos secuencias para acercar a propósito: "Ctrl++" es lo que se lee,
     // pero el teclado en realidad manda Ctrl+Shift+= en la fila de
     // números —sin las dos, el zoom sólo funciona desde el teclado
     // numérico—.
-    Shortcut { sequences: root.atajo("vista.acercar"); onActivated: root.zoomIn() }
-    Shortcut { sequences: root.atajo("vista.alejar"); onActivated: root.zoomOut() }
-    Shortcut { sequences: root.atajo("vista.restablecer"); onActivated: root.zoomReset() }
+    Shortcut { sequences: root.atajo("vista.acercar"); onActivated: root.orden("vista.acercar") }
+    Shortcut { sequences: root.atajo("vista.alejar"); onActivated: root.orden("vista.alejar") }
+    Shortcut { sequences: root.atajo("vista.restablecer"); onActivated: root.orden("vista.restablecer") }
     // Como en VS Code: Ctrl+B esconde el explorador y deja el código a lo ancho.
-    Shortcut { sequences: root.atajo("vista.arbol"); onActivated: root.sidebarOpen = !root.sidebarOpen }
-    Shortcut { sequences: root.atajo("pestana.cerrar"); onActivated: root.closeTab(root.currentIndex) }
-    Shortcut { sequences: root.atajo("pestana.cerrarTodas"); onActivated: root.closeAllTabs() }
+    Shortcut { sequences: root.atajo("vista.arbol"); onActivated: root.orden("vista.arbol") }
+    Shortcut { sequences: root.atajo("pestana.cerrar"); onActivated: root.orden("pestana.cerrar") }
+    Shortcut { sequences: root.atajo("pestana.cerrarTodas"); onActivated: root.orden("pestana.cerrarTodas") }
     // Los del menú Archivo, con las teclas de VS Code.
-    Shortcut { sequences: root.atajo("archivo.nuevo"); onActivated: root.newUntitled() }
-    Shortcut { sequences: root.atajo("archivo.nuevoEnCarpeta"); onActivated: if (!root._nothingOpen) root._newEntry("file") }
-    Shortcut { sequences: root.atajo("ventana.nueva"); onActivated: ipc.send("code", { cmd: "newWindow" }) }
-    Shortcut { sequences: root.atajo("analisis.ver"); onActivated: root.openInAnalysis() }
-    Shortcut { sequences: root.atajo("historia.ver"); onActivated: if (root.path !== "") root.toggleHistoria() }
-    Shortcut { sequences: root.atajo("archivo.abrir"); onActivated: root.showOpenFile() }
-    Shortcut { sequences: root.atajo("carpeta.abrir"); onActivated: openFolderDialog.open() }
-    Shortcut { sequences: root.atajo("pestana.reabrir"); onActivated: root.reopenClosedTab() }
-    Shortcut { sequences: root.atajo("archivo.guardarComo"); onActivated: root.saveAs() }
-    Shortcut { sequences: root.atajo("archivo.guardarTodo"); onActivated: root.saveAll() }
-    Shortcut { sequences: root.atajo("carpeta.cerrar"); onActivated: if (!root._nothingOpen) root.closeFolder() }
+    Shortcut { sequences: root.atajo("archivo.nuevo"); onActivated: root.orden("archivo.nuevo") }
+    Shortcut { sequences: root.atajo("archivo.nuevoEnCarpeta"); onActivated: root.orden("archivo.nuevoEnCarpeta") }
+    Shortcut { sequences: root.atajo("ventana.nueva"); onActivated: root.orden("ventana.nueva") }
+    Shortcut { sequences: root.atajo("analisis.ver"); onActivated: root.orden("analisis.ver") }
+    Shortcut { sequences: root.atajo("historia.ver"); onActivated: root.orden("historia.ver") }
+    Shortcut { sequences: root.atajo("archivo.abrir"); onActivated: root.orden("archivo.abrir") }
+    Shortcut { sequences: root.atajo("carpeta.abrir"); onActivated: root.orden("carpeta.abrir") }
+    Shortcut { sequences: root.atajo("pestana.reabrir"); onActivated: root.orden("pestana.reabrir") }
+    Shortcut { sequences: root.atajo("archivo.guardarComo"); onActivated: root.orden("archivo.guardarComo") }
+    Shortcut { sequences: root.atajo("archivo.guardarTodo"); onActivated: root.orden("archivo.guardarTodo") }
+    Shortcut { sequences: root.atajo("carpeta.cerrar"); onActivated: root.orden("carpeta.cerrar") }
     // Sin marco del sistema, Alt+F4 no siempre llega como cierre de ventana.
     Shortcut { sequence: "Alt+F4"; onActivated: root.close() }
-    Shortcut { sequences: root.atajo("pestana.siguiente"); onActivated: root._cycleTab(1) }
-    Shortcut { sequences: root.atajo("pestana.anterior"); onActivated: root._cycleTab(-1) }
-    Shortcut { sequences: root.atajo("ir.linea"); onActivated: root.irALinea() }
-    Shortcut { sequences: root.atajo("vista.ajuste"); onActivated: root.alternarAjuste() }
-    Shortcut { sequences: root.atajo("editor.dividir"); onActivated: root.dividirEditor() }
-    Shortcut { sequences: root.atajo("editor.unir"); onActivated: if (root.dividido) root.unirMitades() }
-    Shortcut { sequences: root.atajo("editor.mitadIzquierda"); onActivated: root.irALaMitad(0) }
-    Shortcut { sequences: root.atajo("editor.mitadDerecha"); onActivated: if (root.dividido) root.irALaMitad(1) }
+    Shortcut { sequences: root.atajo("pestana.siguiente"); onActivated: root.orden("pestana.siguiente") }
+    Shortcut { sequences: root.atajo("pestana.anterior"); onActivated: root.orden("pestana.anterior") }
+    Shortcut { sequences: root.atajo("ir.linea"); onActivated: root.orden("ir.linea") }
+    Shortcut { sequences: root.atajo("vista.ajuste"); onActivated: root.orden("vista.ajuste") }
+    Shortcut { sequences: root.atajo("editor.dividir"); onActivated: root.orden("editor.dividir") }
+    Shortcut { sequences: root.atajo("editor.unir"); onActivated: root.orden("editor.unir") }
+    Shortcut { sequences: root.atajo("editor.mitadIzquierda"); onActivated: root.orden("editor.mitadIzquierda") }
+    Shortcut { sequences: root.atajo("editor.mitadDerecha"); onActivated: root.orden("editor.mitadDerecha") }
     // Mismas teclas que casi cualquier editor de código: no hay nada que
     // aprender de nuevo aquí a propósito.
-    Shortcut { sequences: root.atajo("codigo.definicion"); onActivated: { var p = root._paneEditable(); if (p) p.goToDefinition(); } }
-    Shortcut { sequences: root.atajo("codigo.referencias"); onActivated: { var p = root._paneEditable(); if (p) p.findReferences(); } }
-    Shortcut { sequences: root.atajo("codigo.usos"); onActivated: { var p = root._paneEditable(); if (p) p.possibleUses(); } }
-    Shortcut { sequences: root.atajo("codigo.renombrar"); onActivated: { var p = root._paneEditable(); if (p) p.renameSymbol(); } }
-    Shortcut { sequences: root.atajo("buscar.proyecto"); onActivated: root.openSearch() }
+    Shortcut { sequences: root.atajo("codigo.definicion"); onActivated: root.orden("codigo.definicion") }
+    Shortcut { sequences: root.atajo("codigo.referencias"); onActivated: root.orden("codigo.referencias") }
+    Shortcut { sequences: root.atajo("codigo.usos"); onActivated: root.orden("codigo.usos") }
+    Shortcut { sequences: root.atajo("codigo.renombrar"); onActivated: root.orden("codigo.renombrar") }
+    Shortcut { sequences: root.atajo("buscar.proyecto"); onActivated: root.orden("buscar.proyecto") }
+    Shortcut { sequences: root.atajo("buscar.simbolos"); onActivated: root.orden("buscar.simbolos") }
+    Shortcut { sequences: root.atajo("buscar.relacionado"); onActivated: root.orden("buscar.relacionado") }
+    Shortcut { sequences: root.atajo("buscar.pendientes"); onActivated: root.orden("buscar.pendientes") }
+    Shortcut { sequences: root.atajo("vista.mini"); onActivated: root.orden("vista.mini") }
+    Shortcut { sequences: root.atajo("vista.enfoque"); onActivated: root.orden("vista.enfoque") }
+    Shortcut { sequences: root.atajo("vista.encima"); onActivated: root.orden("vista.encima") }
     // Buscar/reemplazar DENTRO del archivo abierto — distinto de
     // Ctrl+Mayús+F, que busca en el proyecto entero y no toca el cursor.
-    Shortcut { sequences: root.atajo("buscar.archivo"); onActivated: { var p = root._paneEditable(); if (p) p.openFind(); } }
-    Shortcut { sequences: root.atajo("linea.comentar"); onActivated: { var p = root._paneEditable(); if (p) p.toggleComment(); } }
-    Shortcut { sequences: root.atajo("linea.duplicar"); onActivated: { var p = root._paneEditable(); if (p) p.duplicateLine(); } }
-    Shortcut { sequences: root.atajo("linea.subir"); onActivated: { var p = root._paneEditable(); if (p) p.moveLineUp(); } }
-    Shortcut { sequences: root.atajo("linea.bajar"); onActivated: { var p = root._paneEditable(); if (p) p.moveLineDown(); } }
-    Shortcut { sequences: root.atajo("codigo.plegar"); onActivated: { var p = root._paneEditable(); if (p) p.fold(); } }
-    Shortcut { sequences: root.atajo("codigo.desplegar"); onActivated: { var p = root._paneEditable(); if (p) p.unfold(); } }
-    Shortcut { sequences: root.atajo("codigo.plegarTodo"); onActivated: { var p = root._paneEditable(); if (p) p.foldAll(); } }
-    Shortcut { sequences: root.atajo("codigo.desplegarTodo"); onActivated: { var p = root._paneEditable(); if (p) p.unfoldAll(); } }
-    Shortcut { sequences: root.atajo("cursor.arriba"); onActivated: { var p = root._paneEditable(); if (p) p.addCursorVertical(-1); } }
-    Shortcut { sequences: root.atajo("cursor.abajo"); onActivated: { var p = root._paneEditable(); if (p) p.addCursorVertical(1); } }
-    Shortcut { sequences: root.atajo("cursor.apariciones"); onActivated: { var p = root._paneEditable(); if (p) p.cursorsAtOccurrences(); } }
-    Shortcut { sequences: root.atajo("buscar.reemplazarProyecto"); onActivated: root.openReplace() }
-    Shortcut { sequences: root.atajo("ejecutar.depurar"); onActivated: root.continuarOEjecutar() }
-    Shortcut { sequences: root.atajo("sql.actual"); enabled: root._esSql; onActivated: root.ejecutarSqlEnDb("actual") }
-    Shortcut { sequences: root.atajo("sql.todo"); enabled: root._esSql; onActivated: root.ejecutarSqlEnDb("todo") }
-    Shortcut { sequences: root.atajo("ejecutar.seguido"); onActivated: if (!root.depurando) root.ejecutarPython("seguido") }
-    Shortcut { sequences: root.atajo("ejecutar.paso"); onActivated: root.pasoOSobre() }
-    Shortcut { sequences: root.atajo("ejecutar.entrar"); onActivated: root.ordenDepuracion("entrar") }
-    Shortcut { sequences: root.atajo("ejecutar.salir"); onActivated: root.ordenDepuracion("salir") }
-    Shortcut { sequences: root.atajo("ejecutar.detener"); onActivated: root.detenerPython() }
-    Shortcut { sequences: root.atajo("ejecutar.reiniciar"); onActivated: root.reiniciarPython() }
-    Shortcut { sequences: root.atajo("ejecutar.punto"); onActivated: { var p = root._paneEditable(); if (p) p.toggleBreakpointHere(); } }
-    Shortcut { sequences: root.atajo("proyecto.compilar"); onActivated: root.compilarProyecto() }
-    Shortcut { sequences: root.atajo("proyecto.ejecutar"); onActivated: root.ejecutarProyecto() }
+    Shortcut { sequences: root.atajo("buscar.archivo"); onActivated: root.orden("buscar.archivo") }
+    Shortcut { sequences: root.atajo("linea.comentar"); onActivated: root.orden("linea.comentar") }
+    Shortcut { sequences: root.atajo("linea.duplicar"); onActivated: root.orden("linea.duplicar") }
+    Shortcut { sequences: root.atajo("linea.subir"); onActivated: root.orden("linea.subir") }
+    Shortcut { sequences: root.atajo("linea.bajar"); onActivated: root.orden("linea.bajar") }
+    Shortcut { sequences: root.atajo("codigo.plegar"); onActivated: root.orden("codigo.plegar") }
+    Shortcut { sequences: root.atajo("codigo.desplegar"); onActivated: root.orden("codigo.desplegar") }
+    Shortcut { sequences: root.atajo("codigo.plegarTodo"); onActivated: root.orden("codigo.plegarTodo") }
+    Shortcut { sequences: root.atajo("codigo.desplegarTodo"); onActivated: root.orden("codigo.desplegarTodo") }
+    Shortcut { sequences: root.atajo("cursor.arriba"); onActivated: root.orden("cursor.arriba") }
+    Shortcut { sequences: root.atajo("cursor.abajo"); onActivated: root.orden("cursor.abajo") }
+    Shortcut { sequences: root.atajo("cursor.apariciones"); onActivated: root.orden("cursor.apariciones") }
+    Shortcut { sequences: root.atajo("buscar.reemplazarProyecto"); onActivated: root.orden("buscar.reemplazarProyecto") }
+    Shortcut { sequences: root.atajo("ejecutar.depurar"); onActivated: root.orden("ejecutar.depurar") }
+    Shortcut { sequences: root.atajo("sql.actual"); enabled: root._esSql; onActivated: root.orden("sql.actual") }
+    Shortcut { sequences: root.atajo("sql.todo"); enabled: root._esSql; onActivated: root.orden("sql.todo") }
+    Shortcut { sequences: root.atajo("ejecutar.seguido"); onActivated: root.orden("ejecutar.seguido") }
+    Shortcut { sequences: root.atajo("ejecutar.paso"); onActivated: root.orden("ejecutar.paso") }
+    Shortcut { sequences: root.atajo("ejecutar.entrar"); onActivated: root.orden("ejecutar.entrar") }
+    Shortcut { sequences: root.atajo("ejecutar.salir"); onActivated: root.orden("ejecutar.salir") }
+    Shortcut { sequences: root.atajo("ejecutar.detener"); onActivated: root.orden("ejecutar.detener") }
+    Shortcut { sequences: root.atajo("ejecutar.reiniciar"); onActivated: root.orden("ejecutar.reiniciar") }
+    Shortcut { sequences: root.atajo("ejecutar.punto"); onActivated: root.orden("ejecutar.punto") }
+    Shortcut { sequences: root.atajo("proyecto.compilar"); onActivated: root.orden("proyecto.compilar") }
+    Shortcut { sequences: root.atajo("proyecto.ejecutar"); onActivated: root.orden("proyecto.ejecutar") }
+    Shortcut { sequences: root.atajo("paleta.archivos"); onActivated: root.orden("paleta.archivos") }
+    Shortcut { sequences: root.atajo("paleta.ordenes"); onActivated: root.orden("paleta.ordenes") }
+    Shortcut { sequences: root.atajo("paleta.simbolos"); onActivated: root.orden("paleta.simbolos") }
+
+    //: Lo que hace cada acción (las de `atajos.py` y las de los menús): un solo sitio para las
+    //: teclas, la paleta (Ctrl+Mayús+P / F1) y las ventanas sueltas.
+    function orden(id) {
+        switch (id) {
+        case "archivo.guardar": root.save(); break;
+        case "terminal.alternar": root.terminalOpen = !root.terminalOpen; break;
+        case "terminal.nueva": root.newTerminal(""); break;
+        case "vista.acercar": root.zoomIn(); break;
+        case "vista.alejar": root.zoomOut(); break;
+        case "vista.restablecer": root.zoomReset(); break;
+        case "vista.arbol": root.alternarArchivos(); break;
+        case "pestana.cerrar": root.closeTab(root.currentIndex); break;
+        case "pestana.cerrarTodas": root.closeAllTabs(); break;
+        case "archivo.nuevo": root.newUntitled(); break;
+        case "archivo.nuevoEnCarpeta": if (!root._nothingOpen) root._newEntry("file"); break;
+        case "ventana.nueva": ipc.send("code", { cmd: "newWindow" }); break;
+        case "analisis.ver": root.openInAnalysis(); break;
+        case "historia.ver": if (root.path !== "") root.toggleHistoria(); break;
+        case "archivo.abrir": root.showOpenFile(); break;
+        case "carpeta.abrir": openFolderDialog.open(); break;
+        case "pestana.reabrir": root.reopenClosedTab(); break;
+        case "archivo.guardarComo": root.saveAs(); break;
+        case "archivo.guardarTodo": root.saveAll(); break;
+        case "carpeta.cerrar": if (!root._nothingOpen) root.closeFolder(); break;
+        case "pestana.siguiente": root._cycleTab(1); break;
+        case "pestana.anterior": root._cycleTab(-1); break;
+        case "ir.linea": root.irALinea(); break;
+        case "vista.ajuste": root.alternarAjuste(); break;
+        case "editor.dividir": root.dividirEditor(); break;
+        case "editor.unir": if (root.dividido) root.unirMitades(); break;
+        case "editor.mitadIzquierda": root.irALaMitad(0); break;
+        case "editor.mitadDerecha": if (root.dividido) root.irALaMitad(1); break;
+        case "codigo.definicion": { var p = root._paneEditable(); if (p) p.goToDefinition(); } break;
+        case "codigo.referencias": { var p = root._paneEditable(); if (p) p.findReferences(); } break;
+        case "codigo.usos": { var p = root._paneEditable(); if (p) p.possibleUses(); } break;
+        case "codigo.renombrar": { var p = root._paneEditable(); if (p) p.renameSymbol(); } break;
+        case "buscar.proyecto": root.openSearch(); break;
+        case "buscar.simbolos": root.buscarSimbolos(root._seleccionCorta(), ""); break;
+        case "buscar.relacionado": root.relacionadoDelCursor(); break;
+        case "buscar.pendientes": root.buscarSimbolos("", "comentarios"); break;
+        case "vista.mini": root.alternarMini(); break;
+        case "vista.enfoque": root.alternarEnfoque(); break;
+        case "vista.encima": root.siempreEncima = !root.siempreEncima; break;
+        case "buscar.archivo": { var p = root._paneEditable(); if (p) p.openFind(); } break;
+        case "linea.comentar": { var p = root._paneEditable(); if (p) p.toggleComment(); } break;
+        case "linea.duplicar": { var p = root._paneEditable(); if (p) p.duplicateLine(); } break;
+        case "linea.subir": { var p = root._paneEditable(); if (p) p.moveLineUp(); } break;
+        case "linea.bajar": { var p = root._paneEditable(); if (p) p.moveLineDown(); } break;
+        case "codigo.plegar": { var p = root._paneEditable(); if (p) p.fold(); } break;
+        case "codigo.desplegar": { var p = root._paneEditable(); if (p) p.unfold(); } break;
+        case "codigo.plegarTodo": { var p = root._paneEditable(); if (p) p.foldAll(); } break;
+        case "codigo.desplegarTodo": { var p = root._paneEditable(); if (p) p.unfoldAll(); } break;
+        case "cursor.arriba": { var p = root._paneEditable(); if (p) p.addCursorVertical(-1); } break;
+        case "cursor.abajo": { var p = root._paneEditable(); if (p) p.addCursorVertical(1); } break;
+        case "cursor.apariciones": { var p = root._paneEditable(); if (p) p.cursorsAtOccurrences(); } break;
+        case "buscar.reemplazarProyecto": root.openReplace(); break;
+        case "ejecutar.depurar": root.continuarOEjecutar(); break;
+        case "sql.actual": if (root._esSql) { root.ejecutarSqlEnDb("actual"); } break;
+        case "sql.todo": if (root._esSql) { root.ejecutarSqlEnDb("todo"); } break;
+        case "ejecutar.seguido": if (!root.depurando) root.ejecutarPython("seguido"); break;
+        case "ejecutar.paso": root.pasoOSobre(); break;
+        case "ejecutar.entrar": root.ordenDepuracion("entrar"); break;
+        case "ejecutar.salir": root.ordenDepuracion("salir"); break;
+        case "ejecutar.detener": root.detenerPython(); break;
+        case "ejecutar.reiniciar": root.reiniciarPython(); break;
+        case "ejecutar.punto": { var p = root._paneEditable(); if (p) p.toggleBreakpointHere(); } break;
+        case "proyecto.compilar": root.compilarProyecto(); break;
+        case "proyecto.ejecutar": root.ejecutarProyecto(); break;
+        // Las que sólo estaban en los menús (`paleta_code.EXTRAS`).
+        case "menu.nuevaCarpeta": if (!root._nothingOpen) root._newEntry("folder"); break;
+        case "menu.revertir": if (root.path) root.revertFile(); break;
+        case "menu.autoguardado": root.toggleAutosave(); break;
+        case "menu.copiarRuta": if (root.rutaDisco) { app.copyText(root.rutaDisco); root.flash("Ruta copiada"); } break;
+        case "menu.copiarRelativa": if (root.path) { app.copyText(root._breadcrumbParts.join("/")); root.flash("Ruta relativa copiada"); } break;
+        case "menu.revelarArbol": if (root.path) sidebar.revealFolder(root._breadcrumbParts.slice(0, -1).join("/")); break;
+        case "menu.revelarSistema": if (root.path) app.revealInExplorer(root._rutaDePestana(root.currentIndex)); break;
+        case "menu.esquema": root.outlineOpen = !root.outlineOpen; break;
+        case "menu.minimapa": root.minimapOpen = !root.minimapOpen; break;
+        case "menu.apariencia": colorsDialog.open(); break;
+        case "menu.atajos": atajosDialog.abrir(); break;
+        case "menu.comandosTerminal": manageCommandsDialog.reload(); manageCommandsDialog.open(); break;
+        case "menu.carpetaDatos": app.openDataFolder(); break;
+        case "menu.launcher": root.returnToLauncher(); break;
+        case "menu.cerrarVentana": root.close(); break;
+        // La paleta misma.
+        case "paleta.archivos": root.abrirPaleta(""); break;
+        case "paleta.ordenes": root.abrirPaleta(">"); break;
+        case "paleta.simbolos": root.abrirPaleta("@"); break;
+        }
+    }
+    //: Las que ahora no harían nada: la paleta no las ofrece.
+    function _ordenesOcultas() {
+        var fuera = [];
+        if (!root._esSql) fuera.push("sql.actual", "sql.todo");
+        if (!root.dividido) fuera.push("editor.unir", "editor.mitadDerecha");
+        if (!root.path) fuera.push("historia.ver", "menu.revertir", "menu.copiarRuta", "menu.copiarRelativa",
+                                   "menu.revelarArbol", "menu.revelarSistema", "paleta.simbolos");
+        if (root._nothingOpen) fuera.push("carpeta.cerrar", "archivo.nuevoEnCarpeta", "menu.nuevaCarpeta");
+        if (!root.depurando) fuera.push("ejecutar.paso", "ejecutar.entrar", "ejecutar.salir");
+        return fuera;
+    }
 
     //: Dentro de la mitad del foco: con el editor dividido, Ctrl+Tab no salta a la otra.
     function _cycleTab(direction) {
@@ -1342,7 +1900,7 @@ VentanaSinMarco {
     HistoriaArchivo { id: historiaArchivo }
     //: Qué enseña la columna derecha: «esquema» o «historia» (DEPURACIÓN manda sobre las dos).
     property string panelDerecho: "esquema"
-    readonly property bool _historiaVisible: root._outlineVisible && !root._panelDepuracion
+    readonly property bool _historiaVisible: root._esquemaALaVista && !root._panelDepuracion
                                              && root.panelDerecho === "historia"
     onPanelDerechoChanged: root._syncPanelWidths()
     function verPanelDerecho(cual) {
@@ -1358,7 +1916,7 @@ VentanaSinMarco {
         if (root._historiaVisible && root.rutaDisco) historiaArchivo.cargar(root.rutaDisco, false);
     }
     on_HistoriaVisibleChanged: root._cargarHistoria()
-    onRutaDiscoChanged: root._cargarHistoria()
+    onRutaDiscoChanged: { root._cargarHistoria(); root._pedirSimbolos(); }
     //: La autoría de una línea abre su commit: el panel, y las diferencias en esa misma línea.
     function verCommit(commit, linea) {
         var p = root._activePane();
@@ -1391,7 +1949,7 @@ VentanaSinMarco {
     property int _reindexados: 0
     Connections {
         target: app.projects
-        function onSilentlyReindexed() { root._reindexados++; }
+        function onSilentlyReindexed() { root._reindexados++; sidebar.reload(); root._pedirSimbolos(); }
         function onIndexed() { root._reindexados++; }
         function onOpened() { root._reindexados++; }
     }
@@ -1577,7 +2135,9 @@ VentanaSinMarco {
     // archivo que aún no estaba abierto —si ya lo estaba, `_tabIndexFor` lo
     // encuentra igual y el salto de línea llega abajo lo mismo—.
     //: `grupo`, opcional: la mitad donde abrirla (por omisión, la del foco).
-    function openFile(filePath, line, grupo) {
+    //: `enArbol`: abierto con un clic en el árbol; el teclado se queda ahí (↑↓, Supr…) y lo que se
+    //: escriba pasa al editor (ver `sidebar.teclaArbol`).
+    function openFile(filePath, line, grupo, enArbol) {
         var existing = root._tabIndexFor(filePath);
         if (existing >= 0) {
             root.currentIndex = existing;
@@ -1591,9 +2151,9 @@ VentanaSinMarco {
         root._rememberSession();
         // El árbol lateral es una foto propia (ver `Bridge.projectFiles`) que
         // nadie más refresca por su cuenta: sin esto, abrir el editor por
-        // primera vez —desde la ventana principal, sin pasar antes por el
-        // botón CODE— lo dejaba vacío para siempre.
-        sidebar.reload();
+        // primera vez lo dejaba vacío. Sólo si está vacío: re-recorrer la
+        // carpeta en CADA archivo abierto costaba ~0,2 s en un proyecto grande.
+        if (sidebar._all.length === 0) sidebar.reload();
         // Maximizada de fábrica, pedido tal cual: `_present()` le da el tamaño
         // ANTES de mostrarla, sin parpadeo del tamaño pequeño de por medio.
         root._present();
@@ -1604,7 +2164,8 @@ VentanaSinMarco {
         Qt.callLater(function() {
             var pane = root._activePane();
             if (!pane) return;
-            pane.focusEditor();
+            if (enArbol) arbolTeclas.forceActiveFocus();
+            else pane.focusEditor();
             if (line) pane.jumpTo(line);
         });
     }
@@ -1824,6 +2385,7 @@ VentanaSinMarco {
     function _saveAsTo(index, absolutePath) {
         var pane = editorRepeater.itemAt(index);
         if (!pane || !absolutePath) return;
+        if (pane.cargando) { root.flash("Termina de abrirse en un momento: guárdalo entonces"); return; }
         pane.asegurarLeida();               // una restaurada sin mirar aún guardaría un archivo vacío
         var result = app.writeFile(absolutePath, pane.text, pane.newline);
         if (!result.ok) { errorNote.text = "No se ha podido guardar: " + result.error; return; }
@@ -1857,6 +2419,7 @@ VentanaSinMarco {
             pane.diskStamp = result.stamp || "";
             pane.diskConflict = false;
             pane.refreshDiagnostics();
+            buscarPanel.motor.tocar(pane.diskPath);
             saved++;
         }
         if (saved > 0) root.refreshGit(true);
@@ -1930,7 +2493,7 @@ VentanaSinMarco {
 
     function _saveActive() {
         var pane = root._activePane();
-        if (!pane || pane.esImagen) return;
+        if (!pane || pane.esImagen || pane.cargando) return;
         var result = app.writeFile(pane.diskPath, pane.text, pane.newline);
         if (result.ok) {
             pane.dirty = false;
@@ -1941,6 +2504,8 @@ VentanaSinMarco {
             pane.diskConflict = false;
             pane.refreshDiagnostics();
             root.refreshGit(true);
+            buscarPanel.motor.tocar(pane.diskPath);
+            root._pedirSimbolos();
             root.flash("Guardado");
         } else {
             errorNote.text = "No se ha podido guardar: " + result.error;
@@ -1997,41 +2562,47 @@ VentanaSinMarco {
     // antes de que el `SplitView` de dentro existiera de verdad, y la
     // ventana entera dejaba de aparecer, sin un solo error por consola.
     function _syncPanelWidths() {
-        var sw = root._sidebarVisible ? root._sidebarAncho : 0;
-        sidebar.SplitView.minimumWidth = sw;
-        sidebar.SplitView.maximumWidth = sw;
-        var ow = root._outlineVisible ? root._outlineAncho : 0;
-        outlineCol.SplitView.minimumWidth = ow;
-        outlineCol.SplitView.maximumWidth = ow;
-        var th = root.terminalOpen ? 260 : 0;
-        terminalDock.SplitView.minimumHeight = th;
-        terminalDock.SplitView.maximumHeight = th;
+        var sw = root._izquierdaVisible ? root._sidebarAncho : 0;
+        columnaIzquierda.SplitView.minimumWidth = sw;
+        columnaIzquierda.SplitView.maximumWidth = sw;
+        var ow = root._derechaVisible ? root._outlineAncho : 0;
+        columnaDerecha.SplitView.minimumWidth = ow;
+        columnaDerecha.SplitView.maximumWidth = ow;
+        var th = root._terminalDentro ? 260 : 0;
+        huecoTerminal.SplitView.minimumHeight = th;
+        huecoTerminal.SplitView.maximumHeight = th;
         if (root.terminalOpen) terminalDock.ensureOne();
-        var rh = root.referencesOpen ? 220 : 0;
-        referencesPanel.SplitView.minimumHeight = rh;
-        referencesPanel.SplitView.maximumHeight = rh;
+        var rh = root._resultadosDentro ? 220 : 0;
+        huecoResultados.SplitView.minimumHeight = rh;
+        huecoResultados.SplitView.maximumHeight = rh;
         panelBoundsTimer.restart();
     }
-    on_SidebarVisibleChanged: _syncPanelWidths()
-    on_OutlineVisibleChanged: _syncPanelWidths()
+    on_IzquierdaVisibleChanged: _syncPanelWidths()
+    on_PestanaIzquierdaChanged: _syncPanelWidths()
+    on_DerechaVisibleChanged: _syncPanelWidths()
+    on_TerminalDentroChanged: _syncPanelWidths()
+    on_ResultadosDentroChanged: _syncPanelWidths()
     onTerminalOpenChanged: {
+        if (root.modoMini && root.terminalOpen && !root.suelto("terminal")) root.soltarPanel("terminal");
         _syncPanelWidths();
-        if (root.terminalOpen) terminalDock.focusInput();
+        if (root.terminalOpen) {
+            terminalDock.focusInput();
+            if (root.suelto("terminal")) Qt.callLater(function() { ventanaTerminal.requestActivate(); });
+        }
     }
-    onReferencesOpenChanged: _syncPanelWidths()
 
     Timer {
         id: panelBoundsTimer
         interval: 30
         onTriggered: {
-            sidebar.SplitView.minimumWidth = root._sidebarVisible ? 170 : 0;
-            sidebar.SplitView.maximumWidth = root._sidebarVisible ? 100000 : 0;
-            outlineCol.SplitView.minimumWidth = root._outlineVisible ? 160 : 0;
-            outlineCol.SplitView.maximumWidth = root._outlineVisible ? 100000 : 0;
-            terminalDock.SplitView.minimumHeight = root.terminalOpen ? 150 : 0;
-            terminalDock.SplitView.maximumHeight = root.terminalOpen ? 100000 : 0;
-            referencesPanel.SplitView.minimumHeight = root.referencesOpen ? 120 : 0;
-            referencesPanel.SplitView.maximumHeight = root.referencesOpen ? 100000 : 0;
+            columnaIzquierda.SplitView.minimumWidth = root._izquierdaVisible ? 170 : 0;
+            columnaIzquierda.SplitView.maximumWidth = root._izquierdaVisible ? 100000 : 0;
+            columnaDerecha.SplitView.minimumWidth = root._derechaVisible ? 160 : 0;
+            columnaDerecha.SplitView.maximumWidth = root._derechaVisible ? 100000 : 0;
+            huecoTerminal.SplitView.minimumHeight = root._terminalDentro ? 150 : 0;
+            huecoTerminal.SplitView.maximumHeight = root._terminalDentro ? 100000 : 0;
+            huecoResultados.SplitView.minimumHeight = root._resultadosDentro ? 120 : 0;
+            huecoResultados.SplitView.maximumHeight = root._resultadosDentro ? 100000 : 0;
         }
     }
 
@@ -2056,8 +2627,9 @@ VentanaSinMarco {
         // ── la barra de título: la de Windows y la cabecera, en una ──────────
         Rectangle {
             id: titleBar
+            visible: !root.modoMini
             Layout.fillWidth: true
-            Layout.preferredHeight: root._titleHeight
+            Layout.preferredHeight: root.modoMini ? 0 : root._titleHeight
             color: theme.background
 
             AsaVentana { ventana: root }
@@ -2339,8 +2911,15 @@ VentanaSinMarco {
                             text: "Árbol de archivos"
                             hint: root.textoAtajo("vista.arbol")
                             checkable: true
-                            checked: root.sidebarOpen
-                            onTriggered: root.sidebarOpen = !root.sidebarOpen
+                            checked: root.suelto("archivos") ? root.espacio.abiertos.archivos !== false : root.sidebarOpen
+                            onTriggered: root.alternarArchivos()
+                        }
+                        MenuAction {
+                            text: "BUSCAR: nombres, funciones y comentarios"
+                            hint: root.textoAtajo("buscar.simbolos")
+                            checkable: true
+                            checked: root._buscarALaVista
+                            onTriggered: root._buscarALaVista ? root.ocultarBuscar() : root.buscarSimbolos("", "")
                         }
                         MenuAction {
                             text: "Esquema"
@@ -2397,6 +2976,50 @@ VentanaSinMarco {
                         }
                         MenuLine {}
                         MenuAction {
+                            text: "Enfoque: sólo el código"
+                            hint: root.textoAtajo("vista.enfoque")
+                            checkable: true
+                            checked: root.modoEnfoque
+                            enabled: !root.modoMini
+                            onTriggered: root.alternarEnfoque()
+                        }
+                        MenuAction {
+                            text: "Modo mini"
+                            hint: root.textoAtajo("vista.mini")
+                            checkable: true
+                            checked: root.modoMini
+                            onTriggered: root.alternarMini()
+                        }
+                        MenuAction {
+                            text: "Siempre por encima"
+                            hint: root.textoAtajo("vista.encima")
+                            checkable: true
+                            checked: root.siempreEncima
+                            onTriggered: root.siempreEncima = !root.siempreEncima
+                        }
+                        ThemedMenu {
+                            title: "Paneles en su propia ventana"
+                            menuWidth: 280
+                            itemHeight: 26
+                            checkColumn: true
+                            Repeater {
+                                model: ["archivos", "buscar", "esquema", "terminal", "resultados"]
+                                delegate: ThemedMenuItem {
+                                    required property var modelData
+                                    text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
+                                    marked: root.suelto(modelData)
+                                    onTriggered: root.suelto(modelData) ? root.acoplarPanel(modelData) : root.soltarPanel(modelData)
+                                }
+                            }
+                            MenuLine {}
+                            MenuAction {
+                                text: "Devolver todos a la ventana"
+                                enabled: Object.keys(root.espacio.sueltos).length > 0
+                                onTriggered: root.acoplarTodo()
+                            }
+                        }
+                        MenuLine {}
+                        MenuAction {
                             text: root.dividido ? "Llevar la pestaña a la otra mitad" : "Dividir el editor"
                             hint: root.textoAtajo("editor.dividir")
                             enabled: openTabsModel.count > 1
@@ -2421,6 +3044,15 @@ VentanaSinMarco {
                         menuWidth: 300
                         itemHeight: 26
                         checkColumn: true
+                        MenuAction { text: "Ir a un archivo…"; hint: root.textoAtajo("paleta.archivos"); onTriggered: root.abrirPaleta("") }
+                        MenuAction {
+                            text: "Ir a un símbolo del archivo…"
+                            hint: root.textoAtajo("paleta.simbolos")
+                            enabled: root.path !== ""
+                            onTriggered: root.abrirPaleta("@")
+                        }
+                        MenuAction { text: "Todas las órdenes…"; hint: root.textoAtajo("paleta.ordenes"); onTriggered: root.abrirPaleta(">") }
+                        MenuLine {}
                         MenuAction {
                             text: "Ir a la línea…"
                             hint: root.textoAtajo("ir.linea")
@@ -2635,20 +3267,22 @@ VentanaSinMarco {
                     //: visible. Va el primero para que al aparecer no mueva a los demás.
                     BarButton {
                         iconName: "map"
-                        visible: root.path !== ""
+                        visible: root.path !== "" && !root._barraEstrecha
                         active: root.minimapOpen
                         tip: (root.minimapOpen ? "Ocultar" : "Mostrar") + " el minimapa"
                         onClicked: root.minimapOpen = !root.minimapOpen
                     }
                     BarButton {
                         iconName: "panel-left"
-                        active: root.sidebarOpen
-                        tip: (root.sidebarOpen ? "Ocultar" : "Mostrar") + " el árbol de archivos"
+                        visible: !root._barraEstrecha
+                        active: root.suelto("archivos") ? root.espacio.abiertos.archivos !== false : root.sidebarOpen
+                        tip: (active ? "Ocultar" : "Mostrar") + " el árbol de archivos"
                              + (root.textoAtajo("vista.arbol") ? "  (" + root.textoAtajo("vista.arbol") + ")" : "")
-                        onClicked: root.sidebarOpen = !root.sidebarOpen
+                        onClicked: root.alternarArchivos()
                     }
                     BarButton {
                         iconName: "panel-bottom"
+                        visible: !root._barraEstrecha
                         active: root.terminalOpen
                         tip: (root.terminalOpen ? "Ocultar" : "Mostrar") + " la terminal"
                              + (root.textoAtajo("terminal.alternar") ? "  (" + root.textoAtajo("terminal.alternar") + ")" : "")
@@ -2656,6 +3290,7 @@ VentanaSinMarco {
                     }
                     BarButton {
                         iconName: "panel-right"
+                        visible: !root._barraEstrecha
                         active: root.outlineOpen
                         tip: (root.outlineOpen ? "Ocultar" : "Mostrar") + " el esquema"
                              + (root.outlineOpen && !root._outlineVisible && !root._nothingOpen
@@ -2663,27 +3298,36 @@ VentanaSinMarco {
                         onClicked: root.outlineOpen = !root.outlineOpen
                     }
                     Rectangle {
+                        visible: !root._barraEstrecha
                         width: 1; height: 14; color: theme.border
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     BarButton {
                         iconName: "search"
-                        tip: "Buscar texto en el proyecto  (Ctrl+Mayús+F)"
-                        onClicked: root.openSearch()
+                        active: root._buscarALaVista
+                        tip: "BUSCAR: nombres, funciones, clases, comentarios y texto  (" + root.textoAtajo("buscar.simbolos")
+                             + ")\nBuscar y reemplazar en el proyecto: " + root.textoAtajo("buscar.proyecto")
+                        onClicked: root._buscarALaVista ? root.ocultarBuscar() : root.buscarSimbolos("", "")
                     }
                     BarButton {
                         iconName: "warning"
+                        visible: !root._barraEstrecha
                         active: root.referencesOpen && root.referencesMode === "problems"
                         tip: "Problemas del proyecto: violaciones de capas y ciclos"
                         onClicked: root.toggleProblems()
                     }
                     BarButton {
                         iconName: "history"
-                        visible: root.path !== ""
+                        visible: root.path !== "" && !root._barraEstrecha
                         active: root._historiaVisible
                         tip: "Historia del archivo: quién lo cambió, cuándo y qué"
                              + (root.textoAtajo("historia.ver") ? "  (" + root.textoAtajo("historia.ver") + ")" : "")
                         onClicked: root.toggleHistoria()
+                    }
+                    BarButton {
+                        iconName: "mini"
+                        tip: "Modo mini: una ventana pequeña sólo para escribir  (" + root.textoAtajo("vista.mini") + ")"
+                        onClicked: root.alternarMini()
                     }
                     BarButton {
                         iconName: "settings"
@@ -2718,158 +3362,80 @@ VentanaSinMarco {
             // el ratón y el ámbar al arrastrar.
             handle: Asa {}
 
-            // árbol de archivos del proyecto —una foto propia, no el modelo
-            // de la ventana principal: ver por qué en `Bridge.projectFiles`.
+            // La columna de la izquierda: ARCHIVOS y BUSCAR en pestañas (los que no están sueltos).
             ColumnLayout {
-                id: sidebar
+                id: columnaIzquierda
                 SplitView.preferredWidth: root._sidebarAncho
                 SplitView.minimumWidth: 170
-                visible: root._sidebarVisible
+                visible: root._izquierdaVisible
                 spacing: 0
 
-                property var _all: []
-                //: {rutaDeCarpeta: true} = abierta. Todo nace cerrado y lo que se
-                //: abre se recuerda por proyecto o carpeta (`app.treeOpenFolders`).
-                property var _open: ({})
-                readonly property string _treeKey: root._claveActual
-                function _loadOpen() {
-                    var next = {}, saved = sidebar._treeKey ? app.treeOpenFolders(sidebar._treeKey) : [];
-                    for (var i = 0; i < saved.length; i++) next[saved[i]] = true;
-                    sidebar._open = next;
-                }
-                on_TreeKeyChanged: sidebar._loadOpen()
-                Component.onCompleted: sidebar._loadOpen()
-                function _setOpen(next) {
-                    sidebar._open = next;
-                    if (sidebar._treeKey) app.setTreeOpenFolders(sidebar._treeKey, Object.keys(next));
-                }
-                function reload() {
-                    sidebar._all = root.standalone ? app.browseFolder(root.standaloneRoot)
-                                                   : app.projectFiles();
-                }
-
-                // Abre las carpetas ancestro de `folderPath` y encuadra la
-                // lista ahí —lo que pide un clic en un tramo de las
-                // breadcrumbs—. Sólo cambia qué está plegado; si el filtro
-                // de búsqueda está activo, la lista sigue en modo lista
-                // plana y no hay «ahí» al que desplazarse, y no pasa nada.
-                function revealFolder(folderPath) {
-                    if (!root.sidebarOpen) root.sidebarOpen = true;
-                    var next = {};
-                    for (var k in sidebar._open) next[k] = true;
-                    var parts = folderPath.split("/");
-                    var acc = "";
-                    for (var i = 0; i < parts.length; i++) {
-                        acc = acc ? acc + "/" + parts[i] : parts[i];
-                        next[acc] = true;
-                    }
-                    sidebar._setOpen(next);
-                    Qt.callLater(function() {
-                        var flat = tree.model;
-                        for (var j = 0; j < flat.length; j++) {
-                            if (flat[j].isFolder && flat[j].path === folderPath) {
-                                tree.positionViewAtIndex(j, ListView.Center);
-                                return;
-                            }
-                        }
-                    });
-                }
-
-                // Un árbol de verdad, carpeta por carpeta —no una lista
-                // plana con la ruta completa colgando del nombre—, salvo
-                // mientras se busca: ahí gana encontrar rápido, no la
-                // jerarquía, igual que en la barra lateral de la ventana
-                // principal.
-                function _buildTree(files) {
-                    var root = { children: {}, files: [] };
-                    for (var i = 0; i < files.length; i++) {
-                        var f = files[i];
-                        var parts = (!f.folder || f.folder === "(raíz)") ? [] : f.folder.split("/");
-                        var node = root;
-                        for (var p = 0; p < parts.length; p++) {
-                            var part = parts[p];
-                            if (!node.children[part]) node.children[part] = { children: {}, files: [] };
-                            node = node.children[part];
-                        }
-                        node.files.push(f);
-                    }
-                    return root;
-                }
-                function _flattenTree(node, depth, prefix, out) {
-                    var names = Object.keys(node.children).sort(function(a, b) { return a.localeCompare(b); });
-                    for (var i = 0; i < names.length; i++) {
-                        var name = names[i];
-                        var full = prefix ? prefix + "/" + name : name;
-                        var expanded = !!sidebar._open[full];
-                        out.push({ isFolder: true, name: name, depth: depth, path: full, expanded: expanded });
-                        if (expanded) sidebar._flattenTree(node.children[name], depth + 1, full, out);
-                    }
-                    var files = node.files.slice().sort(function(a, b) { return a.name.localeCompare(b.name); });
-                    for (var j = 0; j < files.length; j++) {
-                        var f = files[j];
-                        out.push({ isFolder: false, name: f.name, depth: depth, path: f.path,
-                                   roleColor: f.roleColor, folder: f.folder,
-                                   langIcon: f.langIcon });
-                    }
-                }
-                function toggleFolder(path) {
-                    var next = {};
-                    for (var k in sidebar._open) next[k] = true;
-                    if (next[path]) delete next[path]; else next[path] = true;
-                    sidebar._setOpen(next);
-                }
-                //: Las filas que enseña el árbol: la lista plana mientras se busca, el árbol si no.
-                function filas() {
-                    var q = filterField.text.trim().toLowerCase();
-                    if (q) {
-                        return sidebar._all.filter(function(f) {
-                            return f.name.toLowerCase().indexOf(q) >= 0
-                                || f.folder.toLowerCase().indexOf(q) >= 0;
-                        }).map(function(f) {
-                            return { isFolder: false, name: f.name, depth: 0,
-                                     path: f.path, roleColor: f.roleColor,
-                                     folder: f.folder, langIcon: f.langIcon };
-                        });
-                    }
-                    var out = [];
-                    sidebar._flattenTree(sidebar._buildTree(sidebar._all), 0, "", out);
-                    return out;
-                }
-                // Plegar, desplegar o recargar dejan la lista donde estaba; buscar, arriba.
-                on_AllChanged: tree.rehacer(true)
-                on_OpenChanged: tree.rehacer(true)
-
-                // Cabecera a la altura de la banda de pestañas.
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: root._barHeight
                     color: theme.surface
-
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
 
-                    Text {
+                    Row {
                         anchors.left: parent.left
-                        anchors.leftMargin: theme.space_3
-                        anchors.right: sidebarTools.left
-                        anchors.rightMargin: theme.space_2
+                        anchors.leftMargin: 6
+                        anchors.right: herramientasIzquierda.left
+                        anchors.rightMargin: 4
                         anchors.verticalCenter: parent.verticalCenter
-                        text: ((root.standalone
-                                ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
-                                : app.projects.current) || "archivos").toUpperCase()
-                        elide: Text.ElideRight
-                        color: theme.ink_dim
-                        font.pixelSize: theme.tiny
-                        font.family: theme.ui
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 1.1
+                        spacing: 2
+                        clip: true
+                        Repeater {
+                            model: ["archivos", "buscar"].filter(function(m) { return !root.suelto(m); })
+                            delegate: Rectangle {
+                                id: pestanaIzq
+                                required property var modelData
+                                readonly property bool elegida: root._pestanaIzquierda === modelData
+                                width: pestanaIzqTexto.width + 14
+                                height: 18
+                                radius: theme.radius_small
+                                color: elegida ? theme.accent : pestanaIzqRaton.containsMouse ? theme.raised : "transparent"
+                                Text {
+                                    id: pestanaIzqTexto
+                                    anchors.centerIn: parent
+                                    width: Math.min(implicitWidth, 110)
+                                    elide: Text.ElideRight
+                                    text: pestanaIzq.modelData === "buscar" ? "BUSCAR"
+                                                                           : (root._nombreCarpeta || "archivos").toUpperCase()
+                                    color: pestanaIzq.elegida ? theme.ink_inverse
+                                         : pestanaIzqRaton.containsMouse ? theme.ink : theme.ink_dim
+                                    font.pixelSize: theme.tiny
+                                    font.family: theme.ui
+                                    font.weight: Font.DemiBold
+                                    font.letterSpacing: 0.9
+                                }
+                                MouseArea {
+                                    id: pestanaIzqRaton
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.panelIzquierdo = pestanaIzq.modelData;
+                                        if (pestanaIzq.modelData === "buscar") buscarPanel.enfocar("", "");
+                                    }
+                                    onDoubleClicked: root.soltarPanel(pestanaIzq.modelData)
+                                }
+                                ToolTip.visible: pestanaIzqRaton.containsMouse
+                                ToolTip.delay: 700
+                                ToolTip.text: (pestanaIzq.modelData === "buscar"
+                                               ? "Nombres, funciones, comentarios y texto  (" + root.textoAtajo("buscar.simbolos") + ")"
+                                               : "Los archivos  (" + root.textoAtajo("vista.arbol") + ")")
+                                              + "\ndoble clic: en su propia ventana"
+                            }
+                        }
                     }
                     Row {
-                        id: sidebarTools
+                        id: herramientasIzquierda
                         anchors.right: parent.right
                         anchors.rightMargin: 4
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
                         BarButton {
+                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen
                             iconName: "file"
                             tip: "Nuevo archivo en la raíz"
                             onClicked: {
@@ -2879,6 +3445,7 @@ VentanaSinMarco {
                             }
                         }
                         BarButton {
+                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen
                             iconName: "folder"
                             tip: "Nueva carpeta en la raíz"
                             onClicked: {
@@ -2887,365 +3454,593 @@ VentanaSinMarco {
                                 newEntryDialog.open();
                             }
                         }
+                        BarButton {
+                            iconName: "external"
+                            iconSize: 11
+                            tip: "Soltar en una ventana aparte"
+                            onClicked: root.soltarPanel(root._pestanaIzquierda)
+                        }
                     }
                 }
 
-                FilterField {
-                    id: filterField
-                    visible: !root._nothingOpen
-                    compact: true
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 24
-                    Layout.leftMargin: 8
-                    Layout.rightMargin: 8
-                    Layout.topMargin: 6
-                    Layout.bottomMargin: 4
-                    placeholder: "buscar archivo…"
-                }
-
-                // Sin carpeta: el árbol explica qué va ahí en vez de quedarse vacío.
-                Column {
-                    visible: root._nothingOpen
-                    Layout.fillWidth: true
-                    Layout.topMargin: 18
-                    Layout.leftMargin: 14
-                    Layout.rightMargin: 14
-                    spacing: 10
-                    Text {
-                        width: parent.width
-                        text: "Abre una carpeta para ver aquí sus archivos."
-                        wrapMode: Text.WordWrap
-                        color: theme.ink_faint
-                        font.pixelSize: theme.small
-                        font.family: theme.ui
-                        lineHeight: 1.2
-                    }
-                    IconButton {
-                        text: "Abrir carpeta…"
-                        iconName: "folder"
-                        iconSize: 12
-                        height: 26
-                        accent: true
-                        onClicked: openFolderDialog.open()
-                    }
-                }
-
-                ListView {
-                    id: tree
-                    boundsBehavior: Flickable.StopAtBounds
-                    flickDeceleration: 3000
+                Item {
+                    id: huecoIzquierda
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
-                    spacing: 0
-                    cacheBuffer: 400
-                    ScrollBar.vertical: ThinScrollBar {}
-                    //: El modelo es una lista nueva en cada cambio y un ListView al que le
-                    //: cambian el modelo vuelve arriba: abrir o cerrar una carpeta al fondo
-                    //: del árbol te mandaba al principio. Se repone la posición a mano.
-                    model: []
-                    function rehacer(conservar) {
-                        var y = tree.contentY;
-                        tree.model = sidebar.filas();
-                        if (!conservar) return;
-                        tree.forceLayout();
-                        var tope = tree.originY + Math.max(0, tree.contentHeight - tree.height);
-                        tree.contentY = Math.max(tree.originY, Math.min(y, tope));
-                    }
-                    Component.onCompleted: tree.rehacer(false)
-                    Connections {
-                        target: filterField
-                        function onTextChanged() { tree.rehacer(false); }
-                    }
 
-                    delegate: Rectangle {
-                        id: filaArbol
-                        width: tree.width
-                        height: 22
-                        radius: theme.radius_small
-                        // `theme.raised` y no `theme.background` como
-                        // antes: cuando el fondo de la ventana era un gris
-                        // casi negro, pintar la fila de `background` al pasar
-                        // por encima SÍ se veía. Con la paleta en negro puro,
-                        // `background` es exactamente el mismo negro que hay
-                        // debajo: la fila «se encendía» a un color idéntico
-                        // al que ya tenía y el ratón no producía ninguna
-                        // señal. La fila abierta se sigue distinguiendo de la
-                        // que sólo tiene el ratón encima por su texto en
-                        // ámbar y en negrita, no por el fondo.
-                        color: !modelData.isFolder && modelData.path === root.path ? theme.raised
-                             : (tHover.containsMouse ? theme.raised : "transparent")
-                        Behavior on color { ColorAnimation { duration: theme.fast } }
+                    // árbol de archivos del proyecto —una foto propia, no el modelo
+                    // de la ventana principal: ver por qué en `Bridge.projectFiles`.
+                    ColumnLayout {
+                        id: sidebar
+                        parent: root.suelto("archivos") ? ventanaArchivos.hueco : huecoIzquierda
+                        anchors.fill: parent
+                        visible: root.suelto("archivos") || root._pestanaIzquierda === "archivos"
+                        spacing: 0
 
-                        // Guías de nivel: una raya tenue por carpeta de encima, como
-                        // en el código. Se ve de un vistazo qué cuelga de qué.
-                        Repeater {
-                            model: modelData.depth
-                            delegate: Rectangle {
-                                required property int index
-                                x: 12 + index * 15
-                                width: 1
-                                height: filaArbol.height
-                                color: theme.border
+                        property var _all: []
+                        //: {rutaDeCarpeta: true} = abierta. Todo nace cerrado y lo que se
+                        //: abre se recuerda por proyecto o carpeta (`app.treeOpenFolders`).
+                        property var _open: ({})
+                        readonly property string _treeKey: root._claveActual
+                        function _loadOpen() {
+                            var next = {}, saved = sidebar._treeKey ? app.treeOpenFolders(sidebar._treeKey) : [];
+                            for (var i = 0; i < saved.length; i++) next[saved[i]] = true;
+                            sidebar._open = next;
+                        }
+                        on_TreeKeyChanged: sidebar._loadOpen()
+                        Component.onCompleted: sidebar._loadOpen()
+                        function _setOpen(next) {
+                            sidebar._open = next;
+                            if (sidebar._treeKey) app.setTreeOpenFolders(sidebar._treeKey, Object.keys(next));
+                        }
+                        function reload() {
+                            root._vigilarArbol();
+                            root._arbolLeido = Date.now();
+                            sidebar._all = root.standalone ? app.browseFolder(root.standaloneRoot)
+                                                           : app.projectFiles();
+                        }
+
+                        // Abre las carpetas ancestro de `folderPath` y encuadra la
+                        // lista ahí —lo que pide un clic en un tramo de las
+                        // breadcrumbs—. Sólo cambia qué está plegado; si el filtro
+                        // de búsqueda está activo, la lista sigue en modo lista
+                        // plana y no hay «ahí» al que desplazarse, y no pasa nada.
+                        function revealFolder(folderPath) {
+                            root.mostrarPanel("archivos");
+                            var next = {};
+                            for (var k in sidebar._open) next[k] = true;
+                            var parts = folderPath.split("/");
+                            var acc = "";
+                            for (var i = 0; i < parts.length; i++) {
+                                acc = acc ? acc + "/" + parts[i] : parts[i];
+                                next[acc] = true;
                             }
-                        }
-
-                        Icon {
-                            visible: modelData.isFolder
-                            name: modelData.isFolder && modelData.expanded ? "chevron-down" : "chevron-right"
-                            size: 11
-                            tint: theme.ink_faint
-                            x: 7 + modelData.depth * 15
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Icon {
-                            visible: modelData.isFolder
-                            name: "folder"
-                            size: 13
-                            tint: theme.ink_faint
-                            x: 23 + modelData.depth * 15
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        // Dos marcas, en dos sitios, para que no se lean
-                        // como una sola: pegada al borde de la fila, una raya
-                        // con el PAPEL del archivo (gráfico, lógica, datos…);
-                        // dentro, el logo del LENGUAJE.
-                        //
-                        // Las filas de CARPETA no traen `roleColor` —el papel
-                        // es de un archivo, no de una carpeta— y aunque esta
-                        // barra está oculta en ellas (`visible: !isFolder`),
-                        // el enlace se evalúa igual: sin el `|| theme.border`
-                        // eran cuatro «Unable to assign [undefined] to QColor»
-                        // por cada repintado del árbol.
-                        Rectangle {
-                            visible: !modelData.isFolder
-                            width: 2
-                            height: parent.height - 8
-                            radius: 1
-                            x: 1
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: modelData.roleColor || theme.border
-                            opacity: modelData.path === root.path ? 1 : (tHover.containsMouse ? 0.7 : 0.3)
-                        }
-
-                        // El logo de verdad —el de Python, el de C++— y no un
-                        // punto de color. El proyecto ya tiene diecinueve en
-                        // `resources/icons` y se usaban en UN solo sitio: el
-                        // círculo del arranque, en el grafo. Aquí, que es la
-                        // lista que se mira todo el rato, cada archivo se
-                        // reconocía leyendo su extensión letra a letra. La
-                        // dirección la resuelve Python (`_lang_icon_url`)
-                        // desde la carpeta del paquete, así que también la
-                        // encuentra el .exe.
-                        Image {
-                            visible: !modelData.isFolder
-                                     && (modelData.langIcon || "") !== ""
-                            source: modelData.langIcon || ""
-                            x: 12 + modelData.depth * 15
-                            width: 14
-                            height: 14
-                            sourceSize.width: 14 * Screen.devicePixelRatio
-                            sourceSize.height: 14 * Screen.devicePixelRatio
-                            anchors.verticalCenter: parent.verticalCenter
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
-                            mipmap: true
-                            //: El abierto a plena luz y los demás un punto
-                            //: apagados: con ochenta filas, ochenta logos a
-                            //: tope de color compiten con el nombre, que es
-                            //: lo que de verdad se lee.
-                            opacity: modelData.path === root.path ? 1.0 : 0.72
-                        }
-
-                        //: Un lenguaje sin logo —un .bat, un .txt— no deja un
-                        //: hueco: lleva un punto, que es lo que tenía toda la
-                        //: lista hasta ahora.
-                        Rectangle {
-                            visible: !modelData.isFolder
-                                     && (modelData.langIcon || "") === ""
-                            x: 15 + modelData.depth * 15
-                            width: 6
-                            height: 6
-                            radius: 3
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: theme.ink_faint
-                            opacity: 0.7
-                        }
-                        //: Git: la letra a la derecha (M cambiado, U nuevo…) y el nombre de su color.
-                        readonly property string _git: root.gitLetra(modelData)
-                        Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: modelData.depth * 15 + (modelData.isFolder ? 42 : 32)
-                            anchors.right: parent.right
-                            anchors.rightMargin: parent._git !== "" ? 22 : 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            elide: Text.ElideMiddle
-                            text: modelData.isFolder ? modelData.name.toUpperCase() : modelData.name
-                            font.pixelSize: modelData.isFolder ? theme.tiny : theme.small
-                            font.family: theme.ui
-                            font.weight: (modelData.isFolder || modelData.path === root.path) ? Font.DemiBold : Font.Normal
-                            font.letterSpacing: modelData.isFolder ? 0.6 : 0
-                            color: modelData.isFolder ? theme.ink_faint
-                                 : modelData.path === root.path ? theme.accent
-                                 : parent._git !== "" ? root.gitColor(parent._git) : theme.ink_dim
-                        }
-                        Text {
-                            visible: parent._git !== ""
-                            anchors.right: parent.right
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: parent._git
-                            color: modelData.isFolder ? theme.ink_dim : root.gitColor(parent._git)
-                            opacity: modelData.isFolder ? 0.8 : 1
-                            font.pixelSize: theme.tiny
-                            font.family: theme.mono
-                            font.weight: Font.DemiBold
-                        }
-                        MouseArea {
-                            id: tHover
-                            anchors.fill: parent
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: function(mouse) {
-                                if (mouse.button === Qt.RightButton) {
-                                    sidebarFileMenu.targetPath = modelData.path;
-                                    sidebarFileMenu.targetIsFolder = modelData.isFolder;
-                                    sidebarFileMenu.popup();
-                                    return;
+                            sidebar._setOpen(next);
+                            Qt.callLater(function() {
+                                var flat = tree.model;
+                                for (var j = 0; j < flat.length; j++) {
+                                    if (flat[j].isFolder && flat[j].path === folderPath) {
+                                        tree.positionViewAtIndex(j, ListView.Center);
+                                        return;
+                                    }
                                 }
-                                if (modelData.isFolder) sidebar.toggleFolder(modelData.path);
-                                else if (mouse.modifiers & Qt.AltModifier) root.abrirAUnLado(modelData.path);
-                                else root.openFile(modelData.path);
+                            });
+                        }
+
+                        // Un árbol de verdad, carpeta por carpeta —no una lista
+                        // plana con la ruta completa colgando del nombre—, salvo
+                        // mientras se busca: ahí gana encontrar rápido, no la
+                        // jerarquía, igual que en la barra lateral de la ventana
+                        // principal.
+                        function _buildTree(files) {
+                            var root = { children: {}, files: [] };
+                            for (var i = 0; i < files.length; i++) {
+                                var f = files[i];
+                                var parts = (!f.folder || f.folder === "(raíz)") ? [] : f.folder.split("/");
+                                var node = root;
+                                for (var p = 0; p < parts.length; p++) {
+                                    var part = parts[p];
+                                    if (!node.children[part]) node.children[part] = { children: {}, files: [] };
+                                    node = node.children[part];
+                                }
+                                node.files.push(f);
+                            }
+                            return root;
+                        }
+                        function _flattenTree(node, depth, prefix, out) {
+                            var names = Object.keys(node.children).sort(function(a, b) { return a.localeCompare(b); });
+                            for (var i = 0; i < names.length; i++) {
+                                var name = names[i];
+                                var full = prefix ? prefix + "/" + name : name;
+                                var expanded = !!sidebar._open[full];
+                                out.push({ isFolder: true, name: name, depth: depth, path: full, expanded: expanded });
+                                if (expanded) sidebar._flattenTree(node.children[name], depth + 1, full, out);
+                            }
+                            var files = node.files.slice().sort(function(a, b) { return a.name.localeCompare(b.name); });
+                            for (var j = 0; j < files.length; j++) {
+                                var f = files[j];
+                                out.push({ isFolder: false, name: f.name, depth: depth, path: f.path,
+                                           roleColor: f.roleColor, folder: f.folder,
+                                           langIcon: f.langIcon });
                             }
                         }
-                        ToolTip.visible: tHover.containsMouse && !modelData.isFolder
-                        ToolTip.delay: 700
-                        ToolTip.text: modelData.isFolder ? "" : modelData.folder
-                    }
-                }
+                        //: La fila elegida (clic o flechas): sobre ella actúan Intro y Supr.
+                        property string elegida: ""
+                        //: El teclado del árbol vive aquí y no en el ListView: éste pasa el foco a una fila, y
+                        //: las filas se rehacen al abrir una carpeta o al cambiar algo en disco (se perdía).
+                        Item {
+                            id: arbolTeclas
+                            Layout.preferredWidth: 0
+                            Layout.preferredHeight: 0
+                            activeFocusOnTab: true
+                            Keys.onPressed: function(e) { if (sidebar.teclaArbol(e)) e.accepted = true; }
+                        }
+                        //: El teclado está en el árbol.
+                        readonly property bool teclado: arbolTeclas.activeFocus
+                        function _indiceDe(ruta) {
+                            var filas = tree.model || [];
+                            for (var i = 0; i < filas.length; i++) if (filas[i].path === ruta) return i;
+                            return -1;
+                        }
+                        function elegir(i) {
+                            var filas = tree.model || [];
+                            if (!filas.length) return;
+                            i = Math.max(0, Math.min(filas.length - 1, i));
+                            sidebar.elegida = filas[i].path;
+                            tree.positionViewAtIndex(i, ListView.Contain);
+                        }
+                        //: Tras borrar: la fila que ocupaba su sitio (o la de encima), para seguir con Supr.
+                        function elegirCercana(i) {
+                            if (i < 0) { sidebar.elegida = ""; return; }
+                            Qt.callLater(function() { sidebar.elegir(i); arbolTeclas.forceActiveFocus(); });
+                        }
+                        function teclaArbol(e) {
+                            var filas = tree.model || [];
+                            var i = sidebar._indiceDe(sidebar.elegida);
+                            var f = i >= 0 ? filas[i] : null;
+                            var mods = e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
+                            switch (e.key) {
+                            case Qt.Key_Down: sidebar.elegir(i + 1); return true;
+                            case Qt.Key_Up: sidebar.elegir(i < 0 ? 0 : i - 1); return true;
+                            case Qt.Key_Home: sidebar.elegir(0); return true;
+                            case Qt.Key_End: sidebar.elegir(filas.length - 1); return true;
+                            case Qt.Key_Right:
+                                if (f && f.isFolder && !f.expanded) sidebar.toggleFolder(f.path);
+                                else if (f && f.isFolder) sidebar.elegir(i + 1);
+                                return true;
+                            case Qt.Key_Left:
+                                if (f && f.isFolder && f.expanded) { sidebar.toggleFolder(f.path); return true; }
+                                if (f && f.path.indexOf("/") > 0) {
+                                    var padre = f.isFolder ? f.path.slice(0, f.path.lastIndexOf("/")) : f.folder;
+                                    var j = sidebar._indiceDe(padre);
+                                    if (j >= 0) sidebar.elegir(j);
+                                }
+                                return true;
+                            case Qt.Key_Return:
+                            case Qt.Key_Enter:
+                                if (f && f.isFolder) sidebar.toggleFolder(f.path);
+                                else if (f) root.openFile(f.path);
+                                return true;
+                            case Qt.Key_Delete:
+                                if (f && !mods) { root.aPapelera(f.path, f.isFolder); return true; }
+                                return false;
+                            case Qt.Key_Escape: {
+                                var p = root._activePane();
+                                if (p) p.focusEditor();
+                                return true;
+                            }
+                            }
+                            // Escribir con el árbol en el teclado (tras abrir con un clic) va al editor.
+                            var pane = root._paneEditable();
+                            if (pane && !mods && (e.key === Qt.Key_Backspace || (e.text.length === 1 && e.text.charCodeAt(0) >= 32))) {
+                                pane.escribirDesdeFuera(e.key === Qt.Key_Backspace ? "" : e.text);
+                                return true;
+                            }
+                            return false;
+                        }
+                        function toggleFolder(path) {
+                            var next = {};
+                            for (var k in sidebar._open) next[k] = true;
+                            if (next[path]) delete next[path]; else next[path] = true;
+                            sidebar._setOpen(next);
+                        }
+                        //: Las filas que enseña el árbol: la lista plana mientras se busca, el árbol si no.
+                        function filas() {
+                            var q = filterField.text.trim().toLowerCase();
+                            if (q) {
+                                return sidebar._all.filter(function(f) {
+                                    return f.name.toLowerCase().indexOf(q) >= 0
+                                        || f.folder.toLowerCase().indexOf(q) >= 0;
+                                }).map(function(f) {
+                                    return { isFolder: false, name: f.name, depth: 0,
+                                             path: f.path, roleColor: f.roleColor,
+                                             folder: f.folder, langIcon: f.langIcon };
+                                });
+                            }
+                            var out = [];
+                            sidebar._flattenTree(sidebar._buildTree(sidebar._all), 0, "", out);
+                            return out;
+                        }
+                        // Plegar, desplegar o recargar dejan la lista donde estaba; buscar, arriba.
+                        on_AllChanged: tree.rehacer(true)
+                        on_OpenChanged: tree.rehacer(true)
 
-                //: El de una pestaña: cerrar esa, las demás, las de la derecha, las
-                //: guardadas o todas, y su ruta. No cambia de pestaña (como VS Code).
-                ThemedMenu {
-                    id: pestanaMenu
-                    property int indice: -1
-                    readonly property var datos: indice >= 0 && indice < openTabsModel.count ? openTabsModel.get(indice) : null
+                        // Su cabecera, sólo suelto: dentro hace de cabecera la de la columna.
+                        Rectangle {
+                            visible: root.suelto("archivos")
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root._barHeight
+                            color: theme.surface
 
-                    MenuAction {
-                        text: "Cerrar"
-                        hint: root.textoAtajo("pestana.cerrar")
-                        onTriggered: root.closeTab(pestanaMenu.indice)
-                    }
-                    MenuAction {
-                        text: "Cerrar las demás"
-                        enabled: openTabsModel.count > 1
-                        onTriggered: root.closeOtherTabs(pestanaMenu.indice)
-                    }
-                    MenuAction {
-                        text: "Cerrar las de la derecha"
-                        enabled: pestanaMenu.indice >= 0 && pestanaMenu.indice < openTabsModel.count - 1
-                        onTriggered: root.closeTabsToRight(pestanaMenu.indice)
-                    }
-                    MenuAction {
-                        text: "Cerrar las guardadas"
-                        onTriggered: root.closeSavedTabs()
-                    }
-                    MenuAction {
-                        text: "Cerrar las de otros proyectos"
-                        enabled: root._hayDeOtrosProyectos
-                        onTriggered: root.closeOtherProjectTabs()
-                    }
-                    MenuAction {
-                        text: "Cerrar todas"
-                        hint: root.textoAtajo("pestana.cerrarTodas")
-                        onTriggered: root.closeAllTabs()
-                    }
-                    MenuLine {}
-                    MenuAction {
-                        text: !root.dividido ? "Dividir: llevarla a la derecha"
-                              : root._grupoDe(pestanaMenu.indice) === 0 ? "Llevarla a la mitad derecha"
-                              : "Llevarla a la mitad izquierda"
-                        hint: pestanaMenu.indice === root.currentIndex ? root.textoAtajo("editor.dividir") : ""
-                        enabled: openTabsModel.count > 1
-                        onTriggered: root.moverALaOtraMitad(pestanaMenu.indice)
-                    }
-                    MenuLine {}
-                    MenuAction {
-                        text: "Copiar la ruta"
-                        enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
-                        onTriggered: root.copiarRutaDeFila(root._rutaDePestana(pestanaMenu.indice), false)
-                    }
-                    MenuAction {
-                        text: "Copiar la ruta relativa"
-                        enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
-                        onTriggered: root.copiarRutaDeFila(root._rutaDePestana(pestanaMenu.indice), true)
-                    }
-                    MenuAction {
-                        text: "Mostrar en el Explorador"
-                        enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
-                        onTriggered: app.revealInExplorer(root._rutaDePestana(pestanaMenu.indice))
-                    }
-                }
+                            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
 
-                ThemedMenu {
-                    id: sidebarFileMenu
-                    property string targetPath: ""
-                    property bool targetIsFolder: false
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: theme.space_3
+                                anchors.right: sidebarTools.left
+                                anchors.rightMargin: theme.space_2
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: ((root.standalone
+                                        ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+                                        : app.projects.current) || "archivos").toUpperCase()
+                                elide: Text.ElideRight
+                                color: theme.ink_dim
+                                font.pixelSize: theme.tiny
+                                font.family: theme.ui
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 1.1
+                            }
+                            Row {
+                                id: sidebarTools
+                                anchors.right: parent.right
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+                                BarButton {
+                                    iconName: "file"
+                                    tip: "Nuevo archivo en la raíz"
+                                    onClicked: {
+                                        newEntryDialog.mode = "file";
+                                        newEntryDialog.parentFolder = root._targetFolder("");
+                                        newEntryDialog.open();
+                                    }
+                                }
+                                BarButton {
+                                    iconName: "folder"
+                                    tip: "Nueva carpeta en la raíz"
+                                    onClicked: {
+                                        newEntryDialog.mode = "folder";
+                                        newEntryDialog.parentFolder = root._targetFolder("");
+                                        newEntryDialog.open();
+                                    }
+                                }
+                            }
+                        }
 
-                    MenuItem {
-                        text: "Nuevo archivo aquí…"
-                        visible: sidebarFileMenu.targetIsFolder
-                        onTriggered: {
-                            newEntryDialog.mode = "file";
-                            newEntryDialog.parentFolder = root._targetFolder(sidebarFileMenu.targetPath);
-                            newEntryDialog.open();
+                        FilterField {
+                            id: filterField
+                            visible: !root._nothingOpen
+                            compact: true
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 24
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            Layout.topMargin: 6
+                            Layout.bottomMargin: 4
+                            placeholder: "buscar archivo…"
+                        }
+
+                        // Sin carpeta: el árbol explica qué va ahí en vez de quedarse vacío.
+                        Column {
+                            visible: root._nothingOpen
+                            Layout.fillWidth: true
+                            Layout.topMargin: 18
+                            Layout.leftMargin: 14
+                            Layout.rightMargin: 14
+                            spacing: 10
+                            Text {
+                                width: parent.width
+                                text: "Abre una carpeta para ver aquí sus archivos."
+                                wrapMode: Text.WordWrap
+                                color: theme.ink_faint
+                                font.pixelSize: theme.small
+                                font.family: theme.ui
+                                lineHeight: 1.2
+                            }
+                            IconButton {
+                                text: "Abrir carpeta…"
+                                iconName: "folder"
+                                iconSize: 12
+                                height: 26
+                                accent: true
+                                onClicked: openFolderDialog.open()
+                            }
+                        }
+
+                        ListView {
+                            id: tree
+                            boundsBehavior: Flickable.StopAtBounds
+                            flickDeceleration: 3000
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            spacing: 0
+                            cacheBuffer: 400
+                            ScrollBar.vertical: ThinScrollBar {}
+                            //: El modelo es una lista nueva en cada cambio y un ListView al que le
+                            //: cambian el modelo vuelve arriba: abrir o cerrar una carpeta al fondo
+                            //: del árbol te mandaba al principio. Se repone la posición a mano.
+                            model: []
+                            function rehacer(conservar) {
+                                var y = tree.contentY;
+                                tree.model = sidebar.filas();
+                                if (!conservar) return;
+                                tree.forceLayout();
+                                var tope = tree.originY + Math.max(0, tree.contentHeight - tree.height);
+                                tree.contentY = Math.max(tree.originY, Math.min(y, tope));
+                            }
+                            Component.onCompleted: tree.rehacer(false)
+                            Connections {
+                                target: filterField
+                                function onTextChanged() { tree.rehacer(false); }
+                            }
+
+                            delegate: Rectangle {
+                                id: filaArbol
+                                width: tree.width
+                                height: 22
+                                radius: theme.radius_small
+                                // `theme.raised` y no `theme.background` como
+                                // antes: cuando el fondo de la ventana era un gris
+                                // casi negro, pintar la fila de `background` al pasar
+                                // por encima SÍ se veía. Con la paleta en negro puro,
+                                // `background` es exactamente el mismo negro que hay
+                                // debajo: la fila «se encendía» a un color idéntico
+                                // al que ya tenía y el ratón no producía ninguna
+                                // señal. La fila abierta se sigue distinguiendo de la
+                                // que sólo tiene el ratón encima por su texto en
+                                // ámbar y en negrita, no por el fondo.
+                                readonly property bool elegidaAqui: sidebar.teclado && modelData.path === sidebar.elegida
+                                color: !modelData.isFolder && modelData.path === root.path ? theme.raised
+                                     : (tHover.containsMouse || elegidaAqui ? theme.raised : "transparent")
+                                border.width: elegidaAqui ? 1 : 0
+                                border.color: theme.ink_faint
+                                Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                                // Guías de nivel: una raya tenue por carpeta de encima, como
+                                // en el código. Se ve de un vistazo qué cuelga de qué.
+                                Repeater {
+                                    model: modelData.depth
+                                    delegate: Rectangle {
+                                        required property int index
+                                        x: 12 + index * 15
+                                        width: 1
+                                        height: filaArbol.height
+                                        color: theme.border
+                                    }
+                                }
+
+                                Icon {
+                                    visible: modelData.isFolder
+                                    name: modelData.isFolder && modelData.expanded ? "chevron-down" : "chevron-right"
+                                    size: 11
+                                    tint: theme.ink_faint
+                                    x: 7 + modelData.depth * 15
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Icon {
+                                    visible: modelData.isFolder
+                                    name: "folder"
+                                    size: 13
+                                    tint: theme.ink_faint
+                                    x: 23 + modelData.depth * 15
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                // Dos marcas, en dos sitios, para que no se lean
+                                // como una sola: pegada al borde de la fila, una raya
+                                // con el PAPEL del archivo (gráfico, lógica, datos…);
+                                // dentro, el logo del LENGUAJE.
+                                //
+                                // Las filas de CARPETA no traen `roleColor` —el papel
+                                // es de un archivo, no de una carpeta— y aunque esta
+                                // barra está oculta en ellas (`visible: !isFolder`),
+                                // el enlace se evalúa igual: sin el `|| theme.border`
+                                // eran cuatro «Unable to assign [undefined] to QColor»
+                                // por cada repintado del árbol.
+                                Rectangle {
+                                    visible: !modelData.isFolder
+                                    width: 2
+                                    height: parent.height - 8
+                                    radius: 1
+                                    x: 1
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: modelData.roleColor || theme.border
+                                    opacity: modelData.path === root.path ? 1 : (tHover.containsMouse ? 0.7 : 0.3)
+                                }
+
+                                // El logo de verdad —el de Python, el de C++— y no un
+                                // punto de color. El proyecto ya tiene diecinueve en
+                                // `resources/icons` y se usaban en UN solo sitio: el
+                                // círculo del arranque, en el grafo. Aquí, que es la
+                                // lista que se mira todo el rato, cada archivo se
+                                // reconocía leyendo su extensión letra a letra. La
+                                // dirección la resuelve Python (`_lang_icon_url`)
+                                // desde la carpeta del paquete, así que también la
+                                // encuentra el .exe.
+                                Image {
+                                    visible: !modelData.isFolder
+                                             && (modelData.langIcon || "") !== ""
+                                    source: modelData.langIcon || ""
+                                    x: 12 + modelData.depth * 15
+                                    width: 14
+                                    height: 14
+                                    sourceSize.width: 14 * Screen.devicePixelRatio
+                                    sourceSize.height: 14 * Screen.devicePixelRatio
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                    mipmap: true
+                                    //: El abierto a plena luz y los demás un punto
+                                    //: apagados: con ochenta filas, ochenta logos a
+                                    //: tope de color compiten con el nombre, que es
+                                    //: lo que de verdad se lee.
+                                    opacity: modelData.path === root.path ? 1.0 : 0.72
+                                }
+
+                                //: Un lenguaje sin logo —un .bat, un .txt— no deja un
+                                //: hueco: lleva un punto, que es lo que tenía toda la
+                                //: lista hasta ahora.
+                                Rectangle {
+                                    visible: !modelData.isFolder
+                                             && (modelData.langIcon || "") === ""
+                                    x: 15 + modelData.depth * 15
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: theme.ink_faint
+                                    opacity: 0.7
+                                }
+                                //: Git: la letra a la derecha (M cambiado, U nuevo…) y el nombre de su color.
+                                readonly property string _git: root.gitLetra(modelData)
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: modelData.depth * 15 + (modelData.isFolder ? 42 : 32)
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: parent._git !== "" ? 22 : 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    elide: Text.ElideMiddle
+                                    text: modelData.isFolder ? modelData.name.toUpperCase() : modelData.name
+                                    font.pixelSize: modelData.isFolder ? theme.tiny : theme.small
+                                    font.family: theme.ui
+                                    font.weight: (modelData.isFolder || modelData.path === root.path) ? Font.DemiBold : Font.Normal
+                                    font.letterSpacing: modelData.isFolder ? 0.6 : 0
+                                    color: modelData.isFolder ? theme.ink_faint
+                                         : modelData.path === root.path ? theme.accent
+                                         : parent._git !== "" ? root.gitColor(parent._git) : theme.ink_dim
+                                }
+                                Text {
+                                    visible: parent._git !== ""
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: parent._git
+                                    color: modelData.isFolder ? theme.ink_dim : root.gitColor(parent._git)
+                                    opacity: modelData.isFolder ? 0.8 : 1
+                                    font.pixelSize: theme.tiny
+                                    font.family: theme.mono
+                                    font.weight: Font.DemiBold
+                                }
+                                MouseArea {
+                                    id: tHover
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: function(mouse) {
+                                        sidebar.elegida = modelData.path;
+                                        if (mouse.button === Qt.RightButton) {
+                                            sidebarFileMenu.targetPath = modelData.path;
+                                            sidebarFileMenu.targetIsFolder = modelData.isFolder;
+                                            sidebarFileMenu.popup();
+                                            return;
+                                        }
+                                        // El foco ANTES: plegar rehace las filas y ésta deja de existir a media función.
+                                        if (modelData.isFolder) { arbolTeclas.forceActiveFocus(); sidebar.toggleFolder(modelData.path); }
+                                        else if (mouse.modifiers & Qt.AltModifier) root.abrirAUnLado(modelData.path);
+                                        else root.openFile(modelData.path, 0, undefined, true);
+                                    }
+                                    // Doble clic: abierto y a escribir.
+                                    onDoubleClicked: if (!modelData.isFolder) root.openFile(modelData.path)
+                                }
+                                ToolTip.visible: tHover.containsMouse && !modelData.isFolder
+                                ToolTip.delay: 700
+                                ToolTip.text: modelData.isFolder ? "" : modelData.folder
+                            }
+                        }
+
+                        ThemedMenu {
+                            id: sidebarFileMenu
+                            property string targetPath: ""
+                            property bool targetIsFolder: false
+
+                            MenuItem {
+                                text: "Nuevo archivo aquí…"
+                                visible: sidebarFileMenu.targetIsFolder
+                                onTriggered: {
+                                    newEntryDialog.mode = "file";
+                                    newEntryDialog.parentFolder = root._targetFolder(sidebarFileMenu.targetPath);
+                                    newEntryDialog.open();
+                                }
+                            }
+                            MenuItem {
+                                text: "Nueva carpeta aquí…"
+                                visible: sidebarFileMenu.targetIsFolder
+                                onTriggered: {
+                                    newEntryDialog.mode = "folder";
+                                    newEntryDialog.parentFolder = root._targetFolder(sidebarFileMenu.targetPath);
+                                    newEntryDialog.open();
+                                }
+                            }
+                            // Sólo tiene sentido con un proyecto de verdad detrás
+                            // —el modo CODE (`root.standalone`) no tiene índice con
+                            // el que saber qué imports reescribir—, así que ahí ni
+                            // se ofrece.
+                            MenuItem {
+                                text: "Mover a otra capa…"
+                                visible: !sidebarFileMenu.targetIsFolder
+                                enabled: !root.standalone
+                                onTriggered: {
+                                    moveDialog.targetPath = sidebarFileMenu.targetPath;
+                                    moveDialog.open();
+                                }
+                            }
+                            MenuItem {
+                                text: "Abrir a un lado  (Alt+clic)"
+                                visible: !sidebarFileMenu.targetIsFolder
+                                onTriggered: root.abrirAUnLado(sidebarFileMenu.targetPath)
+                            }
+                            MenuItem {
+                                text: "Abrir terminal aquí"
+                                onTriggered: root.openTerminalAt(sidebarFileMenu.targetPath,
+                                                                 sidebarFileMenu.targetIsFolder)
+                            }
+                            MenuLine {}
+                            MenuItem {
+                                text: "Copiar la ruta"
+                                onTriggered: root.copiarRutaDeFila(sidebarFileMenu.targetPath, false)
+                            }
+                            MenuItem {
+                                text: "Copiar la ruta relativa"
+                                onTriggered: root.copiarRutaDeFila(sidebarFileMenu.targetPath, true)
+                            }
+                            MenuItem {
+                                text: "Mostrar en el Explorador"
+                                onTriggered: app.revealInExplorer(root._rutaDeFila(sidebarFileMenu.targetPath))
+                            }
+                            MenuLine {}
+                            MenuAction {
+                                text: "Enviar a la Papelera…"
+                                hint: "Supr"
+                                onTriggered: root.aPapelera(sidebarFileMenu.targetPath, sidebarFileMenu.targetIsFolder)
+                            }
                         }
                     }
-                    MenuItem {
-                        text: "Nueva carpeta aquí…"
-                        visible: sidebarFileMenu.targetIsFolder
-                        onTriggered: {
-                            newEntryDialog.mode = "folder";
-                            newEntryDialog.parentFolder = root._targetFolder(sidebarFileMenu.targetPath);
-                            newEntryDialog.open();
+
+                    ExplorarPanel {
+                        id: buscarPanel
+                        parent: root.suelto("buscar") ? ventanaBuscar.hueco : huecoIzquierda
+                        anchors.fill: parent
+                        visible: root.suelto("buscar") || root._pestanaIzquierda === "buscar"
+                        raiz: root._raizBusqueda
+                        rutaActiva: root.rutaDisco
+                        activo: root._buscarALaVista
+                        onAbrir: function(ruta, linea, enfocar) { root.verEnEditor(ruta, linea, enfocar); }
+                        onSalir: {
+                            if (root.suelto("buscar")) root.requestActivate();
+                            var p = root._activePane();
+                            if (p) p.focusEditor();
                         }
-                    }
-                    // Sólo tiene sentido con un proyecto de verdad detrás
-                    // —el modo CODE (`root.standalone`) no tiene índice con
-                    // el que saber qué imports reescribir—, así que ahí ni
-                    // se ofrece.
-                    MenuItem {
-                        text: "Mover a otra capa…"
-                        visible: !sidebarFileMenu.targetIsFolder
-                        enabled: !root.standalone
-                        onTriggered: {
-                            moveDialog.targetPath = sidebarFileMenu.targetPath;
-                            moveDialog.open();
-                        }
-                    }
-                    MenuItem {
-                        text: "Abrir a un lado  (Alt+clic)"
-                        visible: !sidebarFileMenu.targetIsFolder
-                        onTriggered: root.abrirAUnLado(sidebarFileMenu.targetPath)
-                    }
-                    MenuItem {
-                        text: "Abrir terminal aquí"
-                        onTriggered: root.openTerminalAt(sidebarFileMenu.targetPath,
-                                                         sidebarFileMenu.targetIsFolder)
-                    }
-                    MenuLine {}
-                    MenuItem {
-                        text: "Copiar la ruta"
-                        onTriggered: root.copiarRutaDeFila(sidebarFileMenu.targetPath, false)
-                    }
-                    MenuItem {
-                        text: "Copiar la ruta relativa"
-                        onTriggered: root.copiarRutaDeFila(sidebarFileMenu.targetPath, true)
-                    }
-                    MenuItem {
-                        text: "Mostrar en el Explorador"
-                        onTriggered: app.revealInExplorer(root._rutaDeFila(sidebarFileMenu.targetPath))
                     }
                 }
             }
@@ -3269,6 +4064,18 @@ VentanaSinMarco {
 
                     // Antes que las pestañas: la abierta la tapa.
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+
+                    // En mini no hay barra de título: el hueco de la banda mueve la ventana y el
+                    // doble clic sale del modo mini.
+                    Item {
+                        anchors.fill: parent
+                        visible: root.modoMini
+                        DragHandler {
+                            target: null
+                            onActiveChanged: if (active) root.startSystemMove()
+                        }
+                        TapHandler { onDoubleTapped: root.alternarMini() }
+                    }
 
                     Text {
                         visible: openTabsModel.count === 0
@@ -3432,7 +4239,8 @@ VentanaSinMarco {
                         anchors.left: parent.left
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
-                        width: root.dividido ? editorStack.anchoIzquierda : tabTools.x - theme.space_1
+                        width: root.dividido ? editorStack.anchoIzquierda
+                             : root.modoMini ? Math.min(contentWidth, tabTools.x - theme.space_1) : tabTools.x - theme.space_1
                         orientation: ListView.Horizontal
                         boundsBehavior: Flickable.StopAtBounds
                         clip: true
@@ -3615,7 +4423,7 @@ VentanaSinMarco {
                         }
                         BarButton {
                             iconName: "more"
-                            visible: root.terminalOpen
+                            visible: root.terminalOpen && !root.modoMini
                             tip: "Comandos rápidos de la terminal…"
                             onClicked: {
                                 quickCommandsMenu.reload();
@@ -3624,12 +4432,14 @@ VentanaSinMarco {
                         }
                         BarButton {
                             iconName: "back"
+                            visible: !root.modoMini
                             tip: "Deshacer  (Ctrl+Z)"
                             enabled: root._activePane() ? root._activePane().canUndo : false
                             onClicked: { var p = root._activePane(); if (p) p.undo(); }
                         }
                         BarButton {
                             iconName: "forward"
+                            visible: !root.modoMini
                             tip: "Rehacer  (Ctrl+Y)"
                             enabled: root._activePane() ? root._activePane().canRedo : false
                             onClicked: { var p = root._activePane(); if (p) p.redo(); }
@@ -3641,6 +4451,47 @@ VentanaSinMarco {
                             enabled: root.dirty
                             onClicked: root.save()
                         }
+                        // Modo mini: lo imprescindible de la barra de título, pequeño.
+                        Rectangle {
+                            visible: root.modoMini
+                            width: 1
+                            height: 14
+                            color: theme.border
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        BarButton {
+                            visible: root.modoMini
+                            iconName: "search"
+                            active: root._buscarALaVista
+                            tip: "BUSCAR  (" + root.textoAtajo("buscar.simbolos") + ")"
+                            onClicked: root._buscarALaVista ? root.ocultarBuscar() : root.buscarSimbolos("", "")
+                        }
+                        BarButton {
+                            visible: root.modoMini
+                            iconName: "pin"
+                            active: root.siempreEncima
+                            tip: (root.siempreEncima ? "Ya no por encima" : "Siempre por encima") + " de las demás ventanas  ("
+                                 + root.textoAtajo("vista.encima") + ")"
+                            onClicked: root.siempreEncima = !root.siempreEncima
+                        }
+                        BarButton {
+                            visible: root.modoMini
+                            iconName: "expand"
+                            tip: "Salir del modo mini  (" + root.textoAtajo("vista.mini") + ")"
+                            onClicked: root.alternarMini()
+                        }
+                        BarButton {
+                            visible: root.modoMini
+                            iconName: "win-minimize"
+                            tip: "Minimizar"
+                            onClicked: root.showMinimized()
+                        }
+                        BarButton {
+                            visible: root.modoMini
+                            iconName: "close"
+                            tip: "Cerrar"
+                            onClicked: root.close()
+                        }
                     }
                 }
 
@@ -3649,7 +4500,7 @@ VentanaSinMarco {
                     id: rutaBarra
                     Layout.fillWidth: true
                     Layout.preferredHeight: 20
-                    visible: root.path !== ""
+                    visible: root.path !== "" && !root.modoMini
                     color: theme.background
                     // Dividido, la ruta va sobre la mitad con foco: si no, la de la derecha se
                     // leía encima del archivo de la izquierda.
@@ -3983,6 +4834,29 @@ VentanaSinMarco {
                                         AccionBienvenida {
                                             visible: !root._nothingOpen
                                             Layout.fillWidth: true
+                                            iconName: "file"
+                                            texto: "Ir a un archivo por su nombre"
+                                            atajo: root.textoAtajo("paleta.archivos")
+                                            onClicked: root.abrirPaleta("")
+                                        }
+                                        AccionBienvenida {
+                                            Layout.fillWidth: true
+                                            iconName: "chevron-right"
+                                            texto: "Todo lo que CODE sabe hacer"
+                                            atajo: root.textoAtajo("paleta.ordenes")
+                                            onClicked: root.abrirPaleta(">")
+                                        }
+                                        AccionBienvenida {
+                                            visible: !root._nothingOpen
+                                            Layout.fillWidth: true
+                                            iconName: "target"
+                                            texto: "Buscar nombres, funciones y comentarios"
+                                            atajo: root.textoAtajo("buscar.simbolos")
+                                            onClicked: root.buscarSimbolos("", "")
+                                        }
+                                        AccionBienvenida {
+                                            visible: !root._nothingOpen
+                                            Layout.fillWidth: true
                                             iconName: "search"
                                             texto: "Buscar en el proyecto"
                                             atajo: root.textoAtajo("buscar.proyecto")
@@ -4033,7 +4907,8 @@ VentanaSinMarco {
                                                 {k: "Alt+clic", d: "otro cursor"},
                                                 {k: "Alt+arrastrar", d: "seleccionar en columna"},
                                                 {k: root.textoAtajo("cursor.apariciones"), d: "editar todas las apariciones"},
-                                                {k: root.textoAtajo("codigo.definicion"), d: "ir a la definición"},
+                                                {k: "Ctrl+clic", d: "ir a la definición (o " + root.textoAtajo("codigo.definicion") + ")"},
+                                                {k: "F1", d: "todas las órdenes"},
                                                 {k: root.textoAtajo("codigo.plegar"), d: "plegar un bloque"},
                                                 {k: root.textoAtajo("vista.arbol"), d: "mostrar u ocultar el árbol"},
                                                 {k: root.textoAtajo("linea.comentar"), d: "comentar líneas"}
@@ -4304,6 +5179,8 @@ VentanaSinMarco {
                                     autosaveEnabled: root.autosaveEnabled
                                     lentesVisibles: root.mostrarUsos
                                     historia: historiaArchivo
+                                    motor: motorCodigo
+                                    raizCodigo: root._raizBusqueda
                                     autoriaVisible: root.mostrarAutoria
                                     onHistoriaPedida: function(commit, linea) { root.verCommit(commit, linea); }
                                     onAutosaveRequested: {
@@ -4344,6 +5221,7 @@ VentanaSinMarco {
                                         renameDialog.open();
                                     }
                                     onNotify: function(message) { root.flash(message); }
+                                    onRelacionadoPedido: function(nombre, linea) { root.verRelacionado(nombre, diskPath, linea); }
                                 }
                             }
 
@@ -4384,522 +5262,558 @@ VentanaSinMarco {
                         }
                     }
 
-                    TerminalDock {
-                        id: terminalDock
+                    Item {
+                        id: huecoTerminal
                         SplitView.preferredHeight: 260
-                        visible: root.terminalOpen
-                        cwd: root.standalone ? root.standaloneRoot : root._projectRoot()
-                        editorDir: {
-                            root.currentIndex;
-                            var pane = root._activePane();
-                            return pane && pane.path ? pane.path.replace(/[\\/][^\\/]*$/, "") : "";
-                        }
-                        loadProfile: root.terminalProfile
-                        onOpenPathRequested: function(path, line) { root.openFile(path, line); }
-                        onProgramFinished: function(key, code) { root._alTerminarPrograma(key, code); }
-                        onRerunRequested: function(key) { root.reiniciarPython(); }
-                        onHideRequested: {
-                            root.terminalOpen = false;
-                            var pane = root._activePane();
-                            if (pane) pane.focusEditor();
+                        visible: root._terminalDentro
+
+                        TerminalDock {
+                            id: terminalDock
+                            parent: root.suelto("terminal") ? ventanaTerminal.hueco : huecoTerminal
+                            anchors.fill: parent
+                            visible: root.terminalOpen
+                            puedeSoltar: !root.suelto("terminal")
+                            onSoltarPedido: root.soltarPanel("terminal")
+                            cwd: root.standalone ? root.standaloneRoot : root._projectRoot()
+                            editorDir: {
+                                root.currentIndex;
+                                var pane = root._activePane();
+                                return pane && pane.path ? pane.path.replace(/[\\/][^\\/]*$/, "") : "";
+                            }
+                            loadProfile: root.terminalProfile
+                        motor: motorCodigo
+                            onOpenPathRequested: function(path, line) { root.openFile(path, line); }
+                            onProgramFinished: function(key, code) { root._alTerminarPrograma(key, code); }
+                            onRerunRequested: function(key) { root.reiniciarPython(); }
+                            onHideRequested: {
+                                root.terminalOpen = false;
+                                var pane = root._activePane();
+                                if (pane) pane.focusEditor();
+                            }
                         }
                     }
 
-                    ReferencesPanel {
-                        id: referencesPanel
+                    Item {
+                        id: huecoResultados
                         SplitView.preferredHeight: 220
-                        visible: root.referencesOpen
-                        title: root.referencesTitle
-                        results: root.referencesData
-                        searchable: root.referencesSearchable
-                        replaceMode: root.referencesMode === "replace"
-                        modeLabel: ({replace: "REEMPLAZAR", search: "BUSCAR", problems: "PROBLEMAS",
-                                     compilacion: "COMPILAR"})[root.referencesMode]
-                                   || (root.referencesSearchable ? "BUSCAR" : "RESULTADOS")
-                        searchPlaceholder: replaceMode ? "buscar en todos los archivos…  (Intro)"
-                                                       : "buscar texto en el proyecto…  (Intro)"
-                        footer: root.referencesFooter
-                        // Los del enlazador no tienen archivo: se leen, no se abren.
-                        onJumpRequested: function(path, line) { if (path) root.openFile(root._pathForTab(path), line); }
-                        onCloseRequested: root.referencesOpen = false
-                        onSearchSubmitted: function(query) {
-                            if (replaceMode) root.runReplacePreview(query, replaceText);
-                            else root.runSearch(query);
+                        visible: root._resultadosDentro
+
+                        ReferencesPanel {
+                            id: referencesPanel
+                            parent: root.suelto("resultados") ? ventanaResultados.hueco : huecoResultados
+                            anchors.fill: parent
+                            visible: root.referencesOpen
+                            puedeSoltar: !root.suelto("resultados")
+                            onSoltarPedido: root.soltarPanel("resultados")
+                            title: root.referencesTitle
+                            results: root.referencesData
+                            searchable: root.referencesSearchable
+                            replaceMode: root.referencesMode === "replace"
+                            modeLabel: ({replace: "REEMPLAZAR", search: "BUSCAR", problems: "PROBLEMAS",
+                                         compilacion: "COMPILAR"})[root.referencesMode]
+                                       || (root.referencesSearchable ? "BUSCAR" : "RESULTADOS")
+                            searchPlaceholder: replaceMode ? "buscar en todos los archivos…  (Intro)"
+                                                           : "buscar texto en el proyecto…  (Intro)"
+                            footer: root.referencesFooter
+                            // Los del enlazador no tienen archivo: se leen, no se abren.
+                            onJumpRequested: function(path, line) { if (path) root.openFile(root._pathForTab(path), line); }
+                            onCloseRequested: root.referencesOpen = false
+                            onSearchSubmitted: function(query) {
+                                if (replaceMode) root.runReplacePreview(query, replaceText);
+                                else root.runSearch(query);
+                            }
+                            onReplaceRequested: root.applyReplace(searchQuery, replaceText)
+                            onUndoRequested: root.undoReplace()
                         }
-                        onReplaceRequested: root.applyReplace(searchQuery, replaceText)
-                        onUndoRequested: root.undoReplace()
                     }
                 }
             }
 
             // esquema del archivo: lo que declara, en el orden en que
             // aparece —de la pestaña ACTIVA—.
-            ColumnLayout {
-                id: outlineCol
+            Item {
+                id: columnaDerecha
                 SplitView.preferredWidth: root._outlineAncho
                 SplitView.minimumWidth: 160
-                visible: root._outlineVisible
-                spacing: 0
-
-                Rectangle {
-                    visible: !root._panelDepuracion
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root._barHeight
-                    color: theme.surface
-
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
-
-                    // Dos pestañas: lo que declara el archivo y su historia; la elegida, en bloque blanco.
-                    Row {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
-                        Repeater {
-                            model: [{id: "esquema", texto: "ESQUEMA", tip: "Lo que declara el archivo"},
-                                    {id: "historia", texto: "HISTORIA",
-                                     tip: "Quién cambió el archivo, cuándo y qué  (" + root.textoAtajo("historia.ver") + ")"}]
-                            delegate: Rectangle {
-                                id: pestanaDerecha
-                                required property var modelData
-                                readonly property bool elegida: root.panelDerecho === modelData.id
-                                width: pestanaDerechaTexto.implicitWidth + 14
-                                height: 18
-                                radius: theme.radius_small
-                                color: elegida ? theme.accent : pestanaDerechaMouse.containsMouse ? theme.raised : "transparent"
-                                Text {
-                                    id: pestanaDerechaTexto
-                                    anchors.centerIn: parent
-                                    text: pestanaDerecha.modelData.texto
-                                    color: pestanaDerecha.elegida ? theme.ink_inverse
-                                         : pestanaDerechaMouse.containsMouse ? theme.ink : theme.ink_dim
-                                    font.pixelSize: theme.tiny
-                                    font.family: theme.ui
-                                    font.weight: Font.DemiBold
-                                    font.letterSpacing: 1.1
-                                }
-                                MouseArea {
-                                    id: pestanaDerechaMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.verPanelDerecho(pestanaDerecha.modelData.id)
-                                }
-                                ToolTip.visible: pestanaDerechaMouse.containsMouse
-                                ToolTip.delay: 700
-                                ToolTip.text: pestanaDerecha.modelData.tip
-                            }
-                        }
-                    }
-                    Text {
-                        visible: root.panelDerecho === "esquema" && outline.count > 0
-                        anchors.right: parent.right
-                        anchors.rightMargin: theme.space_3
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: outline.count
-                        color: theme.ink_faint
-                        font.pixelSize: theme.tiny
-                        font.family: theme.mono
-                    }
-                    BarButton {
-                        visible: root.panelDerecho === "historia" && root.rutaDisco !== ""
-                        anchors.right: parent.right
-                        anchors.rightMargin: 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        iconName: "refresh"
-                        tip: "Volver a leer la historia"
-                        onClicked: historiaArchivo.cargar(root.rutaDisco, true)
-                    }
-                }
-
-                HistoriaPanel {
-                    id: historiaPanel
-                    visible: !root._panelDepuracion && root.panelDerecho === "historia"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    historia: historiaArchivo
-                    pane: root._activePane()
-                    ruta: root.rutaDisco
-                    funcion: root._funcionActual
-                    onAbrir: function(commit, modo) {
-                        var p = root._activePane();
-                        if (p) p.abrirComparacion(commit, modo, modo === "local" ? p.currentLine : 0);
-                    }
-                    onRestaurar: function(commit) {
-                        var p = root._activePane();
-                        if (p) p.abrirComparacion(commit, "ahora", 0, true);
-                    }
-                }
-
-                ListView {
-                    id: outline
-                    visible: !root._panelDepuracion && root.panelDerecho === "esquema"
-                    Layout.topMargin: theme.space_1
-                    boundsBehavior: Flickable.StopAtBounds
-                    flickDeceleration: 3000
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    spacing: 1
-                    // Directo de `root.path`: se recalcula solo en cuanto
-                    // cambia de pestaña o se guarda, sin que nadie tenga que
-                    // acordarse de llamar a un `reload()` a mano.
-                    model: root._simbolos
-                    ScrollBar.vertical: ThinScrollBar {}
-
-                    delegate: Rectangle {
-                        id: filaEsquema
-                        readonly property var partes: root.partesDeSimbolo(modelData)
-                        readonly property bool actual: root._simboloActual === modelData.line
-                        width: outline.width
-                        height: 22
-                        radius: theme.radius_small
-                        color: oHover.containsMouse ? theme.raised
-                             : actual ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.10)
-                             : "transparent"
-                        Behavior on color { ColorAnimation { duration: theme.fast } }
-
-                        Rectangle {
-                            visible: filaEsquema.actual
-                            width: 2
-                            height: parent.height - 8
-                            radius: 1
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: theme.accent
-                        }
-                        Rectangle {
-                            id: tipoEsquema
-                            x: 10 + filaEsquema.partes.nivel * 12
-                            width: 14
-                            height: 14
-                            radius: 3
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: Qt.rgba(root.colorDeTipo(modelData.kind).r, root.colorDeTipo(modelData.kind).g,
-                                           root.colorDeTipo(modelData.kind).b, 0.16)
-                            Text {
-                                anchors.centerIn: parent
-                                text: root.letraDeTipo(modelData.kind)
-                                color: root.colorDeTipo(modelData.kind)
-                                font.pixelSize: 9
-                                font.family: theme.mono
-                                font.weight: Font.Bold
-                            }
-                        }
-                        Text {
-                            anchors.left: tipoEsquema.right
-                            anchors.leftMargin: 7
-                            anchors.right: parent.right
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            elide: Text.ElideRight
-                            text: filaEsquema.partes.nombre
-                            font.pixelSize: theme.small
-                            font.family: theme.mono
-                            color: filaEsquema.actual ? theme.ink : theme.ink_dim
-                        }
-                        MouseArea {
-                            id: oHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.jumpTo(modelData.line)
-                        }
-                        ToolTip.visible: oHover.containsMouse
-                        ToolTip.delay: 500
-                        ToolTip.text: modelData.kind + "  ·  línea " + modelData.line
-                                      + (modelData.sig ? "\n" + modelData.sig : "")
-                    }
-
-                    Text {
-                        anchors.centerIn: parent
-                        visible: outline.count === 0
-                        text: root.path === "" ? "Abre un archivo para ver\nsu esquema."
-                                               : "Este archivo no declara\nclases ni funciones."
-                        horizontalAlignment: Text.AlignHCenter
-                        color: theme.ink_faint
-                        font.pixelSize: theme.small
-                        font.family: theme.ui
-                    }
-                }
-
-                // ── DEPURACIÓN: el resultado, las variables, la pila y los puntos ──
-                Rectangle {
-                    visible: root._panelDepuracion
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root._barHeight
-                    color: theme.surface
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
-                    Row {
-                        anchors.left: parent.left
-                        anchors.leftMargin: theme.space_3
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
-                        Icon { name: "bug"; size: 12; tint: theme.ink_dim; anchors.verticalCenter: parent.verticalCenter }
-                        Text {
-                            text: "DEPURACIÓN"
-                            color: theme.ink_dim
-                            font.pixelSize: theme.tiny
-                            font.family: theme.ui
-                            font.weight: Font.DemiBold
-                            font.letterSpacing: 1.1
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-                    BarButton {
-                        visible: !root.depurando
-                        anchors.right: parent.right
-                        anchors.rightMargin: 4
-                        anchors.verticalCenter: parent.verticalCenter
-                        iconName: "close"
-                        tip: "Cerrar y volver al esquema"
-                        onClicked: depuracion.olvidar()
-                    }
-                }
+                visible: root._derechaVisible
 
                 ColumnLayout {
-                    visible: root._panelDepuracion
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.leftMargin: 8
-                    Layout.rightMargin: 8
-                    Layout.topMargin: 8
-                    spacing: 8
+                    id: outlineCol
+                    parent: root.suelto("esquema") ? ventanaEsquema.hueco : columnaDerecha
+                    anchors.fill: parent
+                    spacing: 0
 
-                    // Cómo terminó.
                     Rectangle {
-                        id: tarjetaResultado
-                        readonly property var res: depuracion.resultado
-                        readonly property bool conError: root._terminoConError
-                        readonly property color tinta: conError ? theme.danger
-                                                     : res.detenido ? theme.ink_faint : theme.positive
-                        visible: depuracion.estado === "terminado"
+                        visible: !root._panelDepuracion
                         Layout.fillWidth: true
-                        implicitHeight: resultadoCol.implicitHeight + 16
-                        radius: 6
-                        color: Qt.rgba(tinta.r, tinta.g, tinta.b, 0.10)
-                        border.width: 1
-                        border.color: Qt.rgba(tinta.r, tinta.g, tinta.b, 0.45)
-                        ColumnLayout {
-                            id: resultadoCol
-                            anchors.fill: parent
-                            anchors.margins: 8
-                            spacing: 4
-                            Text {
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                text: tarjetaResultado.conError
-                                      ? "✗ " + root._errorFinal.tipo + " en la línea " + root._errorFinal.linea
-                                      : tarjetaResultado.res.detenido ? "■ Detenido"
-                                      : tarjetaResultado.res.codigo === 0 ? "✓ Terminó sin errores"
-                                      : "Terminó con código " + tarjetaResultado.res.codigo
-                                color: tarjetaResultado.tinta
-                                font.pixelSize: theme.small
-                                font.family: theme.ui
-                                font.weight: Font.DemiBold
-                            }
-                            Text {
-                                visible: tarjetaResultado.conError
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                text: root._errorFinal.explicacion || ""
-                                color: theme.ink_dim
-                                font.pixelSize: theme.small
-                                font.family: theme.ui
-                            }
-                            Text {
-                                visible: !tarjetaResultado.conError && !tarjetaResultado.res.detenido
-                                text: "en " + Number(tarjetaResultado.res.segundos || 0).toFixed(2) + " s"
-                                color: theme.ink_faint
-                                font.pixelSize: theme.tiny
-                                font.family: theme.ui
-                            }
-                            Text {
-                                visible: tarjetaResultado.conError
-                                text: "Ir a la línea"
-                                color: irMouse.containsMouse ? theme.accent : theme.ink_dim
-                                font.pixelSize: theme.tiny
-                                font.family: theme.ui
-                                font.underline: true
-                                MouseArea {
-                                    id: irMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root._irALinea(root._errorFinal.archivo, root._errorFinal.linea)
+                        Layout.preferredHeight: root._barHeight
+                        color: theme.surface
+
+                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+
+                        // Dos pestañas: lo que declara el archivo y su historia; la elegida, en bloque blanco.
+                        Row {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Repeater {
+                                model: [{id: "esquema", texto: "ESQUEMA", tip: "Lo que declara el archivo"},
+                                        {id: "historia", texto: "HISTORIA",
+                                         tip: "Quién cambió el archivo, cuándo y qué  (" + root.textoAtajo("historia.ver") + ")"}]
+                                delegate: Rectangle {
+                                    id: pestanaDerecha
+                                    required property var modelData
+                                    readonly property bool elegida: root.panelDerecho === modelData.id
+                                    width: pestanaDerechaTexto.implicitWidth + 14
+                                    height: 18
+                                    radius: theme.radius_small
+                                    color: elegida ? theme.accent : pestanaDerechaMouse.containsMouse ? theme.raised : "transparent"
+                                    Text {
+                                        id: pestanaDerechaTexto
+                                        anchors.centerIn: parent
+                                        text: pestanaDerecha.modelData.texto
+                                        color: pestanaDerecha.elegida ? theme.ink_inverse
+                                             : pestanaDerechaMouse.containsMouse ? theme.ink : theme.ink_dim
+                                        font.pixelSize: theme.tiny
+                                        font.family: theme.ui
+                                        font.weight: Font.DemiBold
+                                        font.letterSpacing: 1.1
+                                    }
+                                    MouseArea {
+                                        id: pestanaDerechaMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.verPanelDerecho(pestanaDerecha.modelData.id)
+                                    }
+                                    ToolTip.visible: pestanaDerechaMouse.containsMouse
+                                    ToolTip.delay: 700
+                                    ToolTip.text: pestanaDerecha.modelData.tip
                                 }
                             }
                         }
-                    }
-                    Text {
-                        visible: depuracion.estado === "corriendo" || depuracion.estado === "preparando"
-                                 || depuracion.estado === "faltan"
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: depuracion.estado === "preparando" ? "Buscando tu Python y comprobando las librerías…"
-                            : depuracion.estado === "faltan" ? "Faltan librerías: " + depuracion.paquetes.join(", ")
-                              + ". Instálalas desde el aviso de arriba."
-                            : "Ejecutando con Python " + depuracion.version
-                              + ". Si el programa te pide datos, escríbelos en la terminal de abajo."
-                        color: theme.ink_faint
-                        font.pixelSize: theme.small
-                        font.family: theme.ui
+                        Text {
+                            visible: root.panelDerecho === "esquema" && outline.count > 0
+                            anchors.right: parent.right
+                            anchors.rightMargin: theme.space_3 + (soltarEsquema.visible ? 22 : 0)
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: outline.count
+                            color: theme.ink_faint
+                            font.pixelSize: theme.tiny
+                            font.family: theme.mono
+                        }
+                        BarButton {
+                            visible: root.panelDerecho === "historia" && root.rutaDisco !== ""
+                            anchors.right: parent.right
+                            anchors.rightMargin: 2 + (soltarEsquema.visible ? 24 : 0)
+                            anchors.verticalCenter: parent.verticalCenter
+                            iconName: "refresh"
+                            tip: "Volver a leer la historia"
+                            onClicked: historiaArchivo.cargar(root.rutaDisco, true)
+                        }
+                        BarButton {
+                            id: soltarEsquema
+                            visible: !root.suelto("esquema")
+                            anchors.right: parent.right
+                            anchors.rightMargin: 2
+                            anchors.verticalCenter: parent.verticalCenter
+                            iconName: "external"
+                            iconSize: 11
+                            tip: "Soltar en una ventana aparte"
+                            onClicked: root.soltarPanel("esquema")
+                        }
                     }
 
-                    RotuloSeccion {
-                        visible: depuracion.variables.length > 0
-                        text: "VARIABLES" + (depuracion.funcion && depuracion.funcion !== "<module>"
-                                             ? "  ·  en " + depuracion.funcion + "()" : "")
+                    HistoriaPanel {
+                        id: historiaPanel
+                        visible: !root._panelDepuracion && root.panelDerecho === "historia"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        historia: historiaArchivo
+                        pane: root._activePane()
+                        ruta: root.rutaDisco
+                        funcion: root._funcionActual
+                        onAbrir: function(commit, modo) {
+                            var p = root._activePane();
+                            if (p) p.abrirComparacion(commit, modo, modo === "local" ? p.currentLine : 0);
+                        }
+                        onRestaurar: function(commit) {
+                            var p = root._activePane();
+                            if (p) p.abrirComparacion(commit, "ahora", 0, true);
+                        }
                     }
+
                     ListView {
-                        id: listaVariables
-                        visible: depuracion.variables.length > 0
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumHeight: 44
-                        clip: true
+                        id: outline
+                        visible: !root._panelDepuracion && root.panelDerecho === "esquema"
+                        Layout.topMargin: theme.space_1
                         boundsBehavior: Flickable.StopAtBounds
-                        model: depuracion.variables
-                        ScrollBar.vertical: ThinScrollBar {}
-                        delegate: Rectangle {
-                            id: filaVariable
-                            required property var modelData
-                            readonly property bool cambiada: !!root._varsCambiadas[modelData.nombre]
-                            width: listaVariables.width
-                            height: 22
-                            radius: 4
-                            color: varMouse.containsMouse ? theme.raised
-                                 : cambiada ? theme.accent_soft : "transparent"
-                            Text {
-                                id: nombreVariable
-                                x: 6
-                                width: Math.min(implicitWidth, filaVariable.width * 0.42)
-                                anchors.verticalCenter: parent.verticalCenter
-                                elide: Text.ElideRight
-                                text: filaVariable.modelData.nombre
-                                color: theme.ink
-                                font.pixelSize: theme.small
-                                font.family: theme.mono
-                            }
-                            Text {
-                                anchors.left: nombreVariable.right
-                                anchors.leftMargin: 6
-                                anchors.right: parent.right
-                                anchors.rightMargin: 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                elide: Text.ElideRight
-                                textFormat: Text.PlainText
-                                text: "= " + filaVariable.modelData.valor
-                                color: filaVariable.cambiada ? theme.accent : theme.ink_dim
-                                font.pixelSize: theme.small
-                                font.family: theme.mono
-                            }
-                            MouseArea { id: varMouse; anchors.fill: parent; hoverEnabled: true }
-                            ToolTip.visible: varMouse.containsMouse
-                            ToolTip.delay: 400
-                            ToolTip.text: filaVariable.modelData.nombre + "  ·  " + filaVariable.modelData.tipo
-                                          + (filaVariable.cambiada ? "  ·  cambió en este paso" : "")
-                                          + "\n" + filaVariable.modelData.valor
-                        }
-                    }
-                    Item {
-                        visible: !listaVariables.visible
+                        flickDeceleration: 3000
+                        Layout.fillWidth: true
                         Layout.fillHeight: true
-                        Layout.fillWidth: true
-                    }
+                        clip: true
+                        spacing: 1
+                        // Directo de `root.path`: se recalcula solo en cuanto
+                        // cambia de pestaña o se guarda, sin que nadie tenga que
+                        // acordarse de llamar a un `reload()` a mano.
+                        model: root._simbolos
+                        ScrollBar.vertical: ThinScrollBar {}
 
-                    RotuloSeccion {
-                        visible: depuracion.pila.length > 1
-                        text: "LLAMADAS"
-                    }
-                    Repeater {
-                        model: depuracion.pila.length > 1 ? depuracion.pila.slice(0, 6) : []
                         delegate: Rectangle {
-                            required property var modelData
-                            required property int index
-                            Layout.fillWidth: true
-                            implicitHeight: 22
-                            radius: 4
-                            color: pilaMouse.containsMouse ? theme.raised : index === 0 ? theme.accent_soft : "transparent"
-                            Text {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 6
-                                anchors.right: parent.right
-                                anchors.rightMargin: 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                elide: Text.ElideMiddle
-                                text: (modelData.funcion === "<module>" ? "(el archivo)" : modelData.funcion + "()")
-                                      + "   " + modelData.archivo.split("/").pop() + ":" + modelData.linea
-                                color: index === 0 ? theme.ink : theme.ink_dim
-                                font.pixelSize: theme.small
-                                font.family: theme.mono
-                            }
-                            MouseArea {
-                                id: pilaMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root._irALinea(modelData.archivo, modelData.linea)
-                            }
-                        }
-                    }
+                            id: filaEsquema
+                            readonly property var partes: root.partesDeSimbolo(modelData)
+                            readonly property bool actual: root._simboloActual === modelData.line
+                            width: outline.width
+                            height: 22
+                            radius: theme.radius_small
+                            color: oHover.containsMouse ? theme.raised
+                                 : actual ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.10)
+                                 : "transparent"
+                            Behavior on color { ColorAnimation { duration: theme.fast } }
 
-                    RotuloSeccion { text: "PUNTOS DE PARADA" }
-                    Text {
-                        visible: root._listaPuntos.length === 0
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: "Haz clic a la izquierda de un número de línea (o pulsa F9) y el programa se parará ahí."
-                        color: theme.ink_faint
-                        font.pixelSize: theme.tiny
-                        font.family: theme.ui
-                        bottomPadding: 8
-                    }
-                    Repeater {
-                        model: root._listaPuntos
-                        delegate: Rectangle {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: 22
-                            radius: 4
-                            color: puntoFilaMouse.containsMouse ? theme.raised : "transparent"
                             Rectangle {
-                                x: 7
+                                visible: filaEsquema.actual
+                                width: 2
+                                height: parent.height - 8
+                                radius: 1
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 8
-                                height: 8
-                                radius: 4
-                                color: theme.danger
+                                color: theme.accent
+                            }
+                            Rectangle {
+                                id: tipoEsquema
+                                x: 10 + filaEsquema.partes.nivel * 12
+                                width: 14
+                                height: 14
+                                radius: 3
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: Qt.rgba(root.colorDeTipo(modelData.kind).r, root.colorDeTipo(modelData.kind).g,
+                                               root.colorDeTipo(modelData.kind).b, 0.16)
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: root.letraDeTipo(modelData.kind)
+                                    color: root.colorDeTipo(modelData.kind)
+                                    font.pixelSize: 9
+                                    font.family: theme.mono
+                                    font.weight: Font.Bold
+                                }
                             }
                             Text {
-                                x: 22
+                                anchors.left: tipoEsquema.right
+                                anchors.leftMargin: 7
+                                anchors.right: parent.right
+                                anchors.rightMargin: 8
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: modelData.nombre + ":" + modelData.linea
-                                color: theme.ink_dim
+                                elide: Text.ElideRight
+                                text: filaEsquema.partes.nombre
                                 font.pixelSize: theme.small
                                 font.family: theme.mono
+                                color: filaEsquema.actual ? theme.ink : theme.ink_dim
                             }
                             MouseArea {
-                                id: puntoFilaMouse
+                                id: oHover
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root._irALinea(modelData.ruta, modelData.linea)
+                                onClicked: root.jumpTo(modelData.line)
                             }
-                            BarButton {
-                                visible: puntoFilaMouse.containsMouse || hovered
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 20
-                                height: 20
-                                iconSize: 10
-                                iconName: "close"
-                                tip: "Quitar este punto"
-                                onClicked: root.ponerPuntosDe(modelData.ruta,
-                                    root.puntosDe(modelData.ruta).filter(function(n) { return n !== modelData.linea; }))
-                            }
+                            ToolTip.visible: oHover.containsMouse
+                            ToolTip.delay: 500
+                            ToolTip.text: modelData.kind + "  ·  línea " + modelData.line
+                                          + (modelData.sig ? "\n" + modelData.sig : "")
+                        }
+
+                        Text {
+                            anchors.centerIn: parent
+                            visible: outline.count === 0
+                            text: root.path === "" ? "Abre un archivo para ver\nsu esquema."
+                                                   : "Este archivo no declara\nclases ni funciones."
+                            horizontalAlignment: Text.AlignHCenter
+                            color: theme.ink_faint
+                            font.pixelSize: theme.small
+                            font.family: theme.ui
                         }
                     }
-                    Item { Layout.preferredHeight: 6 }
+
+                    // ── DEPURACIÓN: el resultado, las variables, la pila y los puntos ──
+                    Rectangle {
+                        visible: root._panelDepuracion
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root._barHeight
+                        color: theme.surface
+                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
+                        Row {
+                            anchors.left: parent.left
+                            anchors.leftMargin: theme.space_3
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+                            Icon { name: "bug"; size: 12; tint: theme.ink_dim; anchors.verticalCenter: parent.verticalCenter }
+                            Text {
+                                text: "DEPURACIÓN"
+                                color: theme.ink_dim
+                                font.pixelSize: theme.tiny
+                                font.family: theme.ui
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 1.1
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                        BarButton {
+                            visible: !root.depurando
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            iconName: "close"
+                            tip: "Cerrar y volver al esquema"
+                            onClicked: depuracion.olvidar()
+                        }
+                    }
+
+                    ColumnLayout {
+                        visible: root._panelDepuracion
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.leftMargin: 8
+                        Layout.rightMargin: 8
+                        Layout.topMargin: 8
+                        spacing: 8
+
+                        // Cómo terminó.
+                        Rectangle {
+                            id: tarjetaResultado
+                            readonly property var res: depuracion.resultado
+                            readonly property bool conError: root._terminoConError
+                            readonly property color tinta: conError ? theme.danger
+                                                         : res.detenido ? theme.ink_faint : theme.positive
+                            visible: depuracion.estado === "terminado"
+                            Layout.fillWidth: true
+                            implicitHeight: resultadoCol.implicitHeight + 16
+                            radius: 6
+                            color: Qt.rgba(tinta.r, tinta.g, tinta.b, 0.10)
+                            border.width: 1
+                            border.color: Qt.rgba(tinta.r, tinta.g, tinta.b, 0.45)
+                            ColumnLayout {
+                                id: resultadoCol
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: tarjetaResultado.conError
+                                          ? "✗ " + root._errorFinal.tipo + " en la línea " + root._errorFinal.linea
+                                          : tarjetaResultado.res.detenido ? "■ Detenido"
+                                          : tarjetaResultado.res.codigo === 0 ? "✓ Terminó sin errores"
+                                          : "Terminó con código " + tarjetaResultado.res.codigo
+                                    color: tarjetaResultado.tinta
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    visible: tarjetaResultado.conError
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: root._errorFinal.explicacion || ""
+                                    color: theme.ink_dim
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                }
+                                Text {
+                                    visible: !tarjetaResultado.conError && !tarjetaResultado.res.detenido
+                                    text: "en " + Number(tarjetaResultado.res.segundos || 0).toFixed(2) + " s"
+                                    color: theme.ink_faint
+                                    font.pixelSize: theme.tiny
+                                    font.family: theme.ui
+                                }
+                                Text {
+                                    visible: tarjetaResultado.conError
+                                    text: "Ir a la línea"
+                                    color: irMouse.containsMouse ? theme.accent : theme.ink_dim
+                                    font.pixelSize: theme.tiny
+                                    font.family: theme.ui
+                                    font.underline: true
+                                    MouseArea {
+                                        id: irMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root._irALinea(root._errorFinal.archivo, root._errorFinal.linea)
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            visible: depuracion.estado === "corriendo" || depuracion.estado === "preparando"
+                                     || depuracion.estado === "faltan"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: depuracion.estado === "preparando" ? "Buscando tu Python y comprobando las librerías…"
+                                : depuracion.estado === "faltan" ? "Faltan librerías: " + depuracion.paquetes.join(", ")
+                                  + ". Instálalas desde el aviso de arriba."
+                                : "Ejecutando con Python " + depuracion.version
+                                  + ". Si el programa te pide datos, escríbelos en la terminal de abajo."
+                            color: theme.ink_faint
+                            font.pixelSize: theme.small
+                            font.family: theme.ui
+                        }
+
+                        RotuloSeccion {
+                            visible: depuracion.variables.length > 0
+                            text: "VARIABLES" + (depuracion.funcion && depuracion.funcion !== "<module>"
+                                                 ? "  ·  en " + depuracion.funcion + "()" : "")
+                        }
+                        ListView {
+                            id: listaVariables
+                            visible: depuracion.variables.length > 0
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 44
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: depuracion.variables
+                            ScrollBar.vertical: ThinScrollBar {}
+                            delegate: Rectangle {
+                                id: filaVariable
+                                required property var modelData
+                                readonly property bool cambiada: !!root._varsCambiadas[modelData.nombre]
+                                width: listaVariables.width
+                                height: 22
+                                radius: 4
+                                color: varMouse.containsMouse ? theme.raised
+                                     : cambiada ? theme.accent_soft : "transparent"
+                                Text {
+                                    id: nombreVariable
+                                    x: 6
+                                    width: Math.min(implicitWidth, filaVariable.width * 0.42)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    elide: Text.ElideRight
+                                    text: filaVariable.modelData.nombre
+                                    color: theme.ink
+                                    font.pixelSize: theme.small
+                                    font.family: theme.mono
+                                }
+                                Text {
+                                    anchors.left: nombreVariable.right
+                                    anchors.leftMargin: 6
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: "= " + filaVariable.modelData.valor
+                                    color: filaVariable.cambiada ? theme.accent : theme.ink_dim
+                                    font.pixelSize: theme.small
+                                    font.family: theme.mono
+                                }
+                                MouseArea { id: varMouse; anchors.fill: parent; hoverEnabled: true }
+                                ToolTip.visible: varMouse.containsMouse
+                                ToolTip.delay: 400
+                                ToolTip.text: filaVariable.modelData.nombre + "  ·  " + filaVariable.modelData.tipo
+                                              + (filaVariable.cambiada ? "  ·  cambió en este paso" : "")
+                                              + "\n" + filaVariable.modelData.valor
+                            }
+                        }
+                        Item {
+                            visible: !listaVariables.visible
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                        }
+
+                        RotuloSeccion {
+                            visible: depuracion.pila.length > 1
+                            text: "LLAMADAS"
+                        }
+                        Repeater {
+                            model: depuracion.pila.length > 1 ? depuracion.pila.slice(0, 6) : []
+                            delegate: Rectangle {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                implicitHeight: 22
+                                radius: 4
+                                color: pilaMouse.containsMouse ? theme.raised : index === 0 ? theme.accent_soft : "transparent"
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 6
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    elide: Text.ElideMiddle
+                                    text: (modelData.funcion === "<module>" ? "(el archivo)" : modelData.funcion + "()")
+                                          + "   " + modelData.archivo.split("/").pop() + ":" + modelData.linea
+                                    color: index === 0 ? theme.ink : theme.ink_dim
+                                    font.pixelSize: theme.small
+                                    font.family: theme.mono
+                                }
+                                MouseArea {
+                                    id: pilaMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root._irALinea(modelData.archivo, modelData.linea)
+                                }
+                            }
+                        }
+
+                        RotuloSeccion { text: "PUNTOS DE PARADA" }
+                        Text {
+                            visible: root._listaPuntos.length === 0
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: "Haz clic a la izquierda de un número de línea (o pulsa F9) y el programa se parará ahí."
+                            color: theme.ink_faint
+                            font.pixelSize: theme.tiny
+                            font.family: theme.ui
+                            bottomPadding: 8
+                        }
+                        Repeater {
+                            model: root._listaPuntos
+                            delegate: Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: 22
+                                radius: 4
+                                color: puntoFilaMouse.containsMouse ? theme.raised : "transparent"
+                                Rectangle {
+                                    x: 7
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 8
+                                    height: 8
+                                    radius: 4
+                                    color: theme.danger
+                                }
+                                Text {
+                                    x: 22
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.nombre + ":" + modelData.linea
+                                    color: theme.ink_dim
+                                    font.pixelSize: theme.small
+                                    font.family: theme.mono
+                                }
+                                MouseArea {
+                                    id: puntoFilaMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root._irALinea(modelData.ruta, modelData.linea)
+                                }
+                                BarButton {
+                                    visible: puntoFilaMouse.containsMouse || hovered
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 20
+                                    height: 20
+                                    iconSize: 10
+                                    iconName: "close"
+                                    tip: "Quitar este punto"
+                                    onClicked: root.ponerPuntosDe(modelData.ruta,
+                                        root.puntosDe(modelData.ruta).filter(function(n) { return n !== modelData.linea; }))
+                                }
+                            }
+                        }
+                        Item { Layout.preferredHeight: 6 }
+                    }
                 }
             }
         }
@@ -4913,6 +5827,7 @@ VentanaSinMarco {
         // sí sigue fija: `readFile` se niega a abrir lo que no sea UTF-8, así
         // que aquí no hay nada más que pueda salir.
         Rectangle {
+            visible: !root.modoMini
             Layout.fillWidth: true
             Layout.preferredHeight: 22
             color: theme.surface
@@ -5216,6 +6131,95 @@ VentanaSinMarco {
     // Cambiar de carpeta/proyecto SIN salir de CODE —el botón de la barra
     // superior—: antes sólo se podía desde ANÁLISIS o desde el selector de
     // arranque, y una IDE de verdad deja elegir otro sitio sin volver atrás.
+    // ── los paneles sueltos (ver «espacio de trabajo») ───────────────────────
+    //: Un panel en su ventana. Se coloca ANTES de verse (así no salta de sitio al aparecer).
+    component Suelto: PanelSuelto {
+        id: suelta
+        property string modulo: ""
+        readonly property bool _quiere: !!editor && editor._sueltoVisible(modulo)
+        property bool _colocada: false
+        on_QuiereChanged: if (_quiere && !_colocada) { editor._colocarSuelto(modulo, suelta); _colocada = true; }
+        visible: _quiere && _colocada
+        titulo: editor ? editor._titulosModulo[modulo] || "" : ""
+        encima: !!editor && !!editor.espacio.encima[modulo]
+        onAcoplarPedido: editor.acoplarPanel(modulo)
+        onOcultarPedido: editor.ocultarSuelto(modulo)
+        onEncimaPedido: editor.alternarEncimaSuelto(modulo)
+        onGeometriaCambiada: editor.guardarGeometria(modulo, suelta)
+    }
+    Suelto { id: ventanaArchivos; editor: root; modulo: "archivos" }
+    Suelto { id: ventanaBuscar; editor: root; modulo: "buscar" }
+    Suelto { id: ventanaEsquema; editor: root; modulo: "esquema" }
+    Suelto { id: ventanaTerminal; editor: root; modulo: "terminal" }
+    Suelto { id: ventanaResultados; editor: root; modulo: "resultados" }
+    function ocultarBuscar() {
+        if (root.suelto("buscar")) root.ocultarSuelto("buscar");
+        else if (root._pestanaIzquierda === "buscar") root.sidebarOpen = false;
+    }
+
+    //: El de una pestaña: cerrar esa, las demás, las de la derecha, las
+    //: guardadas o todas, y su ruta. No cambia de pestaña (como VS Code).
+    ThemedMenu {
+        id: pestanaMenu
+        property int indice: -1
+        readonly property var datos: indice >= 0 && indice < openTabsModel.count ? openTabsModel.get(indice) : null
+
+        MenuAction {
+            text: "Cerrar"
+            hint: root.textoAtajo("pestana.cerrar")
+            onTriggered: root.closeTab(pestanaMenu.indice)
+        }
+        MenuAction {
+            text: "Cerrar las demás"
+            enabled: openTabsModel.count > 1
+            onTriggered: root.closeOtherTabs(pestanaMenu.indice)
+        }
+        MenuAction {
+            text: "Cerrar las de la derecha"
+            enabled: pestanaMenu.indice >= 0 && pestanaMenu.indice < openTabsModel.count - 1
+            onTriggered: root.closeTabsToRight(pestanaMenu.indice)
+        }
+        MenuAction {
+            text: "Cerrar las guardadas"
+            onTriggered: root.closeSavedTabs()
+        }
+        MenuAction {
+            text: "Cerrar las de otros proyectos"
+            enabled: root._hayDeOtrosProyectos
+            onTriggered: root.closeOtherProjectTabs()
+        }
+        MenuAction {
+            text: "Cerrar todas"
+            hint: root.textoAtajo("pestana.cerrarTodas")
+            onTriggered: root.closeAllTabs()
+        }
+        MenuLine {}
+        MenuAction {
+            text: !root.dividido ? "Dividir: llevarla a la derecha"
+                  : root._grupoDe(pestanaMenu.indice) === 0 ? "Llevarla a la mitad derecha"
+                  : "Llevarla a la mitad izquierda"
+            hint: pestanaMenu.indice === root.currentIndex ? root.textoAtajo("editor.dividir") : ""
+            enabled: openTabsModel.count > 1
+            onTriggered: root.moverALaOtraMitad(pestanaMenu.indice)
+        }
+        MenuLine {}
+        MenuAction {
+            text: "Copiar la ruta"
+            enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
+            onTriggered: root.copiarRutaDeFila(root._rutaDePestana(pestanaMenu.indice), false)
+        }
+        MenuAction {
+            text: "Copiar la ruta relativa"
+            enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
+            onTriggered: root.copiarRutaDeFila(root._rutaDePestana(pestanaMenu.indice), true)
+        }
+        MenuAction {
+            text: "Mostrar en el Explorador"
+            enabled: pestanaMenu.datos !== null && !pestanaMenu.datos.untitled
+            onTriggered: app.revealInExplorer(root._rutaDePestana(pestanaMenu.indice))
+        }
+    }
+
     FileDialog {
         id: openFileDialog
         title: "Abrir archivo"
@@ -6236,6 +7240,26 @@ VentanaSinMarco {
     }
 
     AtajosDialog { id: atajosDialog }
+    ConfirmarPopup { id: confirmarCode }
+    Paleta {
+        id: paletaCode
+        fuente: function(texto) { return root._filasPaleta(texto); }
+        indicacion: "Archivo por su nombre…  o  > orden  ·  @ símbolo  ·  # proyecto  ·  : línea"
+        ayuda: ""
+        altoFila: 26
+        letraCampo: 13
+        ancho: 600
+        onElegido: function(fila) { root._elegidoPaleta(fila); }
+        onResaltada: function(fila) {
+            var v = root._vistaPaleta;
+            if (v && v.pane === root._paneEditable() && (fila.tipo === "símbolo" || fila.tipo === "línea") && fila.linea > 0)
+                v.pane.mostrarLinea(fila.linea);
+        }
+        onCancelada: {
+            var v = root._vistaPaleta;
+            if (v && v.pane === root._paneEditable()) { v.pane.volverAVista(v.y); v.pane.focusEditor(); }
+        }
+    }
 
     // ── comandos rápidos del usuario ─────────────────────────────────────────
     Dialog {

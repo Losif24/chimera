@@ -240,14 +240,137 @@ Item {
     function _maxScroll() { return root.emu.altActive ? 0 : root.emu.scrollback.length; }
     function _firstVisibleLine() { return root.emu.lineCount() - root.rowsCount - root.scrollOffset; }
 
+    //: Con salida a chorro llegan trozos cada pocos ms: reiniciar el reloj en cada uno
+    //: aplazaba el dibujo hasta el final. Va a ritmo fijo (más lento si componer costó),
+    //: y si hace rato que no se dibuja —el eco de una tecla— va ya.
+    property int _costePintado: 0
+    property real _ultimoComponer: 0
     function _repaint() {
         root._revision++;
+        if (repaintTimer.running) return;
+        var ritmo = Math.max(16, Math.min(50, 3 * root._costePintado));
+        repaintTimer.interval = Math.max(1, ritmo - (Date.now() - root._ultimoComponer));
         repaintTimer.start();
     }
     Timer {
         id: repaintTimer
         interval: 16
-        onTriggered: canvas.requestPaint()
+        onTriggered: root._componer()
+    }
+
+    // El texto va en una fila de `Text` por línea (glifos en caché, como el resto de la
+    // app); el Canvas sólo pinta fondos, rayas, cursor y lo que no cabe en la rejilla.
+    // Con `fillText` cada letra era un trazado: ~90 ms por pantalla con salida a chorro.
+    property var _fondos: []          // x, y, ancho, alto, color · seguidos
+    property var _sueltos: []         // carácter, x, y, fuente, color · celda a celda
+    //: Lo que va en la fila de texto; el resto (cajas, emoji, CJK, marcas que se
+    //: combinan, derecha a izquierda, anchos cero) se dibuja en su celda exacta.
+    function _deRejilla(code) {
+        return code < 0x300 || (code >= 0x370 && code < 0x590)
+               || (code >= 0x2010 && code < 0x2028) || (code >= 0x2030 && code < 0x205F)
+               || (code >= 0x2070 && code < 0x2500);
+    }
+    function _componer() {
+        var t0 = Date.now();
+        root._ultimoComponer = t0;
+        var emu = root.emu, cw = root.cellW, ch = root.cellH;
+        var cols = root.cols, rows = root.rowsCount;
+        var ink = "" + theme.ink, fondo = "" + theme.background;
+        var INV = Core.ATTR_INVERSE, HID = Core.ATTR_HIDDEN, DIM = Core.ATTR_DIM,
+            UND = Core.ATTR_UNDERLINE, STR = Core.ATTR_STRIKE,
+            BOLD = Core.ATTR_BOLD, ITA = Core.ATTR_ITALIC, RAYA = UND | STR, FORMA = BOLD | ITA | DIM;
+        var family = "'" + root.fontFamily + "'", px = root.fontPx + "px ";
+        var sel = root._selActive, sa = root._selA, sb = root._selB, selColor = null;
+        if (sel) {
+            if (sb.line < sa.line || (sb.line === sa.line && sb.col < sa.col)) { var tmp = sa; sa = sb; sb = tmp; }
+            selColor = Qt.rgba(root._accent.r, root._accent.g, root._accent.b, 0.35);
+        }
+        var first = root._firstVisibleLine();
+        var fondos = [], sueltos = [];
+        for (var r = 0; r < rows; r++) {
+            var fila = filasTexto.itemAt(r);
+            var line = first + r;
+            var row = emu.rowAt(line);
+            var out = "";
+            if (row) {
+                var y = r * ch;
+                var n = row.length < cols ? row.length : cols;
+                // Lo seleccionado de esta fila, [s0, s1]; s0 > s1 si nada.
+                var s0 = 1, s1 = 0;
+                if (sel && line >= sa.line && line <= sb.line) {
+                    s0 = line === sa.line ? sa.col : 0;
+                    s1 = line === sb.line ? sb.col : cols - 1;
+                }
+                // Fondos, en tramos del mismo color.
+                var hasta = s1 >= s0 ? cols : n;
+                var runStart = 0, runColor = "";
+                for (var c = 0; c <= hasta; c++) {
+                    var bgc = "";
+                    if (c < hasta) {
+                        if (c >= s0 && c <= s1) bgc = "sel";
+                        else if (c < n) {
+                            var cb = row[c];
+                            bgc = (cb.a & INV) ? (cb.f || ink) : cb.b;
+                        }
+                    }
+                    if (bgc !== runColor) {
+                        if (runColor !== "")
+                            fondos.push(runStart * cw, y, (c - runStart) * cw, ch, runColor === "sel" ? selColor : runColor);
+                        runStart = c;
+                        runColor = bgc;
+                    }
+                }
+                // Texto: un carácter por celda (lo que no es de la rejilla deja un blanco),
+                // tramos del mismo estilo bajo una sola etiqueta.
+                var abierto = "", cierre = "", estFg = ink, estA = 0, blancos = "";
+                var rIni = -1, rTipo = 0, rColor = "";
+                for (var k = 0; k <= n; k++) {
+                    var cl = k < n ? row[k] : null;
+                    var a = cl ? cl.a : 0;
+                    var fg = cl ? ((a & INV) ? (cl.b || fondo) : (cl.f || ink)) : "";
+                    // Subrayado y tachado: rayas en el Canvas, por tramos.
+                    var tipo = cl && cl.w !== 0 ? (a & RAYA) : 0;
+                    if (tipo !== rTipo || (tipo && fg !== rColor)) {
+                        if (rTipo & UND) fondos.push(rIni * cw, y + ch - 2, (k - rIni) * cw, 1, rColor);
+                        if (rTipo & STR) fondos.push(rIni * cw, y + Math.round(ch / 2), (k - rIni) * cw, 1, rColor);
+                        rIni = k; rTipo = tipo; rColor = fg;
+                    }
+                    if (!cl) break;
+                    var c0 = cl.c;
+                    if (cl.w === 0 || c0 === " " || (a & HID)) { blancos += "&nbsp;"; continue; }
+                    var code = c0.charCodeAt(0);
+                    if (c0.length !== 1 || (code >= 0x300 && !root._deRejilla(code))) {
+                        sueltos.push(c0, k * cw, y, ((a & ITA) ? "italic " : "") + ((a & BOLD) ? "bold " : "") + px + family, fg);
+                        blancos += "&nbsp;";
+                        continue;
+                    }
+                    var forma = a & FORMA;
+                    if (fg !== estFg || forma !== estA) {
+                        out += cierre + blancos;
+                        blancos = "";
+                        abierto = ""; cierre = "";
+                        if (fg !== ink || (forma & DIM)) {
+                            abierto = "<font color=\"" + ((forma & DIM) && fg.length === 7 ? "#8c" + fg.substring(1) : fg) + "\">";
+                            cierre = "</font>";
+                        }
+                        if (forma & BOLD) { abierto += "<b>"; cierre = "</b>" + cierre; }
+                        if (forma & ITA) { abierto += "<i>"; cierre = "</i>" + cierre; }
+                        out += abierto;
+                        estFg = fg; estA = forma;
+                    } else if (blancos !== "") {
+                        out += blancos;
+                        blancos = "";
+                    }
+                    out += code === 38 ? "&amp;" : code === 60 ? "&lt;" : code === 62 ? "&gt;" : c0;
+                }
+                out += cierre;
+            }
+            if (fila && fila.text !== out) fila.text = out;
+        }
+        root._fondos = fondos;
+        root._sueltos = sueltos;
+        canvas.requestPaint();
+        root._costePintado = Date.now() - t0;
     }
 
     // ── selección ───────────────────────────────────────────────────────────
@@ -365,9 +488,33 @@ Item {
         root._suggestIndex = 0;
         root._suggestChosen = false;
         root._suggestDismissed = false;
-        root._contextual = value ? app.terminalCompletions(value, root.currentDir, root.projectRoot || root.cwd,
-                                                           root.shell || root.shellName, root.editorDir) : null;
+        if (!value) {
+            root._contextual = null;
+        } else if (root.motor) {
+            // Al proceso aparte: listar carpetas o preguntar a git aquí paraba cada tecla. Mientras
+            // llega, sigue lo de antes que aún encaje con lo escrito (la lista no parpadea).
+            var bajo = value.toLowerCase();
+            if (root._contextual) root._contextual = root._contextual.filter(function(it) {
+                return it.command.toLowerCase().indexOf(bajo) === 0;
+            });
+            root._pedidoContextual = root.motor.completarTerminal(root._idTerminal, value, root.currentDir,
+                                                                   root.projectRoot || root.cwd,
+                                                                   root.shell || root.shellName, root.editorDir);
+        } else {
+            root._contextual = app.terminalCompletions(value, root.currentDir, root.projectRoot || root.cwd,
+                                                       root.shell || root.shellName, root.editorDir);
+        }
         if (wasEmpty && value) root.wantsSuggestions();
+    }
+    //: El proceso aparte de CODE (lo pasa `TerminalDock`); sin él, se completa aquí mismo.
+    property var motor: null
+    property int _pedidoContextual: 0
+    readonly property string _idTerminal: "terminal-" + Math.floor(Math.random() * 1e9)
+    Connections {
+        target: root.motor
+        function onTerminalCompletada(pedido, terminal, linea, lista) {
+            if (pedido === root._pedidoContextual && linea === root._typed) root._contextual = lista;
+        }
     }
 
     // La línea que la shell dejó escrita entre el inicio de lo tecleado y el
@@ -461,83 +608,20 @@ Item {
             onPaint: {
                 var ctx = getContext("2d");
                 ctx.clearRect(0, 0, width, height);
+                var f = root._fondos, i;
+                for (i = 0; i < f.length; i += 5) {
+                    ctx.fillStyle = f[i + 4];
+                    ctx.fillRect(f[i], f[i + 1], f[i + 2], f[i + 3]);
+                }
+                var su = root._sueltos, fuente = "";
                 ctx.textBaseline = "top";
-                var emu = root.emu, cw = root.cellW, ch = root.cellH;
-                var family = "'" + root.fontFamily + "'";
-                var fonts = {};
-                function fontFor(a) {
-                    var key = a & (Core.ATTR_BOLD | Core.ATTR_ITALIC);
-                    if (!fonts[key])
-                        fonts[key] = ((a & Core.ATTR_ITALIC) ? "italic " : "") + ((a & Core.ATTR_BOLD) ? "bold " : "")
-                                     + root.fontPx + "px " + family;
-                    return fonts[key];
-                }
-                var first = root._firstVisibleLine();
-                var currentFont = "";
-                var text = "", textX = 0, textStyle = "", textAttr = 0, y = 0;
-                function flush() {
-                    if (text === "") return;
-                    var f = fontFor(textAttr);
-                    if (f !== currentFont) { ctx.font = f; currentFont = f; }
-                    ctx.fillStyle = textStyle.split("|")[0];
-                    ctx.globalAlpha = (textAttr & Core.ATTR_DIM) ? 0.55 : 1.0;
-                    ctx.fillText(text, textX, y);
-                    if (textAttr & (Core.ATTR_UNDERLINE | Core.ATTR_STRIKE)) {
-                        var wpx = text.length * cw;
-                        if (textAttr & Core.ATTR_UNDERLINE) ctx.fillRect(textX, y + ch - 2, wpx, 1);
-                        if (textAttr & Core.ATTR_STRIKE) ctx.fillRect(textX, y + ch / 2, wpx, 1);
-                    }
-                    ctx.globalAlpha = 1.0;
-                    text = "";
-                }
-                for (var r = 0; r < root.rowsCount; r++) {
-                    var line = first + r;
-                    var row = emu.rowAt(line);
-                    if (!row) continue;
-                    y = r * ch;
-                    // Fondos, en tramos del mismo color.
-                    var runStart = 0, runColor = null;
-                    for (var c = 0; c <= root.cols; c++) {
-                        var cell = c < row.length ? row[c] : null;
-                        var bgc = null;
-                        if (c < root.cols) {
-                            bgc = cell ? ((cell.a & Core.ATTR_INVERSE) ? (cell.f || theme.ink) : cell.b) : "";
-                            if (root._isSelected(line, c)) bgc = "sel";
-                            if (!bgc) bgc = null;
-                        }
-                        if (bgc !== runColor) {
-                            if (runColor) {
-                                ctx.fillStyle = runColor === "sel" ? Qt.rgba(root._accent.r, root._accent.g, root._accent.b, 0.35) : runColor;
-                                ctx.fillRect(runStart * cw, y, (c - runStart) * cw, ch);
-                            }
-                            runStart = c;
-                            runColor = bgc;
-                        }
-                    }
-                    // Texto: tramos ASCII del mismo estilo de una vez; lo demás
-                    // (iconos, acentos, emoji) celda a celda en su sitio exacto.
-                    text = "";
-                    for (var k = 0; k < row.length && k < root.cols; k++) {
-                        var cl = row[k];
-                        if (cl.w === 0 || cl.c === " " || (cl.a & Core.ATTR_HIDDEN)) { flush(); continue; }
-                        var fg = (cl.a & Core.ATTR_INVERSE) ? (cl.b || theme.background) : (cl.f || theme.ink);
-                        var style = fg + "|" + cl.a;
-                        var simple = cl.c.length === 1 && cl.c.charCodeAt(0) < 0x2500;
-                        if (!simple) {
-                            flush();
-                            var f2 = fontFor(cl.a);
-                            if (f2 !== currentFont) { ctx.font = f2; currentFont = f2; }
-                            ctx.fillStyle = fg;
-                            ctx.fillText(cl.c, k * cw, y);
-                            continue;
-                        }
-                        if (text !== "" && (style !== textStyle || textX + text.length * cw !== k * cw)) flush();
-                        if (text === "") { textX = k * cw; textStyle = style; textAttr = cl.a; }
-                        text += cl.c;
-                    }
-                    flush();
+                for (i = 0; i < su.length; i += 5) {
+                    if (su[i + 3] !== fuente) { fuente = su[i + 3]; ctx.font = fuente; }
+                    ctx.fillStyle = su[i + 4];
+                    ctx.fillText(su[i], su[i + 1], su[i + 2]);
                 }
                 // El cursor: bloque con foco, marco sin él.
+                var emu = root.emu, cw = root.cellW, ch = root.cellH;
                 if (root.started && !root.exited && emu.cursorVisible && root.scrollOffset === 0) {
                     var cx = emu.cx * cw, cy = emu.cy * ch;
                     if (keyCatcher.activeFocus) {
@@ -550,6 +634,25 @@ Item {
                         ctx.lineWidth = 1;
                         ctx.strokeRect(cx + 0.5, cy + 0.5, cw - 1, ch - 1);
                     }
+                }
+            }
+        }
+        Item {
+            x: canvas.x
+            y: canvas.y
+            width: canvas.width
+            height: canvas.height
+            clip: true
+            Repeater {
+                id: filasTexto
+                model: root.rowsCount
+                Text {
+                    y: index * root.cellH
+                    height: root.cellH
+                    font.family: root.fontFamily
+                    font.pixelSize: root.fontPx
+                    color: theme.ink
+                    textFormat: Text.StyledText
                 }
             }
         }

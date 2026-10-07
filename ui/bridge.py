@@ -22,6 +22,7 @@ a un hilo y la ventana sigue viva, informando de por dónde va.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -36,8 +37,7 @@ from ..core.analysis import ProjectView
 from ..core.analysis.search import PatronInvalido
 from ..core.build import BuildReport, build
 from ..core.langs import of as language_of
-from ..core.model import EdgeKind, Kind, Role
-from ..core.scan.scanner import kind_of
+from ..core.model import EdgeKind, Role
 from ..core.scan.scanner import scan as scan_file
 from ..core.scan.scanner import symbols_of_text
 from ..core.scan.walker import walk
@@ -55,7 +55,8 @@ from ..report.cuaderno import CuadernoRenderer
 from ..report.html import HtmlRenderer
 from ..report.ipynb import como_ipynb, nombre_archivo, texto_ipynb
 from . import archivos_proyecto as archivos
-from . import git_lineas, ipc, paleta, reemplazar, sesion_code, tareas
+from . import git_lineas, ipc, paleta, paleta_code, reemplazar, sesion_code, tareas
+from .vigia_carpeta import Vigia
 from .models import FileListModel, role_options
 
 #: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
@@ -81,6 +82,7 @@ def _diagnostico(d, fuera) -> dict:
             "regla": d.regla, "reglas": fuera(ARCHIVO)}
 
 
+@functools.lru_cache(maxsize=64)
 def _lang_icon_url(lang: str) -> str:
     """La dirección del logo de un lenguaje, o `""` si no hay.
 
@@ -129,6 +131,35 @@ def _lang_icon_url_for_ext(ext: str) -> str:
     """Lo mismo a partir de la extensión.  Una extensión desconocida —un
     `.txt`, un `.bat`— se queda sin logo y con su rayita de papel."""
     return _lang_icon_url(_language_for_ext(ext))
+
+
+# ── las filas del árbol de CODE (sin Qt: también se leen en un hilo) ─────────
+def _fila_de_disco(path: str, rel: Path, file_path: Path) -> dict:
+    return {"path": path, "name": file_path.name,
+            "folder": rel.parent.as_posix() if str(rel.parent) != "." else "(raíz)",
+            "roleColor": "#5E5E66", "langIcon": _lang_icon_url_for_ext(file_path.suffix.lower())}
+
+
+def _filas_carpeta(root_path: str) -> list[dict]:
+    """Una carpeta cualquiera (CODE sin proyecto): rutas absolutas; el lenguaje, por la extensión."""
+    root = _local_path(root_path)
+    if root is None or not root.is_dir():
+        return []
+    return [_fila_de_disco(f.as_posix(), f.relative_to(root), f)
+            for f in walk(root, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS)]
+
+
+def _filas_proyecto(raiz: Path, indice: list[tuple]) -> list[dict]:
+    """Un proyecto: lo indexado (con su papel) que sigue en disco, y lo que hay en disco y el índice
+    aún no conoce —creado fuera hace un momento, los .md, las imágenes, los de construcción—.
+    `indice`: (ruta, nombre, carpeta, papel, lenguaje) de cada archivo indexado."""
+    en_disco = {f.relative_to(raiz).as_posix(): f
+                for f in walk(raiz, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS)}
+    filas = [{"path": ruta, "name": nombre, "folder": carpeta, "roleColor": ROLE_COLORS.get(papel, "#5E5E66"),
+              "langIcon": _lang_icon_url(lang)}
+             for ruta, nombre, carpeta, papel, lang in indice if en_disco.pop(ruta, None) is not None]
+    filas.extend(_fila_de_disco(rel, Path(rel), f) for rel, f in en_disco.items())
+    return filas
 
 
 MODES = [
@@ -1823,6 +1854,19 @@ class Bridge(QObject):
         #: Lo escaneado del disco para el panel ESQUEMA — ver
         #: `_scanned_symbols`.
         self._symbol_scans: dict[tuple, list] = {}
+        #: Las rutas del árbol de CODE por carpeta ("" = el proyecto), para la paleta (Ctrl+P):
+        #: se preparan al leer el árbol, no en cada tecla.
+        self._paleta_archivos: dict[str, paleta_code.Archivos] = {}
+        #: Lo de fuera (Explorador, git, otro programa) también se ve: el vigía avisa, el árbol se
+        #: relee en un hilo y sólo se manda si cambió algo (`_firma_arbol`).
+        self._vigia = Vigia(self)
+        self._vigia.cambio.connect(self._releer_arbol)
+        self._vigia.tocados.connect(lambda rutas: self.archivosTocados.emit([r.replace("\\", "/") for r in rutas]))
+        self._arbolLeido.connect(self._al_leer_arbol)
+        self._clave_arbol = ""
+        self._firma_arbol: dict[str, int] = {}
+        self._releyendo = False
+        self._otra_vez = False
 
         self._projects.opened.connect(self._on_opened)
         self._projects.silentlyReindexed.connect(self._on_silently_reindexed)
@@ -2213,22 +2257,72 @@ class Bridge(QObject):
         indexador de verdad (`core.scan.walker.walk`): la misma poda de
         node_modules/.git/build y compañía, sin inventar una segunda lista
         de descartes que se puede desalinear de la primera."""
-        root = _local_path(root_path)
-        if root is None or not root.is_dir():
-            return []
-        out = []
-        for file_path in walk(root, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS):
-            rel = file_path.relative_to(root)
-            folder = rel.parent.as_posix() if str(rel.parent) != "." else "(raíz)"
-            # Sin índice detrás no hay `FileRow`, así que el lenguaje se
-            # deduce de la extensión con el mismo `langs.of()` que usa el
-            # escáner: en modo CODE se abre una carpeta cualquiera y ahí es
-            # donde más falta hace reconocer los archivos de un vistazo.
-            out.append({"path": file_path.as_posix(), "name": file_path.name,
-                        "folder": folder, "roleColor": "#5E5E66",
-                        "langIcon": _lang_icon_url_for_ext(
-                            file_path.suffix.lower())})
-        return out
+        return self._recordar_arbol(root_path, _filas_carpeta(root_path))
+
+    def _recordar_arbol(self, clave: str, filas: list) -> list:
+        """Lo recién leído: para la paleta (Ctrl+P) y para no mandar dos veces lo mismo."""
+        self._paleta_archivos[clave] = paleta_code.Archivos(f["path"] for f in filas)
+        self._firma_arbol[clave] = hash(tuple(f["path"] for f in filas))
+        return filas
+
+    # ── el árbol de CODE al día: lo de fuera también se ve (ver `vigia_carpeta`) ──
+    arbolCambiado = Signal(str, "QVariantList")
+    #: Rutas absolutas (con «/») cuyo contenido cambió en disco: CODE recarga sus pestañas limpias.
+    archivosTocados = Signal("QVariantList")
+    _arbolLeido = Signal(str, "QVariantList", bool)
+
+    @Slot(str, str)
+    def vigilarArbol(self, clave: str, raiz: str) -> None:
+        """Qué carpeta enseña CODE: `clave` "" es el proyecto; si no, la carpeta suelta."""
+        self._clave_arbol = clave
+        self._vigia.vigilar(raiz)
+
+    def _releer_arbol(self, _raiz: str = "") -> None:
+        """En un hilo: recorrer un proyecto grande eran ~0,2 s con la ventana quieta."""
+        if self._releyendo:
+            self._otra_vez = True                       # al acabar, otra vuelta con lo último
+            return
+        self._releyendo = True
+        clave, view = self._clave_arbol, self.session.view
+        indice = None if clave or view is None else (view.root, [(r.path, r.name, r.folder, r.role, r.lang)
+                                                                  for r in view.files])
+
+        def leer() -> None:
+            try:
+                filas, ok = (_filas_carpeta(clave) if clave else _filas_proyecto(*indice) if indice else []), True
+            except OSError:
+                filas, ok = [], False
+            try:
+                self._arbolLeido.emit(clave, filas, ok)
+            except RuntimeError:
+                pass                                    # la ventana ya se cerró
+        threading.Thread(target=leer, name="arbol-code", daemon=True).start()
+
+    def _al_leer_arbol(self, clave: str, filas: list, ok: bool) -> None:
+        self._releyendo = False
+        if ok and clave == self._clave_arbol and hash(tuple(f["path"] for f in filas)) != self._firma_arbol.get(clave):
+            self.arbolCambiado.emit(clave, self._recordar_arbol(clave, filas))
+        if self._otra_vez:
+            self._otra_vez = False
+            self._releer_arbol()
+
+    @Slot(str, result="QVariantMap")
+    def trashPath(self, path: str) -> dict:
+        """Un archivo o una carpeta del árbol de CODE a la Papelera de Windows (se puede recuperar)."""
+        absoluta = self._resolve_editable_path(path)
+        if absoluta is None or not absoluta.exists():
+            return {"ok": False, "error": "Ya no existe."}
+        absoluta = absoluta.resolve()
+        view = self.session.view
+        raices = {Path(r).resolve() for r in (str(view.root) if view is not None else "", self._vigia.raiz) if r}
+        if absoluta in raices or absoluta.parent == absoluta:
+            return {"ok": False, "error": "La carpeta abierta entera no se borra desde aquí."}
+        ventana = QGuiApplication.focusWindow()
+        try:
+            archivos.mandar_a_papelera(absoluta, int(ventana.winId()) if ventana is not None else 0)
+        except (OSError, ValueError) as error:
+            return {"ok": False, "error": str(error)}
+        return {"ok": True, "error": ""}
 
     @Slot(result="QVariantMap")
     def editorColorDefaults(self) -> dict:
@@ -2291,6 +2385,20 @@ class Bridge(QObject):
     def textoTecla(self, tecla: int, modificadores: int) -> str:
         from . import atajos
         return atajos.texto_tecla(tecla, modificadores)
+
+    @Slot(str, "QVariantMap", result="QVariantList")
+    def paletaCode(self, consulta: str, contexto) -> list:
+        """Las filas de la paleta de CODE (ver `paleta_code`). `contexto`: carpeta del árbol,
+        pestañas abiertas, lo último visto, símbolos del archivo y órdenes que no aplican ahora."""
+        from . import atajos
+        c = dict(contexto or {})
+        return paleta_code.buscar(
+            consulta, archivos=self._paleta_archivos.get(str(c.get("carpeta") or "")),
+            abiertos=list(c.get("abiertos") or []), vistos=list(c.get("vistos") or []),
+            actual=str(c.get("actual") or ""), base=str(c.get("base") or ""),
+            ordenes=paleta_code.ordenes_de(atajos.FABRICA, atajos.vigentes()),
+            ocultas=list(c.get("ocultas") or []), usadas=list(c.get("usadas") or []),
+            simbolos=list(c.get("simbolos") or []), total_lineas=int(c.get("lineas") or 0))
 
     # ── terminal: sugerencias, shells, fuente, portapapeles ─────────────────
     @Slot(str, str, result="QVariantList")
@@ -2570,6 +2678,48 @@ class Bridge(QObject):
                          "sig": s.sig} for s in indexed]
         return self._scanned_symbols(path)
 
+    @Slot(str, result="QVariantMap")
+    def simbolosRapidos(self, path: str) -> dict:
+        """El esquema si sale sin leer el archivo entero (índice, caché, Markdown, shell):
+        {listo, lista}. Si no, CODE lo pide al proceso aparte y no espera."""
+        lenguaje = _DOC_LANGS.get(Path(path).suffix.lower(), "") if path else ""
+        if lenguaje in ("Markdown", "Shell"):
+            return {"listo": True, "lista": self.fileSymbols(path)}
+        view, rel, _fuera = self._en_indice(path)
+        if view is not None and rel:
+            indexed = view.repo.symbols(rel)
+            if indexed:
+                return {"listo": True, "lista": [{"name": s.name, "kind": s.kind, "line": s.line, "sig": s.sig}
+                                                 for s in indexed]}
+        try:
+            hit = self._symbol_scans.get((path, Path(path).stat().st_mtime_ns))
+        except OSError:
+            hit = None
+        return {"listo": hit is not None, "lista": hit or []}
+
+    @Slot(str, result=bool)
+    def lentesPosibles(self, path: str) -> bool:
+        """Si el índice sabe de alguien que use lo de este archivo (si no, ni se calculan)."""
+        view, rel, _fuera = self._en_indice(path)
+        return bool(view is not None and rel and view.symbol_users.get(rel))
+
+    @Slot(str, "QVariantList", result="QVariantList")
+    def lentesDeSimbolos(self, path: str, simbolos) -> list:
+        """Las lentes a partir de las declaraciones del texto de ahora (las lee el proceso aparte)."""
+        view, rel, _fuera = self._en_indice(path)
+        usos = view.symbol_users.get(rel) if view is not None and rel else None
+        if not usos:
+            return []
+        out, vistos = [], set()
+        for s in simbolos:
+            quienes = usos.get(s["name"])
+            if not quienes or s["name"] in vistos:
+                continue
+            vistos.add(s["name"])
+            nombres = sorted(view.by_path[p].name if p in view.by_path else p for p in quienes)
+            out.append({**s, "count": len(quienes), "files": nombres[:12]})
+        return out
+
     #: `nombre() {` o `function nombre {`: las dos formas de declarar una función en shell.
     _SH_FUNCION = re.compile(r"^\s*(?:function\s+([A-Za-z_][\w.:-]*)\s*(?:\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*\{?")
 
@@ -2740,23 +2890,8 @@ class Bridge(QObject):
         view = self.session.view
         if view is None:
             return []
-        rows = [{"path": row.path, "name": row.name, "folder": row.folder,
-                 "roleColor": ROLE_COLORS.get(row.role, "#5E5E66"),
-                 "langIcon": _lang_icon_url(row.lang)}
-                for row in view.files]
-        # `view.files` es sólo el código: los .md, las imágenes y los de construcción
-        # (.bat, .vcxproj, CMakeLists…) se buscan en disco con la misma poda que
-        # `browseFolder`, para que abrir la carpeta o el proyecto enseñe lo mismo.
-        for file_path in walk(view.root, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS):
-            if (file_path.suffix.lower() not in _DOC_EXTS | _IMAGE_EXTS
-                    and kind_of(file_path) is not Kind.BUILD):
-                continue
-            rel = file_path.relative_to(view.root)
-            rows.append({"path": rel.as_posix(), "name": file_path.name,
-                         "folder": rel.parent.as_posix() if str(rel.parent) != "." else "(raíz)",
-                         "roleColor": "#5E5E66",
-                         "langIcon": _lang_icon_url_for_ext(file_path.suffix)})
-        return rows
+        return self._recordar_arbol("", _filas_proyecto(view.root, [(r.path, r.name, r.folder, r.role, r.lang)
+                                                                     for r in view.files]))
 
     @Slot(str, result=str)
     def languageIcon(self, lang: str) -> str:

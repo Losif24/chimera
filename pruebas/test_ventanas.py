@@ -78,6 +78,18 @@ class Ventanas(unittest.TestCase):
     def test_cerrar_sin_cambios_de_verdad_no_pregunta(self):
         self._revisar(escenario("cerrar"))
 
+    def test_buscar_paneles_sueltos_mini_y_enfoque(self):
+        self._revisar(escenario("buscar"))
+
+    def test_paleta_archivos_ordenes_simbolos_lineas_y_proyecto(self):
+        self._revisar(escenario("paleta"))
+
+    def test_ficha_al_pasar_el_raton_y_ctrl_clic(self):
+        self._revisar(escenario("ficha"))
+
+    def test_arbol_al_dia_con_lo_de_fuera_y_supr_a_la_papelera(self):
+        self._revisar(escenario("arbol"))
+
     def test_db_editar_guardar_y_consultar_con_teclado(self):
         self._revisar(escenario("basedatos"))
 

@@ -812,7 +812,14 @@ def editor_avanzado() -> None:
     grande.write_text("".join(f"def funcion_{n}(valor):\n    # comentario {n}\n    return valor * {n} + 'x'\n\n"
                               for n in range(3000)), encoding="utf-8")
     js(v, f"codeEditor.openFile('{grande.as_posix()}')")
-    esperar(1500)
+    esperar(300)
+    check("archivo grande: se ve ya, con el resto llegando por tramos",
+          js(v, "codeEditor._activePane().cargando") is True and js(v, "codeEditor._activePane().totalLineas") > 100)
+    esperar(15000, lambda: js(v, "codeEditor._activePane().cargando") is False)
+    esperar(500)
+    check("archivo grande: entero, sin cambios ni nada que deshacer",
+          js(v, "codeEditor._activePane().totalLineas") >= 12000 and js(v, "codeEditor._activePane().dirty") is False
+          and js(v, "codeEditor._activePane().canUndo") is False)
     grande_panel = js(v, "codeEditor._activePane()")
     grande_ed = next((h for h in grande_panel.findChildren(QObject)
                       if h.metaObject().className().startswith("QQuickTextEdit")
@@ -1634,7 +1641,9 @@ def base_de_datos() -> None:
     check("Ctrl+S enseña el SQL antes de guardar",
           _texto_visible(v, 'UPDATE "clientes" SET "saldo" = 75.0 WHERE "rowid" = 1;') is not None)
     check("y se guarda con su botón", _clic(v, "Guardar 1 cambio"))
-    esperar(3000, lambda: js(v, "dbApp.itemVisto().pendientes") == 0 and not js(v, "dbApp.itemVisto().modelo.cargando"))
+    # También a que la ventanita acabe de irse: mientras se desvanece se come los clics.
+    esperar(3000, lambda: js(v, "dbApp.itemVisto().pendientes") == 0 and not js(v, "dbApp.itemVisto().modelo.cargando")
+            and _texto_visible(v, "Guardar 1 cambio") is None)
     check("guardado en la base", con.execute("SELECT saldo FROM clientes WHERE id = 1").fetchone() == (75.0,))
     check("con una copia de seguridad antes", len(copias.listar(str(ruta))) == 1)
 
@@ -2502,6 +2511,481 @@ def chimera_r() -> None:
     v.cerrar()
 
 
+def buscar_y_espacio() -> None:
+    """BUSCAR con teclas reales (escribir, Intro, Tab, Ctrl+Intro, Alt+←, Mayús+Intro), los paneles en
+    su propia ventana y de vuelta (la terminal sin perder su sesión), el modo mini, encima y enfoque."""
+    carpeta = registry.HOME / "buscar"
+    archivos = {
+        "motor.py": '"""Motor."""\n\n\nclass Calculadora:\n    def sumar(self, a, b):\n        # TODO: validar\n'
+                    "        return a + b\n\n    def doble(self, x):\n        return self.sumar(x, x)\n",
+        "app.py": "from motor import Calculadora\n\nprint(Calculadora().sumar(1, 2))\n",
+        "pruebas/test_motor.py": "from motor import Calculadora\n\n\ndef test_sumar():\n"
+                                 "    assert Calculadora().sumar(1, 1) == 2\n",
+    }
+    for rel, texto in archivos.items():
+        ruta = carpeta / rel
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(texto, encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    buscador = js(v, "codeEditor.buscador")
+    ctrl, mayus, alt = (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier,
+                        Qt.KeyboardModifier.AltModifier)
+
+    def filas():
+        texto = js(v, "codeEditor.buscador._lista.map(function(f) { return f.t + ':' + (f.nombre || f.texto || f.titulo); }).join('\n')")
+        return str(texto or "").split(chr(10)) if texto else []
+
+    QTest.keyClick(v.root, Qt.Key.Key_T, ctrl)
+    esperar(300)
+    check("Ctrl+T abre BUSCAR en la columna, con el teclado en su campo",
+          js(v, "codeEditor._buscarALaVista") is True and js(v, "codeEditor._pestanaIzquierda") == "buscar"
+          and js(v, "codeEditor.buscador.conFoco") is True)
+    teclear(v.root, "suma")
+    esperar(8000, lambda: "sim:Calculadora.sumar" in filas())
+    check("escribir busca solo", "sim:Calculadora.sumar" in filas(), filas()[:8])
+    check("lo mejor, ya elegido", js(v, "codeEditor.buscador._elegida.nombre") == "Calculadora.sumar",
+          js(v, "codeEditor.buscador._elegida.nombre"))
+    QTest.keyClick(v.root, Qt.Key.Key_Return, mayus)
+    esperar(600)
+    check("Mayús+Intro enseña el archivo y el teclado sigue en BUSCAR",
+          str(js(v, "codeEditor.path")).endswith("motor.py") and js(v, "codeEditor.buscador.conFoco") is True,
+          (js(v, "codeEditor.path"), js(v, "codeEditor.buscador.conFoco")))
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(600)
+    check("Intro abre la definición en su línea",
+          str(js(v, "codeEditor.path")).endswith("motor.py") and js(v, "codeEditor._activePane().currentLine") == 5,
+          (js(v, "codeEditor.path"), js(v, "codeEditor._activePane().currentLine")))
+
+    QTest.keyClick(v.root, Qt.Key.Key_T, ctrl)
+    esperar(200)
+    QTest.keyClick(v.root, Qt.Key.Key_Delete)
+    js(v, "codeEditor.buscador.modo = 'comentarios'")
+    esperar(3000, lambda: any(f.startswith("com:TODO") for f in filas()))
+    check("comentarios sin escribir nada: los pendientes", any(f.startswith("com:TODO") for f in filas()), filas())
+    QTest.keyClick(v.root, Qt.Key.Key_Tab)
+    esperar(100)
+    check("Tab cambia de modo", js(v, "codeEditor.buscador.modo") == "texto", js(v, "codeEditor.buscador.modo"))
+
+    js(v, "codeEditor.buscador.modo = 'funciones'")
+    teclear(v.root, "sumar")
+    esperar(3000, lambda: "sim:Calculadora.sumar" in filas())
+    QTest.keyClick(v.root, Qt.Key.Key_Return, ctrl)
+    esperar(3000, lambda: js(v, "codeEditor.buscador.rel !== null"))
+    resumen = js(v, "codeEditor.buscador.rel ? codeEditor.buscador.rel.resumen : ({})") or {}
+    check("Ctrl+Intro: todo lo relacionado (la usan doble y la prueba)",
+          js(v, "codeEditor.buscador.vista") == "relacionado" and resumen.get("loUsan") == 2
+          and resumen.get("pruebas") == 1, resumen)
+    QTest.keyClick(v.root, Qt.Key.Key_Left, alt)
+    esperar(200)
+    check("Alt+← vuelve a la búsqueda", js(v, "codeEditor.buscador.vista") == "buscar")
+    js(v, "codeEditor.verRelacionado('Calculadora', '', 0)")
+    esperar(3000, lambda: js(v, "codeEditor.buscador.rel !== null"))
+    check("una clase: sus miembros", (js(v, "codeEditor.buscador.rel.resumen") or {}).get("miembros") == 2)
+
+    # ── paneles en su propia ventana ──────────────────────────────────────────
+    js(v, "codeEditor.soltarPanel('buscar')")
+    esperar(500)
+    suelta = buscador.window()
+    check("BUSCAR suelto: en su propia ventana, a la vista",
+          suelta is not None and suelta != v.root and suelta.isVisible())
+    check("esa ventana es de CODE (sube y se minimiza con ella)", suelta is not None and suelta.transientParent() == v.root)
+    check("la columna vuelve a los archivos", js(v, "codeEditor._pestanaIzquierda") == "archivos")
+    js(v, "codeEditor.buscador.enfocar('doble', 'nombres')")
+    esperar(3000, lambda: "sim:Calculadora.doble" in filas())
+    QTest.keyClick(suelta, Qt.Key.Key_Return, mayus)
+    esperar(500)
+    check("Mayús+Intro enseña la línea sin quitarle el teclado al panel",
+          js(v, "codeEditor._activePane().currentLine") == 9 and js(v, "codeEditor.buscador.conFoco") is True,
+          (js(v, "codeEditor._activePane().currentLine"), js(v, "codeEditor.buscador.conFoco")))
+    arbol = js(v, "codeEditor.sidebarOpen")
+    QTest.keyClick(suelta, Qt.Key.Key_B, ctrl)
+    esperar(200)
+    check("los atajos de CODE valen con el teclado en la ventana suelta", js(v, "codeEditor.sidebarOpen") is (not arbol))
+    QTest.keyClick(suelta, Qt.Key.Key_B, ctrl)
+    esperar(200)
+    js(v, "codeEditor.ocultarSuelto('buscar')")
+    esperar(200)
+    check("la × la oculta", not suelta.isVisible())
+    QTest.keyClick(v.root, Qt.Key.Key_T, ctrl)
+    esperar(300)
+    check("Ctrl+T la vuelve a enseñar, suelta", suelta.isVisible() and buscador.window() == suelta)
+    js(v, "codeEditor.acoplarPanel('buscar')")
+    esperar(300)
+    check("acoplar la devuelve a la columna", buscador.window() == v.root and not suelta.isVisible())
+    check("y se recuerda", "buscar" not in json.loads(str(js(v, "app.uiPref('code.espacio')")))["sueltos"])
+
+    dock = _hijo_de_tipo(v.root.contentItem(), "TerminalDock")
+    js(v, "codeEditor.terminalOpen = true")
+    esperar(1500)
+    antes = dock.property("count")
+    js(v, "codeEditor.soltarPanel('terminal')")
+    esperar(600)
+    check("la terminal suelta, en otra ventana y con la misma sesión",
+          dock.window() != v.root and dock.window().isVisible() and dock.property("count") == antes and antes >= 1,
+          (antes, dock.property("count")))
+    js(v, "codeEditor.acoplarPanel('terminal')")
+    esperar(400)
+    check("y vuelve a su sitio sin reiniciarse", dock.window() == v.root and dock.property("count") == antes)
+    js(v, "codeEditor.terminalOpen = false")
+    esperar(200)
+
+    # ── mini, encima y enfoque ────────────────────────────────────────────────
+    js(v, "codeEditor.alternarMini()")
+    esperar(400)
+    area = js(v, "pantallas.areaUtil(codeEditor.x + 10, codeEditor.y + 10)")
+    check("mini: media pantalla (cómoda), sin columnas y con la barra de pestañas como título",
+          720 <= v.root.width() <= max(720, area["width"]) and 480 <= v.root.height() <= max(480, area["height"])
+          and js(v, "codeEditor._izquierdaVisible") is False, (v.root.width(), v.root.height(), area))
+    QTest.keyClick(v.root, Qt.Key.Key_T, ctrl)
+    esperar(400)
+    check("en mini, BUSCAR sale en su propia ventana", js(v, "codeEditor.suelto('buscar')") is True
+          and buscador.window() != v.root and buscador.window().isVisible())
+    js(v, "codeEditor.alternarMini()")
+    esperar(400)
+    check("al salir de mini vuelve como estaba", js(v, "codeEditor._isMaximized") is True
+          and js(v, "codeEditor.sidebarOpen") is True and js(v, "codeEditor.modoMini") is False)
+    js(v, "codeEditor.siempreEncima = true")
+    esperar(100)
+    check("siempre encima", bool(v.root.flags() & Qt.WindowType.WindowStaysOnTopHint)
+          and se_minimiza_desde_la_barra(v))
+    js(v, "codeEditor.siempreEncima = false")
+    js(v, "codeEditor.alternarEnfoque()")
+    esperar(200)
+    enfoque = js(v, "codeEditor.sidebarOpen")
+    js(v, "codeEditor.alternarEnfoque()")
+    esperar(200)
+    check("enfoque aparta los paneles y los devuelve", enfoque is False and js(v, "codeEditor.sidebarOpen") is True)
+    js(v, "codeEditor.acoplarTodo()")
+    esperar(200)
+    v.cerrar()
+
+
+def paleta_de_code() -> None:
+    """La paleta de CODE con teclas reales: Ctrl+P archivos, Ctrl+Mayús+P y F1 órdenes (la usada
+    sale arriba), Ctrl+Mayús+O y «@» símbolos, «:» línea, «#» nombres del proyecto y las pistas."""
+    carpeta = registry.HOME / "paleta"
+    archivos = {
+        "motor.py": '"""Motor."""\n\n\nclass Calculadora:\n    def sumar(self, a, b):\n        return a + b\n'
+                    "\n    def doble(self, x):\n        return self.sumar(x, x)\n",
+        "app.py": "from motor import Calculadora\n\nprint(Calculadora().sumar(1, 2))\n",
+        "docs/guía.md": "# Guía\n",
+        "largo.py": "".join(f"valor_{n:03d} = {n}\n" for n in range(300)),
+    }
+    for rel, texto in archivos.items():
+        ruta = carpeta / rel
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(texto, encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    ctrl, mayus = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+
+    def filas():
+        texto = js(v, "codeEditor.paleta.filas.map(function(f) { return f.tipo + ':' + f.texto; }).join('\\n')")
+        return str(texto).split(chr(10)) if texto else []
+
+    def abierta():
+        return js(v, "codeEditor.paleta.opened") is True
+
+    QTest.keyClick(v.root, Qt.Key.Key_P, ctrl)
+    esperar(300)
+    check("Ctrl+P abre la paleta", abierta())
+    check("vacía enseña los prefijos (>, @, #, :)", sum(f.startswith("pista:") for f in filas()) == 4, filas())
+    teclear(v.root, "guia")
+    esperar(1000, lambda: filas()[:1] == ["archivo:guía.md"])
+    check("escribir busca archivos, sin tildes ni mayúsculas y también los .md", filas()[:1] == ["archivo:guía.md"], filas())
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(800, lambda: str(js(v, "codeEditor.path")).endswith("guía.md"))
+    check("Intro lo abre", str(js(v, "codeEditor.path")).endswith("guía.md") and not abierta(), js(v, "codeEditor.path"))
+    esperar(300)                                    # la paleta acaba de irse (con la modal, ningún atajo)
+
+    QTest.keyClick(v.root, Qt.Key.Key_P, ctrl | mayus)
+    esperar(300)
+    check("Ctrl+Mayús+P: todas las órdenes, con su tecla", abierta() and js(v, "codeEditor.paleta.texto") == ">"
+          and len(filas()) > 40 and all(f.startswith("orden:") for f in filas()), filas()[:3])
+    teclear(v.root, "minimapa")
+    esperar(1000, lambda: (filas() or [""])[0].startswith("orden:Minimapa"))
+    antes = js(v, "codeEditor.minimapOpen")
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(400)
+    check("Intro la ejecuta", js(v, "codeEditor.minimapOpen") is (not antes) and not abierta())
+    QTest.keyClick(v.root, Qt.Key.Key_F1)
+    esperar(300)
+    check("F1 también, y la última usada sale la primera", abierta() and (filas() or [""])[0].startswith("orden:Minimapa"),
+          filas()[:2])
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(200)
+    check("Esc la cierra sin hacer nada", not abierta() and js(v, "codeEditor.minimapOpen") is (not antes))
+
+    QTest.keyClick(v.root, Qt.Key.Key_P, ctrl)
+    esperar(200)
+    teclear(v.root, "motor")
+    esperar(1000, lambda: (filas() or [""])[0] == "archivo:motor.py")
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(3000, lambda: len(js(v, "codeEditor._simbolos") or []) >= 3)
+    esperar(300)
+    QTest.keyClick(v.root, Qt.Key.Key_O, ctrl | mayus)
+    esperar(300)
+    check("Ctrl+Mayús+O: los símbolos del archivo", js(v, "codeEditor.paleta.texto") == "@"
+          and "símbolo:Calculadora.doble" in filas(), filas())
+    teclear(v.root, "dob")
+    esperar(500)
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(400)
+    check("Intro salta a su línea", js(v, "codeEditor._activePane().currentLine") == 8,
+          js(v, "codeEditor._activePane().currentLine"))
+    QTest.keyClick(v.root, Qt.Key.Key_P, ctrl)
+    esperar(200)
+    teclear(v.root, ":5")
+    esperar(400)
+    check("«:5» ofrece ir a la línea 5", (filas() or [""])[0] == "línea:Ir a la línea 5", filas())
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(400)
+    check("y va", js(v, "codeEditor._activePane().currentLine") == 5)
+    QTest.keyClick(v.root, Qt.Key.Key_P, ctrl)
+    esperar(200)
+    teclear(v.root, "largo")
+    esperar(1500, lambda: (filas() or [""])[0] == "archivo:largo.py")
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    esperar(1000)
+    QTest.keyClick(v.root, Qt.Key.Key_P, ctrl)
+    esperar(200)
+    teclear(v.root, ":250")
+    esperar(400)
+    vista = js(v, "codeEditor._activePane().vistaY()")
+    check("«:250» ya enseña la línea mientras se escribe", (vista or 0) > 1000, vista)
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(300)
+    check("y Esc vuelve a donde estaba", js(v, "codeEditor._activePane().vistaY()") == 0
+          and js(v, "codeEditor._activePane().currentLine") == 1)
+
+    QTest.keyClick(v.root, Qt.Key.Key_P, ctrl)
+    esperar(200)
+    teclear(v.root, "#doble")
+    esperar(8000, lambda: "nombre:doble" in filas())
+    check("«#» busca el nombre en todo el proyecto (el proceso aparte)", "nombre:doble" in filas(), filas())
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(200)
+    QTest.keyClick(v.root, Qt.Key.Key_P, ctrl)
+    esperar(200)
+    pista = next((i for i, f in enumerate(filas()) if f.startswith("pista:>")), -1)
+    js(v, f"codeEditor.paleta.elegir({pista})")
+    esperar(200)
+    check("elegir una pista escribe su prefijo y no cierra", abierta() and js(v, "codeEditor.paleta.texto") == ">")
+    QTest.keyClick(v.root, Qt.Key.Key_Escape)
+    esperar(200)
+    v.cerrar()
+
+
+def ficha_y_ctrl_clic() -> None:
+    """Pasar el ratón por un nombre enseña su ficha (firma, documentación, usos); una tecla la quita;
+    con Ctrl el nombre es un enlace y Ctrl+clic va a su definición (carpeta sin índice: el motor).
+    Un clic normal sólo coloca el cursor."""
+    carpeta = registry.HOME / "ficha"
+    carpeta.mkdir(parents=True)
+    (carpeta / "motor.py").write_text('class Calculadora:\n    def sumar(self, a, b):\n'
+                                      '        """Suma dos números."""\n        return a + b\n', encoding="utf-8")
+    (carpeta / "app.py").write_text("from motor import Calculadora\n\ntotal = Calculadora().sumar(1, 2)\n"
+                                    "print(total)\n", encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/app.py')")
+    esperar(800)
+    panel, pe = _panel(v, "app.py")
+    check("CODE abre app.py", panel is not None)
+    if panel is None:
+        v.cerrar()
+        return
+
+    def punto(linea: int, col: int) -> QPointF:
+        x, y = json.loads(pe(f"JSON.stringify((function() {{ var r = editor.positionToRectangle(_offsetOfLine({linea}));"
+                             f" var s = editor.mapToItem(null, r.x + ({col} - 1) * ceroMetrics.advanceWidth + 2,"
+                             f" r.y + r.height / 2); return [s.x, s.y]; }})())"))
+        return QPointF(x, y)
+
+    nada = Qt.KeyboardModifier.NoModifier
+    sumar = punto(3, 25)                                  # dentro de «sumar» en «Calculadora().sumar(1, 2)»
+    vaiven = [0]
+
+    def hay_ficha():
+        # El proceso aparte lee la carpeta al abrirla: hasta entonces no sabe nada; se insiste moviendo.
+        vaiven[0] += 1
+        _raton(v, QTest.MouseAction.MouseMove, sumar + QPointF(vaiven[0] % 2, 0), nada)
+        esperar(700)
+        return pe("ficha !== null")
+    esperar(15000, hay_ficha)
+    ficha = pe("ficha ? JSON.stringify(ficha) : ''")
+    datos = json.loads(ficha) if ficha else {}
+    check("quieto sobre «sumar»: su ficha (firma, documentación y usos)",
+          str(datos.get("firma", "")).startswith("def sumar(self, a, b)") and datos.get("doc") == "Suma dos números."
+          and datos.get("usos", 0) >= 1 and pe("fichaCard.visible") is True, datos)
+    QTest.keyClick(v.root, Qt.Key.Key_Right)
+    esperar(150)
+    check("una tecla la quita", pe("ficha === null && !fichaCard.visible") is True)
+
+    # Ayuda de parámetros: «(» enseña la firma con el parámetro de ahora en negrita; «,» pasa al
+    # siguiente; cerrar el paréntesis la quita. Al final del archivo, en una línea nueva.
+    QTest.keyClick(v.root, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(v.root, Qt.Key.Key_Return)
+    teclear(v.root, "Calculadora().sumar(")
+    esperar(3000, lambda: pe("firmaViva !== null") is True)
+    html = str(pe("firmaViva ? firmaViva.html : ''"))
+    check("«(» enseña la firma, con «a» en negrita (sin self)", "<b>" in html and ">a</font></b>" in html
+          and pe("firmaCard.visible") is True, html)
+    teclear(v.root, "1, ")
+    esperar(400)
+    html = str(pe("firmaViva ? firmaViva.html : ''"))
+    check("«,» pasa a «b»", ">b</font></b>" in html, html)
+    teclear(v.root, "2)")
+    esperar(400)
+    check("cerrar el paréntesis la quita", pe("firmaViva === null") is True)
+    for _ in range(12):
+        QTest.keyClick(v.root, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    esperar(200)
+
+    # Enlace con Ctrl: primero llevar el ratón al nombre SIN Ctrl (pobla _raton),
+    # luego pulsar Ctrl solo (el nuevo Keys.onPressed enciende _enlace sin
+    # necesitar movimiento). Si aun así no basta, un movimiento mínimo asegura.
+    _raton(v, QTest.MouseAction.MouseMove, sumar + QPointF(1, 0), nada)
+    esperar(100)
+    QTest.keyPress(v.root, Qt.Key.Key_Control)
+    esperar(100)
+    if pe("_enlace !== null && _enlace.palabra === 'sumar'") is not True:
+        _raton(v, QTest.MouseAction.MouseMove, sumar, Qt.KeyboardModifier.ControlModifier)
+        esperar(100)
+    check("con Ctrl, el nombre es un enlace", pe("_enlace !== null && _enlace.palabra === 'sumar'") is True,
+          pe("JSON.stringify(_enlace)"))
+    QTest.keyRelease(v.root, Qt.Key.Key_Control)
+    esperar(100)
+    check("soltar Ctrl apaga el enlace", pe("_enlace === null") is True)
+    _raton(v, QTest.MouseAction.MousePress, sumar, nada)
+    _raton(v, QTest.MouseAction.MouseRelease, sumar, nada)
+    esperar(500)
+    check("un clic normal sólo coloca el cursor", str(js(v, "codeEditor.path")).endswith("app.py"))
+    _raton(v, QTest.MouseAction.MousePress, sumar, Qt.KeyboardModifier.ControlModifier)
+    _raton(v, QTest.MouseAction.MouseRelease, sumar, Qt.KeyboardModifier.ControlModifier)
+    esperar(3000, lambda: str(js(v, "codeEditor.path")).endswith("motor.py"))
+    esperar(400)
+    check("Ctrl+clic va a la definición (sin índice: la sabe el proceso aparte)",
+          str(js(v, "codeEditor.path")).endswith("motor.py") and js(v, "codeEditor._activePane().currentLine") == 2,
+          (js(v, "codeEditor.path"), js(v, "codeEditor._activePane().currentLine")))
+    # Cabeceras fijas: al desplazar dentro de un método largo, su clase y él quedan arriba.
+    (carpeta / "largo.py").write_text("class Grande:\n    def metodo(self):\n"
+                                      + "".join(f"        x{n} = {n}\n" for n in range(150)), encoding="utf-8")
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/largo.py')")
+    esperar(800)
+    _p2, pe2 = _panel(v, "largo.py")
+    pe2("body.contentY = 70 * lineHeight")
+    esperar(300)
+    fijas = json.loads(pe2("JSON.stringify(cabecerasFijas.map(function(c) { return c.text; }))") or "[]")
+    check("al desplazar, la clase y el método quedan arriba", fijas == ["class Grande:", "def metodo(self):"], fijas)
+    x, y = json.loads(pe2("JSON.stringify((function() { var q = fijasVista.mapToItem(null, 60, lineHeight * 1.5);"
+                          " return [q.x, q.y]; })())"))
+    _raton(v, QTest.MouseAction.MousePress, QPointF(x, y), nada)
+    _raton(v, QTest.MouseAction.MouseRelease, QPointF(x, y), nada)
+    esperar(400)
+    check("clic en una cabecera fija salta a ella", js(v, "codeEditor._activePane().currentLine") == 2,
+          js(v, "codeEditor._activePane().currentLine"))
+    pe2("body.contentY = 0")
+    esperar(300)
+    check("arriba del todo no hay cabeceras fijas", pe2("cabecerasFijas.length") == 0)
+    v.cerrar()
+
+
+def arbol_vivo_y_papelera() -> None:
+    """Lo creado, renombrado o borrado FUERA de CODE llega solo al árbol y a Ctrl+P. Un clic deja el
+    teclado en el árbol (↑↓; escribir va al editor) y Supr o el menú mandan a la Papelera tras
+    preguntar (Intro acepta). Aquí la Papelera es de mentira: la de verdad es la del usuario."""
+    carpeta = registry.HOME / "arbol"
+    (carpeta / "src").mkdir(parents=True)
+    (carpeta / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (carpeta / "src" / "b.py").write_text("y = 2\n", encoding="utf-8")
+    (carpeta / "c.md").write_text("# c\n", encoding="utf-8")
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+
+    def nombres():
+        crudo = js(v, "JSON.stringify(codeEditor.arbol._all.map(function(f) { return f.path; }))") or "[]"
+        return [r.split("/")[-1] for r in json.loads(crudo)]
+
+    def foco_en_el_arbol():
+        return js(v, "codeEditor.arbol.teclado") is True
+
+    esperar(3000, lambda: "a.py" in nombres())
+    check("el árbol enseña la carpeta", {"a.py", "b.py", "c.md"} <= set(nombres()), nombres())
+    (carpeta / "src" / "nuevo.py").write_text("z = 3\n", encoding="utf-8")
+    check("lo creado fuera aparece solo", esperar(4000, lambda: "nuevo.py" in nombres()), nombres())
+    filas = js(v, "app.paletaCode('nuevo', {carpeta: codeEditor.standaloneRoot}).map(function(f) { return f.texto; }).join(',')")
+    check("y Ctrl+P lo encuentra", "nuevo.py" in str(filas), filas)
+    (carpeta / "src" / "nuevo.py").rename(carpeta / "src" / "renombrado.py")
+    check("renombrado fuera, también", esperar(4000, lambda: "renombrado.py" in nombres() and "nuevo.py" not in nombres()),
+          nombres())
+    (carpeta / "c.md").unlink()
+    check("borrado fuera, también", esperar(4000, lambda: "c.md" not in nombres()), nombres())
+
+    check("clic en a.py", _clic(v, "a.py", "codeEditor.arbol"))
+    esperar(600)
+    check("lo abre y el teclado se queda en el árbol",
+          str(js(v, "codeEditor.path")).endswith("a.py") and foco_en_el_arbol()
+          and str(js(v, "codeEditor.arbol.elegida")).endswith("a.py"), (js(v, "codeEditor.path"), foco_en_el_arbol()))
+    (carpeta / "a.py").write_text("x = 7\n", encoding="utf-8")
+    check("cambiado fuera, la pestaña limpia se recarga sola",
+          esperar(4000, lambda: js(v, "codeEditor._activePane().textoEntre(0, 5)") == "x = 7"),
+          js(v, "codeEditor._activePane().textoEntre(0, 5)"))
+    teclear(v.root, "q")
+    esperar(200)
+    check("escribir con el árbol en el teclado va al editor",
+          js(v, "codeEditor._activePane().textoEntre(0, 6)") == "qx = 7" and not foco_en_el_arbol(),
+          js(v, "codeEditor._activePane().textoEntre(0, 6)"))
+    (carpeta / "a.py").write_text("x = 8\n", encoding="utf-8")
+    esperar(1200)
+    check("con cambios propios no se pisa: avisa del conflicto",
+          js(v, "codeEditor._activePane().textoEntre(0, 6)") == "qx = 7"
+          and js(v, "codeEditor._activePane().diskConflict") is True)
+
+    def borrar_de_mentira(ruta, ventana=0):
+        shutil.rmtree(ruta) if Path(ruta).is_dir() else Path(ruta).unlink()
+    papelera, archivos_proyecto.mandar_a_papelera = archivos_proyecto.mandar_a_papelera, borrar_de_mentira
+    try:
+        check("clic en la carpeta src", _clic(v, "SRC", "codeEditor.arbol"))
+        esperar(300)
+        QTest.keyClick(v.root, Qt.Key.Key_Down)
+        esperar(100)
+        check("↓ elige lo de dentro", str(js(v, "codeEditor.arbol.elegida")).endswith("src/b.py") or
+              str(js(v, "codeEditor.arbol.elegida")).endswith("src/renombrado.py"), js(v, "codeEditor.arbol.elegida"))
+        elegida = str(js(v, "codeEditor.arbol.elegida")).split("/")[-1]
+        QTest.keyClick(v.root, Qt.Key.Key_Delete)
+        esperar(300)
+        check("Supr pregunta antes", _texto_visible(v, "Se puede recuperar desde la Papelera.") is not None)
+        QTest.keyClick(v.root, Qt.Key.Key_Return)
+        esperar(800)
+        check("Intro la manda a la Papelera y desaparece del árbol",
+              not (carpeta / "src" / elegida).exists() and elegida not in nombres(), nombres())
+        check("y el teclado sigue en el árbol, en la de al lado", foco_en_el_arbol() and js(v, "codeEditor.arbol.elegida") != "")
+
+        # Con el menú del clic derecho, el archivo abierto (con un cambio sin guardar): su pestaña se cierra.
+        punto = _texto_visible(v, "a.py", "codeEditor.arbol")
+        QTest.mouseClick(v.root, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, punto)
+        esperar(300)
+        check("clic derecho: «Enviar a la Papelera…»", _clic(v, "Enviar a la Papelera…"))
+        esperar(300)
+        check("avisa del cambio sin guardar", _texto_visible(v, "Tiene cambios sin guardar: se perderán. "
+                                                                "Se puede recuperar desde la Papelera.") is not None)
+        QTest.keyClick(v.root, Qt.Key.Key_Return)
+        esperar(800)
+        check("a.py en la Papelera y su pestaña cerrada", not (carpeta / "a.py").exists()
+              and not str(js(v, "codeEditor.path")).endswith("a.py"), js(v, "codeEditor.path"))
+        check("la carpeta abierta entera no se borra",
+              js(v, f"app.trashPath('{carpeta.as_posix()}').ok") is False and carpeta.exists())
+    finally:
+        archivos_proyecto.mandar_a_papelera = papelera
+    v.cerrar()
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
               "r": chimera_r,
               "tareas": compilar_y_ejecutar,
@@ -2509,7 +2993,9 @@ ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": 
               "ajuste": linea_y_ajuste, "columna": seleccion_en_columna, "sesion": sesion_restaurada,
               "basedatos": base_de_datos, "estudiar": estudiar_la_base, "graficar": graficar_una_tabla,
               "dbcode": db_con_code, "sqlcode": sql_desde_code, "panorama": panorama_y_xampp,
-              "servidor": servidor_de_chimera, "cerrar": cerrar_sin_cambios}
+              "servidor": servidor_de_chimera, "cerrar": cerrar_sin_cambios,
+              "buscar": buscar_y_espacio, "paleta": paleta_de_code, "ficha": ficha_y_ctrl_clic,
+              "arbol": arbol_vivo_y_papelera}
 
 
 def principal() -> int:

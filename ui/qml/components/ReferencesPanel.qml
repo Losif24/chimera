@@ -53,6 +53,9 @@ ColumnLayout {
     signal searchSubmitted(string query)
     signal replaceRequested()
     signal undoRequested()
+    //: Sacarlo a una ventana aparte (sólo se ofrece mientras está dentro de CODE).
+    property bool puedeSoltar: false
+    signal soltarPedido()
 
     function focusSearch() { searchField.forceActiveFocus(); searchField.selectAll(); }
 
@@ -282,6 +285,12 @@ ColumnLayout {
                     if (searchField.text.length > 0)
                         root.searchSubmitted(searchField.text);
                 }
+            }
+            BotonPanel {
+                visible: root.puedeSoltar
+                iconName: "external"
+                tip: "Soltar en una ventana aparte"
+                onClicked: root.soltarPedido()
             }
             BotonPanel {
                 iconName: "close"

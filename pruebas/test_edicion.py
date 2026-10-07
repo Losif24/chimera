@@ -263,6 +263,62 @@ class LeerSinElDocumento(Base):
         self.assertGreater(self.tools.ediciones(), antes)
 
 
+class SinCopiarElDocumento(Base):
+    """Intro, Retroceso, pares, pausas al escribir y abrir por tramos: sin `editor.text` entero."""
+
+    def posicion(self, trozo: str) -> int:
+        return self.texto().index(trozo)
+
+    def test_limites_de_linea_y_de_tramo(self):
+        p = self.posicion("self.velas = []")
+        linea = self.tools.limitesDeLinea(p + 3)
+        self.assertEqual(self.tools.texto(linea["start"], linea["end"]), "        self.velas = []")
+        fin_linea2 = self.posicion("        self.velas")              # el principio de la 3.ª: no cuenta
+        tramo = self.tools.lineasDeTramo(self.posicion("    def __init__"), fin_linea2)
+        self.assertEqual(self.tools.texto(tramo["start"], tramo["end"]), "    def __init__(self):")
+        self.assertEqual(self.tools.inicioDeLinea(2), self.posicion("    def __init__"))
+        self.assertEqual(self.tools.lineas(), self.doc.blockCount())
+
+    def test_buscar_en_el_archivo(self):
+        self.assertEqual(self.tools.posicionesDe("VELA", False),
+                         [i for i in range(len(self.texto())) if self.texto().lower().startswith("vela", i)])
+        self.assertEqual(self.tools.posicionesDe("VELA", True), [])
+        self.doc.setPlainText("😀 vela vela")
+        self.assertEqual(self.tools.posicionesDe("vela", False), [3, 8])     # el emoji ocupa dos
+
+    def test_tras_escribir_solo_lo_tocado(self):
+        self.tools.refrescarPalabras()
+        ancho = self.tools.anchoMaximo(8.0, 80.0)
+        self.assertEqual(ancho, max(len(linea) for linea in CODIGO.split("\n")) * 8.0)
+        cursor = QTextCursor(self.doc)
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText("\n" + "palabraNuevaMuyLarga " * 6)
+        nuevo = self.tools.trasEscribir(8.0, 80.0)
+        self.assertGreater(nuevo, ancho)
+        self.assertIn("palabraNuevaMuyLarga", self.tools.palabras("palabraN", 5))
+        self.assertEqual(self.tools.anchoDeTexto("a\n\tbb\nccc", 8.0, 80.0), 80.0 + 16.0)
+
+    def test_sugerencias_por_iniciales(self):
+        self.doc.setPlainText("velas_totales = 1\nvalorTemporal = 2\nverMas = 3\n")
+        self.tools.refrescarPalabras()
+        textos = [p["texto"] for p in self.tools.palabrasParecidas("vt", 5)]
+        self.assertEqual(textos[:2], ["valorTemporal", "velas_totales"])
+        primera = self.tools.palabrasParecidas("vt", 5)[0]
+        self.assertEqual(primera["marcas"], [[0, 1], [5, 6]])
+        self.assertEqual([p["texto"] for p in self.tools.palabrasParecidas("verma", 5)], ["verMas"])
+
+    def test_abrir_por_tramos(self):
+        texto = "\n".join(f"linea {n}" for n in range(1, 11))
+        trozos = [self.tools.primerTramo(texto, 4)]
+        while self.tools.quedaResto():
+            trozos.append(self.tools.siguienteTramo(3))
+        self.assertEqual("".join(trozos), texto)
+        self.assertEqual(trozos[0], "linea 1\nlinea 2\nlinea 3\nlinea 4")
+        self.assertTrue(all(t.startswith("\n") for t in trozos[1:]))
+        self.assertEqual(self.tools.primerTramo("corto", 4), "corto")
+        self.assertFalse(self.tools.quedaResto())
+
+
 class RevertirGit(unittest.TestCase):
     """`revertChange` con las marcas reales de `git_lineas.comparar`."""
 

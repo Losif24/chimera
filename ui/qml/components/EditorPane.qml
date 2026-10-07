@@ -154,6 +154,8 @@ Item {
     signal openRequested(string path, int line)
     signal resultsReady(string title, var results, string footer)
     signal renameRequested(string path, string word)
+    //: «Todo lo relacionado» con la palabra del cursor (o del clic derecho): lo enseña BUSCAR.
+    signal relacionadoPedido(string nombre, int linea)
     signal notify(string message)
     //: El texto de esta pestaña recibió el foco: con el editor dividido, su mitad pasa a ser la activa.
     signal enfocado()
@@ -204,52 +206,28 @@ Item {
         return text.substring(0, pos);
     }
 
+    //: Por bloques (`EditorTools`): `editor.text` copiaba el archivo entero en cada pausa.
     function _minimapSlice() {
-        return pane._firstLines(editor.text, pane._minimapCap);
+        return tools.primerasLineas(pane._minimapCap);
     }
 
-    // El desplazamiento de carácter donde empieza cada línea —`_offsetOfLine`
-    // lo usaba recorriendo `editor.text` ENTERO cada vez que se le
-    // preguntaba, y con un aviso del margen por cada línea, eso era tantos
-    // recorridos completos del archivo como avisos hubiera, EN CADA TECLA. Aquí se calcula una sola vez —al
-    // mismo ritmo que el minimapa, 200 ms después de dejar de escribir,
-    // que es tan rápido como hace falta para algo que de todas formas sólo
-    // se pide al abrir/guardar (ver más abajo)— y `_offsetOfLine` sólo
-    // indexa la tabla ya hecha.
-    property var _lineOffsets: [0]
     //: El ancho de la línea más larga, medido aquí y no con `editor.implicitWidth`: atar el
     //: ancho a eso hace que el TextEdit re-maquete el archivo ENTERO en cada tecla
     //: (270 ms por letra en un .cpp de 6.500 líneas; así, 4 ms). La letra es fija: columnas × ancho.
     property real _anchoLineas: 0
     readonly property real _paradaTab: 80            // la de QTextOption, que el TextEdit no cambia
+    //: Al abrir (y al cambiar la letra): el archivo entero, por bloques.
     function _recomputeLineOffsets() {
-        var lines = editor.text.split("\n");
-        var offsets = [0];
-        var acc = 0, cw = ceroMetrics.advanceWidth || 8, ancho = 0;
-        for (var i = 0; i < lines.length; i++) {
-            var l = lines[i];
-            acc += l.length + 1;
-            offsets.push(acc);
-            var w = l.indexOf("\t") < 0 ? l.length * cw : pane._anchoConTabs(l, cw);
-            if (w > ancho) ancho = w;
-        }
-        pane._lineOffsets = offsets;
-        pane._anchoLineas = ancho;
-    }
-    function _anchoConTabs(linea, cw) {
-        var x = 0;
-        for (var k = 0; k < linea.length; k++)
-            x = linea.charAt(k) === "\t" ? (Math.floor(x / pane._paradaTab) + 1) * pane._paradaTab : x + cw;
-        return x;
+        pane._anchoLineas = tools.anchoMaximo(ceroMetrics.advanceWidth || 8, pane._paradaTab);
     }
 
     Timer {
         id: minimapSyncTimer
         interval: 200
+        // Al dejar de escribir: sólo lo que cambió (palabras nuevas y ancho), nunca el archivo entero.
         onTriggered: {
             pane._minimapText = pane._minimapSlice();
-            pane._recomputeLineOffsets();
-            tools.refrescarPalabras();
+            pane._anchoLineas = tools.trasEscribir(ceroMetrics.advanceWidth || 8, pane._paradaTab);
         }
     }
 
@@ -306,8 +284,45 @@ Item {
     property int _lineasLentes: -1
     function refrescarLentes() {
         pane._lineasLentes = editor.lineCount;
-        pane.lentes = (pane.path && !pane.untitled && !pane.esImagen && pane.lentesVisibles)
-                      ? app.lentesDe(pane.diskPath, editor.text) : [];
+        if (!pane.path || pane.untitled || pane.esImagen || !pane.lentesVisibles || !app.lentesPosibles(pane.diskPath)) {
+            pane.lentes = [];
+            return;
+        }
+        // Las declaraciones del texto las lee el proceso aparte (85 ms aquí en un .cpp grande).
+        if (pane.motor) pane._pedidoLentes = pane.motor.simbolosDelTexto(pane.diskPath, tools);
+        else pane.lentes = app.lentesDe(pane.diskPath, editor.text);
+    }
+
+    // ── el proceso aparte de CODE (el `Explorador` de la ventana) ────────────
+    property var motor: null
+    property string raizCodigo: ""
+    property int _pedidoMarcas: 0
+    property int _pedidoLentes: 0
+    property int _pedidoCompletar: 0
+    Connections {
+        target: pane.motor
+        function onMarcasListas(pedido, ruta, lista) { if (pedido === pane._pedidoMarcas) pane.gitMarks = lista; }
+        function onSimbolosDelTextoListos(pedido, ruta, lista) {
+            if (pedido === pane._pedidoLentes) pane.lentes = app.lentesDeSimbolos(pane.diskPath, lista);
+        }
+        function onFichaLista(pedido, datos) {
+            if (pedido === pane._pedidoFicha) pane.ficha = datos.defs > 0 ? datos : null;
+            if (pedido === pane._pedidoFirma) {
+                pane._fichaFirma = datos.defs > 0 && String(datos.firma || "").indexOf("(") >= 0 ? datos : null;
+                pane.firmaViva = pane._fichaFirma && pane._llamada ? pane._armarFirma(pane._fichaFirma, pane._llamada) : null;
+            }
+            if (pedido !== pane._pedidoDefinicion) return;
+            pane._pedidoDefinicion = 0;
+            if (datos.defs > 0) pane._goTo(datos.ruta, datos.linea);
+            else pane.notify("Sin definición conocida para «" + datos.corto + "»");
+        }
+        function onCompletado(pedido, prefijo, lista) {
+            if (pedido !== pane._pedidoCompletar || prefijo !== pane._prefijoCompletar || pane._localesCompletar === null)
+                return;
+            pane._proyectoCompletar = lista;
+            completarEspera.stop();
+            pane._mostrarCandidatos();
+        }
     }
     Timer {
         id: lentesTimer
@@ -503,10 +518,65 @@ Item {
     //: El texto por `editor.text` y el interlineado después, no con `highlighter.loadText`:
     //: escrito con un cursor, el TextEdit repintaba el archivo entero en cada tecla
     //: (~150 ms en 4.500 líneas; así, ~10). Abrir tarda lo mismo.
-    function _cargarTexto(texto) {
+    //: `porTramos`: un archivo grande se enseña YA con sus primeras líneas y el resto llega en
+    //: trozos (ver `cargaTramos`). Maquetar 20.000 líneas de golpe congelaba la ventana 2–3 s.
+    function _cargarTexto(texto, porTramos) {
         editor._edVistas = -1;          // que el textChanged de la carga se procese entero
-        editor.text = texto;
+        cargaTramos.stop();
+        pane.cargando = false;
+        // El ancho del archivo ENTERO antes de poner nada: cambiarlo después re-maqueta todo.
+        pane._anchoLineas = tools.anchoDeTexto(texto, ceroMetrics.advanceWidth || 8, pane._paradaTab);
+        // El resto se queda en Python (`EditorTools.primerTramo`) y se pide a trozos.
+        var primero = porTramos && texto.length > 60000 ? tools.primerTramo(texto, pane._lineasPrimerTramo) : texto;
+        // Se colorea UNA vez: al poner el interlineado (ver `CodeHighlighter.pausar`).
+        highlighter.pausar(true);
+        editor.text = primero;
+        highlighter.pausar(false);
         highlighter.applyLineSpacing();
+        if (primero !== texto && tools.quedaResto()) {
+            pane.cargando = true;
+            tools.deshacerActivo(false);        // lo que llega no es una edición
+            cargaTramos.start();
+        }
+    }
+
+    // ── abrir por tramos ─────────────────────────────────────────────────
+    //: Llegando todavía: sólo lectura y sin guardar (se guardaría a medias).
+    property bool cargando: false
+    property int _saltoPendiente: 0
+    readonly property int _lineasPrimerTramo: 1500
+    readonly property int _lineasPorTramo: 400
+    //: Un trozo por vuelta del bucle de eventos (~40 ms): entre medias se pinta y se mueve.
+    Timer {
+        id: cargaTramos
+        interval: 1        // con 0 y repeat, el Timer de QML no llega a dispararse
+        repeat: true
+        onTriggered: {
+            var trozo = tools.siguienteTramo(pane._lineasPorTramo);
+            if (trozo) editor.insert(editor.length, trozo);
+            if (!tools.quedaResto()) {
+                stop();
+                pane._terminarCarga();
+            }
+        }
+    }
+    function _terminarCarga() {
+        tools.deshacerActivo(true);
+        pane.cargando = false;
+        editor._edVistas = tools.ediciones();
+        pane.dirty = false;
+        pane._recomputeLineOffsets();
+        tools.refrescarPalabras();
+        pane.refreshDiagnostics();
+        pane._minimapText = pane._minimapSlice();
+        gitTimer.restart();
+        lentesTimer.restart();
+        if (pane._estadoPendiente) pane._aplicarEstado();
+        if (pane._saltoPendiente > 0) {
+            var linea = pane._saltoPendiente;
+            pane._saltoPendiente = 0;
+            pane.jumpTo(linea);
+        }
     }
 
     Component.onCompleted: {
@@ -554,8 +624,8 @@ Item {
     function _aplicarEstado() {
         var e = pane._estadoPendiente;
         if (!e || pane.esImagen || pane.loadError) { pane._olvidarEstado(); return; }
-        // Por la tabla de líneas y no por `lineCount`, que hasta maquetar no es de fiar.
-        var lineas = Math.max(1, pane._lineOffsets.length - 1);
+        // Por los bloques y no por `lineCount`, que hasta maquetar no es de fiar.
+        var lineas = Math.max(1, tools.lineas());
         var linea = Math.max(1, Math.min(e.linea || 1, lineas));
         var inicio = pane._offsetOfLine(linea);
         var fin = linea < lineas ? pane._offsetOfLine(linea + 1) - 1 : editor.length;
@@ -590,7 +660,7 @@ Item {
         pane.errorText = result.ok ? "" : result.error;
         pane.newline = result.newline || "LF";
         pane.diskStamp = result.stamp || "";
-        pane._cargarTexto(result.ok ? result.text : "");
+        pane._cargarTexto(result.ok ? result.text : "", true);
         // Al principio del archivo, no al final.  Cargar con un cursor lo
         // dejaba donde terminaba de escribir: sin esto, abrir un
         // archivo dejaba el cursor en la última línea —la barra de estado
@@ -598,6 +668,10 @@ Item {
         // todo el documento.
         editor.cursorPosition = 0;
         pane.dirty = false;
+        if (pane.cargando) {                    // lo demás, cuando termine de llegar
+            minimapFirstFill.start();
+            return;
+        }
         pane._recomputeLineOffsets();
         tools.refrescarPalabras();
         pane.refreshDiagnostics();
@@ -657,6 +731,15 @@ Item {
         if (pane.comparando) { pane.refreshGit(); if (pane.comparacion.modo !== "commit") pane._pedirComparacion(); }
     }
     function focusEditor() { editor.forceActiveFocus(); }
+    //: Una tecla pulsada con el teclado en el árbol (tras abrir el archivo con un clic): al texto.
+    //: `texto` vacío = Retroceso.
+    function escribirDesdeFuera(texto) {
+        if (pane.esImagen || pane.cargando || editor.readOnly) return;
+        editor.forceActiveFocus();
+        if (editor.selectedText) editor.remove(editor.selectionStart, editor.selectionEnd);
+        else if (!texto && editor.cursorPosition > 0) editor.remove(editor.cursorPosition - 1, editor.cursorPosition);
+        if (texto) editor.insert(editor.cursorPosition, texto);
+    }
     //: El cursor y lo elegido, en posiciones de `text` (para mandar un .sql a Chimera DB).
     function cursorYSeleccion() {
         return { cursor: editor.cursorPosition, desde: editor.selectionStart, hasta: editor.selectionEnd };
@@ -706,14 +789,7 @@ Item {
     // mano si de verdad hace falta: una línea más allá de lo que la tabla
     // llegó a ver la última vez que se recalculó, dentro de la ventana de
     // 200 ms en la que puede haber quedado corta.
-    function _offsetOfLine(line) {
-        var offsets = pane._lineOffsets;
-        if (line - 1 < offsets.length) return Math.min(offsets[line - 1], editor.length);
-        var lines = editor.text.split("\n");
-        var offset = 0;
-        for (var i = 0; i < line - 1 && i < lines.length; i++) offset += lines[i].length + 1;
-        return Math.min(offset, editor.text.length);
-    }
+    function _offsetOfLine(line) { return tools.inicioDeLinea(line); }
 
     // La altura en píxeles de una línea, en las coordenadas del MARGEN
     // —no las de `editor`—: el `+8` es el mismo que ya usa el tramo que
@@ -777,6 +853,7 @@ Item {
     }
 
     function jumpTo(line) {
+        if (pane.cargando && line > tools.lineas()) { pane._saltoPendiente = line; return; }
         pane._olvidarEstado();
         editor.forceActiveFocus();
         pane.clearCursors();
@@ -813,7 +890,10 @@ Item {
         var word = pane._wordNear(pos);
         if (!word) return;
         var candidates = app.definitionsOf(pane.diskPath, word);
-        if (candidates.length === 0) {
+        if (candidates.length === 0 && pane.motor && pane.raizCodigo) {
+            var desde = pos === undefined ? editor.cursorPosition : pos;
+            pane._pedidoDefinicion = pane.motor.ficha(pane.raizCodigo, word, pane.diskPath, tools.lineaDe(desde));
+        } else if (candidates.length === 0) {
             pane.notify("Sin definición conocida para «" + word + "»");
         } else if (candidates.length === 1) {
             pane._goTo(candidates[0].path, candidates[0].line);
@@ -824,6 +904,147 @@ Item {
             });
             pane.resultsReady("¿Cuál «" + word + "»?  (" + candidates.length + " definiciones)", results, "");
         }
+    }
+
+    // ── la ficha al pasar el ratón · Ctrl+clic = ir a la definición ─────────
+    // Quieto medio segundo sobre un nombre: qué es, su firma, su documentación y cuántas veces
+    // sale (`explorar.ficha`, en el proceso aparte). Con Ctrl, el nombre se subraya como un enlace.
+    property var ficha: null
+    property int _pedidoFicha: 0
+    property int _pedidoDefinicion: 0
+    property var _fichaRango: null
+    property point _raton: Qt.point(-1, -1)
+    property var _enlace: null
+    //: {a, b, palabra} del nombre bajo (x, y) del editor, o null si ahí no hay texto.
+    function _palabraBajo(x, y) {
+        var pos = editor.positionAt(x, y);
+        var r = editor.positionToRectangle(pos);
+        if (y < r.y - 1 || y > r.y + r.height + 1 || x > r.x + ceroMetrics.advanceWidth * 1.2) return null;
+        var a = tools.wordStart(pos), b = tools.wordEnd(pos);
+        if (b - a < 2) return null;
+        var palabra = tools.texto(a, b);
+        return /^[A-Za-z_$][\w$]*$/.test(palabra) ? {a: a, b: b, palabra: palabra} : null;
+    }
+    function _pedirFicha() {
+        if (!pane.motor || !pane.raizCodigo || completionPopup.visible || !fichaHover.containsMouse) return;
+        var p = pane._palabraBajo(pane._raton.x, pane._raton.y);
+        if (!p || (pane._fichaRango && pane._fichaRango[0] === p.a && pane.ficha)) return;
+        pane._fichaRango = [p.a, p.b];
+        pane._pedidoFicha = pane.motor.ficha(pane.raizCodigo, p.palabra, pane.diskPath, tools.lineaDe(p.a));
+    }
+    function ocultarFicha() {
+        fichaTimer.stop();
+        pane._pedidoFicha = 0;
+        pane._fichaRango = null;
+        pane.ficha = null;
+    }
+    function _ratonMovido(punto, mods) {
+        pane._raton = punto;
+        var ctrl = (mods & Qt.ControlModifier) !== 0;
+        pane._enlace = ctrl ? pane._palabraBajo(punto.x, punto.y) : null;
+        if (pane._fichaRango) {
+            var p = pane._palabraBajo(punto.x, punto.y);
+            if (!p || p.a !== pane._fichaRango[0]) fichaSalida.restart();
+            else fichaSalida.stop();
+        }
+        fichaTimer.restart();
+    }
+    Timer { id: fichaTimer; interval: 550; onTriggered: pane._pedirFicha() }
+    //: Un respiro antes de irse: da tiempo a llevar el ratón a la ficha (tiene enlaces).
+    Timer { id: fichaSalida; interval: 280; onTriggered: if (!fichaCard.encima) pane.ocultarFicha() }
+
+    // ── ayuda de parámetros: «(» o «,» dentro de una llamada enseña su firma ─────
+    // Con el parámetro que toca en negrita; sigue al cursor mientras esté dentro de los
+    // paréntesis y se va al salir o con Esc. La firma la da el proceso aparte (`ficha`).
+    property var firmaViva: null            // {html}
+    property var _llamada: null             // {nombre, arg, metodo, inicio}
+    property var _fichaFirma: null
+    property int _pedidoFirma: 0
+    readonly property var _noLlamadas: ({"if": 1, "for": 1, "while": 1, "switch": 1, "catch": 1, "elif": 1,
+                                         "return": 1, "and": 1, "or": 1, "not": 1, "in": 1, "sizeof": 1,
+                                         "typeof": 1, "with": 1, "assert": 1, "foreach": 1})
+    Timer { id: firmaTimer; interval: 90; onTriggered: pane._actualizarFirma() }
+    //: La «(» sin cerrar más cercana antes del cursor (en su línea), sin mirar dentro de cadenas.
+    function _llamadaAbierta(antes) {
+        var limpio = antes.replace(/"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?/g, function(m) {
+            return m.charAt(0) + Array(m.length).join(" ");
+        });
+        var prof = 0, comas = 0;
+        for (var i = limpio.length - 1; i >= 0; i--) {
+            var c = limpio.charAt(i);
+            if (c === ")" || c === "]" || c === "}") prof++;
+            else if (c === "(" || c === "[" || c === "{") {
+                if (prof > 0) { prof--; continue; }
+                if (c !== "(") return null;
+                var previo = limpio.substring(0, i);
+                var m = /([A-Za-z_$][\w$]*)\s*$/.exec(previo);
+                if (!m) return null;
+                var delante = previo.substring(0, m.index);
+                return {nombre: m[1], arg: comas, inicio: i, metodo: /(\.|->)\s*$/.test(delante)};
+            } else if (c === "," && prof === 0) comas++;
+        }
+        return null;
+    }
+    //: Los parámetros de una firma («def f(a, b=1)» → antes, [a, b=1], después), por comas de fuera.
+    function _parametros(firma) {
+        var a = firma.indexOf("(");
+        var prof = 0, actual = "", lista = [], i;
+        for (i = a + 1; i < firma.length; i++) {
+            var c = firma.charAt(i);
+            if (c === "(" || c === "[" || c === "{" || c === "<") prof++;
+            else if (c === ")" || c === "]" || c === "}" || c === ">") {
+                if (prof === 0) break;
+                prof--;
+            }
+            if (c === "," && prof === 0) { lista.push(actual.trim()); actual = ""; continue; }
+            actual += c;
+        }
+        if (actual.trim()) lista.push(actual.trim());
+        return {antes: firma.substring(0, a + 1), lista: lista, despues: i < firma.length ? firma.substring(i) : ""};
+    }
+    function _armarFirma(datos, llamada) {
+        function esc(t) { return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+        var partes = pane._parametros(String(datos.firma));
+        var indice = llamada.arg;
+        if (partes.lista.length && /^(self|cls)\b/.test(partes.lista[0]) && llamada.metodo) indice++;
+        var html = esc(partes.antes);
+        for (var k = 0; k < partes.lista.length; k++) {
+            var trozo = esc(partes.lista[k]);
+            html += (k ? ", " : "") + (k === indice ? "<b><font color=\"" + theme.ink + "\">" + trozo + "</font></b>" : trozo);
+        }
+        return {html: html + esc(partes.despues), doc: datos.doc || "", total: partes.lista.length};
+    }
+    function cerrarFirma() {
+        firmaTimer.stop();
+        pane.firmaViva = null;
+        pane._llamada = null;
+        pane._fichaFirma = null;
+        pane._pedidoFirma = 0;
+    }
+    function _actualizarFirma() {
+        if (!editor.activeFocus || pane.extraCursors.length > 0 || pane.cargando || !pane.motor || !pane.raizCodigo) {
+            pane.cerrarFirma();
+            return;
+        }
+        var pos = editor.cursorPosition;
+        var lim = tools.limitesDeLinea(pos);
+        var antes = tools.texto(Math.max(lim.start, pos - 400), pos);
+        var ll = pane._llamadaAbierta(antes);
+        if (!ll || pane._noLlamadas[ll.nombre]) { pane.cerrarFirma(); return; }
+        ll.inicio += pos - antes.length;                          // en el documento
+        var misma = pane._llamada && pane._llamada.nombre === ll.nombre && pane._llamada.inicio === ll.inicio;
+        if (misma) {
+            pane._llamada = ll;
+            if (pane._fichaFirma) pane.firmaViva = pane._armarFirma(pane._fichaFirma, ll);
+            return;
+        }
+        // Sólo se abre al escribir «(» o «,»; pasar por encima con las flechas no la saca.
+        var ultimo = antes.replace(/\s+$/, "").slice(-1);
+        if (ultimo !== "(" && ultimo !== ",") { pane.cerrarFirma(); return; }
+        pane._llamada = ll;
+        pane._fichaFirma = null;
+        pane.firmaViva = null;
+        pane._pedidoFirma = pane.motor.ficha(pane.raizCodigo, ll.nombre, pane.diskPath, tools.lineaDe(pos));
     }
 
     // ── buscar referencias (Mayús+F12) ─────────────────────────────────────
@@ -907,6 +1128,7 @@ Item {
         pane._cursorMoved();
         pane._movido = true;
         trasCambioTimer.restart();
+        firmaTimer.restart();
     }
     //: La lista sólo se abre al escribir o borrar: con Fin o un clic al final de una
     //: palabra salía sola y se quedaba con Abajo e Intro (no bajaba ni partía la línea).
@@ -939,13 +1161,10 @@ Item {
     // Intro y para Inicio inteligente—. Distinto de `_linesInRange`, más
     // abajo: ésa opera sobre un TRAMO (una selección de varias líneas),
     // ésta sobre una sola posición.
-    function _lineBounds(pos) {
-        var t = editor.text;
-        var start = t.lastIndexOf("\n", pos - 1) + 1;
-        var end = t.indexOf("\n", pos);
-        if (end < 0) end = t.length;
-        return { start: start, end: end };
-    }
+    //: Todo por bloques (`EditorTools`): `editor.text` copiaba el archivo entero en cada Intro,
+    //: Retroceso o paréntesis (2–4 copias por tecla: en un archivo grande, la tecla se trababa).
+    function _lineBounds(pos) { return tools.limitesDeLinea(pos); }
+    function _car(pos) { return pos >= 0 && pos < editor.length ? tools.texto(pos, pos + 1) : ""; }
 
     function _indentOf(lineText) {
         var m = lineText.match(/^[ \t]*/);
@@ -958,15 +1177,7 @@ Item {
     // izquierdo de la siguiente sin coger ni un carácter suyo), esa línea
     // se deja fuera: es lo que espera cualquiera que haya seleccionado
     // "hasta el principio de la de abajo" sin querer tocarla también.
-    function _linesInRange(start, end) {
-        var t = editor.text;
-        var lineStart = t.lastIndexOf("\n", start - 1) + 1;
-        var lineEnd = end;
-        if (end > start && t.charAt(end - 1) === "\n") lineEnd = end - 1;
-        var real = t.indexOf("\n", lineEnd);
-        lineEnd = real < 0 ? t.length : real;
-        return { start: lineStart, end: lineEnd };
-    }
+    function _linesInRange(start, end) { return tools.lineasDeTramo(start, end); }
 
     // ── Tab/Mayús+Tab con selección: indentar/desindentar el bloque ───────
     function indentBlock() {
@@ -974,7 +1185,7 @@ Item {
         var origPos = editor.cursorPosition;
         var range = pane._linesInRange(hasSel ? editor.selectionStart : origPos,
                                         hasSel ? editor.selectionEnd : origPos);
-        var slice = editor.text.substring(range.start, range.end);
+        var slice = tools.texto(range.start, range.end);
         var out = slice.split("\n").map(function(l) { return pane._indentUnit + l; }).join("\n");
         editor.remove(range.start, range.end);
         editor.insert(range.start, out);
@@ -987,7 +1198,7 @@ Item {
         var origPos = editor.cursorPosition;
         var range = pane._linesInRange(hasSel ? editor.selectionStart : origPos,
                                         hasSel ? editor.selectionEnd : origPos);
-        var slice = editor.text.substring(range.start, range.end);
+        var slice = tools.texto(range.start, range.end);
         var lines = slice.split("\n");
         var cutFirst = 0;
         var out = lines.map(function(l, i) {
@@ -1008,7 +1219,7 @@ Item {
         var origPos = editor.cursorPosition;
         var range = pane._linesInRange(hasSel ? editor.selectionStart : origPos,
                                         hasSel ? editor.selectionEnd : origPos);
-        var block = editor.text.substring(range.start, range.end);
+        var block = tools.texto(range.start, range.end);
         editor.insert(range.end, "\n" + block);
         var shift = block.length + 1;
         if (hasSel) editor.select(range.start + shift, range.start + shift + block.length);
@@ -1019,14 +1230,13 @@ Item {
     function _swapLines(dir) {
         var hasSel = editor.selectionStart !== editor.selectionEnd;
         var pos = editor.cursorPosition;
-        var t = editor.text;
         var range = pane._linesInRange(hasSel ? editor.selectionStart : pos,
                                         hasSel ? editor.selectionEnd : pos);
         if (dir < 0) {
             if (range.start === 0) return;                  // ya está arriba del todo
-            var prevStart = t.lastIndexOf("\n", range.start - 2) + 1;
-            var block = t.substring(range.start, range.end);
-            var prevLine = t.substring(prevStart, range.start - 1);
+            var prevStart = tools.limitesDeLinea(range.start - 1).start;
+            var block = tools.texto(range.start, range.end);
+            var prevLine = tools.texto(prevStart, range.start - 1);
             editor.remove(prevStart, range.end);
             editor.insert(prevStart, block + "\n" + prevLine);
             if (hasSel) editor.select(prevStart, prevStart + block.length);
@@ -1036,11 +1246,10 @@ Item {
             // última línea, o la "línea siguiente" no es más que el final
             // del archivo tras un salto ya al final — no hay nada de
             // verdad que intercambiar en ninguno de los dos.
-            if (range.end + 1 >= t.length) return;
-            var nextEnd = t.indexOf("\n", range.end + 1);
-            if (nextEnd < 0) nextEnd = t.length;
-            var block2 = t.substring(range.start, range.end);
-            var nextLine = t.substring(range.end + 1, nextEnd);
+            if (range.end + 1 >= editor.length) return;
+            var nextEnd = tools.limitesDeLinea(range.end + 1).end;
+            var block2 = tools.texto(range.start, range.end);
+            var nextLine = tools.texto(range.end + 1, nextEnd);
             editor.remove(range.start, nextEnd);
             editor.insert(range.start, nextLine + "\n" + block2);
             var shift2 = nextLine.length + 1;
@@ -1072,7 +1281,7 @@ Item {
         var origPos = editor.cursorPosition;
         var range = pane._linesInRange(hasSel ? editor.selectionStart : origPos,
                                         hasSel ? editor.selectionEnd : origPos);
-        var slice = editor.text.substring(range.start, range.end);
+        var slice = tools.texto(range.start, range.end);
         var lines = slice.split("\n");
         var prefix = token + " ";
         var nonBlank = lines.filter(function(l) { return l.trim().length > 0; });
@@ -1121,7 +1330,7 @@ Item {
         // algo seleccionado.
         if (hasSelection && closer !== "") {
             var start = editor.selectionStart, end = editor.selectionEnd;
-            var selected = editor.text.substring(start, end);
+            var selected = tools.texto(start, end);
             editor.remove(start, end);
             editor.insert(start, ch + selected + closer);
             editor.select(start + 1, start + 1 + selected.length);
@@ -1130,8 +1339,8 @@ Item {
         if (hasSelection) return false;
 
         var pos = editor.cursorPosition;
-        var before = pos > 0 ? editor.text.charAt(pos - 1) : "";
-        var after = pos < editor.text.length ? editor.text.charAt(pos) : "";
+        var before = pane._car(pos - 1);
+        var after = pane._car(pos);
         var isWord = /[A-Za-z0-9_]/;
 
         // Escribir el cierre justo delante del que ya se auto-insertó:
@@ -1152,9 +1361,9 @@ Item {
     function _handlePairBackspace() {
         if (editor.selectionStart !== editor.selectionEnd) return false;
         var pos = editor.cursorPosition;
-        if (pos <= 0 || pos >= editor.text.length) return false;
-        var before = editor.text.charAt(pos - 1);
-        var after = editor.text.charAt(pos);
+        if (pos <= 0 || pos >= editor.length) return false;
+        var before = pane._car(pos - 1);
+        var after = pane._car(pos);
         var oi = pane._open.indexOf(before);
         var isBracketPair = oi >= 0 && pane._close.charAt(oi) === after;
         var isQuotePair = pane._quoteChars.indexOf(before) >= 0 && after === before;
@@ -1176,11 +1385,11 @@ Item {
             editor.remove(editor.selectionStart, editor.selectionEnd);
         }
         var bounds = pane._lineBounds(pos);
-        var before = editor.text.substring(bounds.start, pos);
+        var before = tools.texto(bounds.start, pos);
         var trimmedBefore = before.replace(/[ \t]+$/, "");
         var indent = pane._indentOf(before);
         var lastChar = trimmedBefore.charAt(trimmedBefore.length - 1);
-        var afterChar = pos < editor.text.length ? editor.text.charAt(pos) : "";
+        var afterChar = pane._car(pos);
 
         // `"abc".indexOf("")` da 0 en JS —una cadena vacía "encaja" en
         // cualquier posición—, así que sin el `lastChar === ""` de
@@ -1209,7 +1418,7 @@ Item {
     function _smartHome(extend) {
         var pos = editor.cursorPosition;
         var bounds = pane._lineBounds(pos);
-        var line = editor.text.substring(bounds.start, bounds.end);
+        var line = tools.texto(bounds.start, bounds.end);
         var firstNonBlank = bounds.start + pane._indentOf(line).length;
         var target = pos === firstNonBlank ? bounds.start : firstNonBlank;
         if (extend) editor.moveCursorSelection(target, TextEdit.SelectCharacters);
@@ -1244,17 +1453,7 @@ Item {
     function _recomputeFindMatches() {
         var positions = [];
         var q = pane.findQuery;
-        if (q.length > 0) {
-            var hay = pane.findCaseSensitive ? editor.text : editor.text.toLowerCase();
-            var needle = pane.findCaseSensitive ? q : q.toLowerCase();
-            var from = 0;
-            while (true) {
-                var idx = hay.indexOf(needle, from);
-                if (idx < 0) break;
-                positions.push(idx);
-                from = idx + Math.max(1, needle.length);
-            }
-        }
+        if (q.length > 0) positions = tools.posicionesDe(q, pane.findCaseSensitive);
         pane._findPositions = positions;
         if (positions.length === 0) { pane.findCurrent = -1; return; }
         // Se queda en la coincidencia más cercana a donde ya estaba el
@@ -1391,7 +1590,13 @@ Item {
 
     readonly property string _cursorMarker: "▮"
     readonly property int _minWordLength: 2
-    readonly property int _maxCandidates: 8
+    readonly property int _maxCandidates: 24
+    //: Lo que se está completando: la palabra, lo de aquí (al momento) y lo del proyecto (llega del
+    //: proceso aparte unos ms después y se mezcla). `_localesCompletar` null = lista cerrada.
+    property string _prefijoCompletar: ""
+    property int _inicioCompletar: -1
+    property var _localesCompletar: null
+    property var _proyectoCompletar: []
     property bool _justAccepted: false
     // La lista de palabras clave de un lenguaje no cambia mientras se
     // edita: cruzar a Python a pedir la misma tabla en cada tecla es
@@ -1419,77 +1624,136 @@ Item {
         return pane._keywordCache[language];
     }
 
-    // Cuatro fuentes, en orden de prioridad (snippet > símbolo > palabra
-    // clave > palabra suelta del archivo); `seen` evita repetir el mismo
-    // texto entre fuentes distintas —un símbolo que además es palabra
-    // clave no tiene por qué salir dos veces—. Cada fuente se salta por
-    // completo si las anteriores, de más prioridad, ya llenaron el cupo:
-    // así el cruce a Python y el escaneo del archivo entero (las dos
-    // fuentes caras) sólo ocurren cuando realmente hacen falta más
-    // candidatos, sin cambiar qué se muestra.
+    //: Como `explorar.puntuar` (Python): exacto > empieza por > contiene (mejor tras «_» o en una
+    //: mayúscula) > sus letras en orden («gtv» → getTotalValue). [puntos, marcas] o null.
+    function _frontera(t, i) {
+        if (i === 0) return true;
+        var a = t.charCodeAt(i - 1), b = t.charCodeAt(i);
+        var aDig = a >= 48 && a <= 57, bDig = b >= 48 && b <= 57;
+        var aLetra = aDig || (a >= 65 && a <= 90) || (a >= 97 && a <= 122);
+        return !aLetra || (b >= 65 && b <= 90 && a >= 97 && a <= 122) || aDig !== bDig;
+    }
+    function _puntuar(q, texto) {
+        var n = texto.toLowerCase();
+        if (n === q) return [10000, [[0, texto.length]]];
+        if (n.indexOf(q) === 0) return [8000 - n.length, [[0, q.length]]];
+        var i = n.indexOf(q);
+        if (i >= 0) return [(pane._frontera(texto, i) ? 6500 : 5000) - i - n.length, [[i, i + q.length]]];
+        if (q.length < 2) return null;
+        var marcas = [], desde = 0, saltos = 0, fronteras = 0;
+        for (var k = 0; k < q.length; k++) {
+            var j = n.indexOf(q.charAt(k), desde);
+            if (j < 0) return null;
+            for (var f = j; f >= 0; f = n.indexOf(q.charAt(k), f + 1)) {
+                if (pane._frontera(texto, f)) { j = f; break; }
+            }
+            saltos += j - desde;
+            if (pane._frontera(texto, j)) fronteras++;
+            if (marcas.length && marcas[marcas.length - 1][1] === j) marcas[marcas.length - 1][1] = j + 1;
+            else marcas.push([j, j + 1]);
+            desde = j + 1;
+        }
+        if (fronteras * 2 < q.length && saltos > texto.length / 2) return null;
+        return [3000 + fronteras * 60 - saltos * 4 - n.length, marcas];
+    }
+
+    //: Lo de aquí, al momento: plantillas, palabras clave y palabras del archivo (también por
+    //: iniciales). Los nombres del proyecto llegan del proceso aparte (ver `_mostrarCandidatos`).
     function _computeCandidates(word) {
-        var lower = word.toLowerCase();
-        var out = [];
-        var seen = {};
-
+        var q = word.toLowerCase(), out = [];
         var snips = pane._snippetsByLanguage[pane.language] || [];
-        for (var s = 0; s < snips.length && out.length < pane._maxCandidates; s++) {
+        for (var s = 0; s < snips.length; s++) {
             var snip = snips[s];
-            if (snip.trigger.toLowerCase().indexOf(lower) === 0) {
-                out.push({ text: snip.trigger, insert: snip.body, kind: "snippet",
-                           label: snip.trigger + " — " + snip.label });
-                seen[snip.trigger] = true;
-            }
+            if (snip.trigger.toLowerCase().indexOf(q) === 0)
+                out.push({ text: snip.trigger, insert: snip.body, kind: "snippet", detalle: snip.label,
+                           puntos: 8200 - snip.trigger.length, marcas: [[0, q.length]] });
         }
-
-        function addWord(text, kind) {
-            if (out.length >= pane._maxCandidates) return;
-            if (seen[text] || text.toLowerCase() === lower) return;
-            seen[text] = true;
-            out.push({ text: text, insert: text, kind: kind, label: text });
+        var kw = pane._keywordsFor(pane.language);
+        for (var k = 0; k < kw.length; k++) {
+            if (kw[k] === word) continue;
+            var r = pane._puntuar(q, kw[k]);
+            if (r) out.push({ text: kw[k], insert: kw[k], kind: "keyword", detalle: "palabra clave",
+                              puntos: r[0] + 150, marcas: r[1] });
         }
-
-        if (out.length < pane._maxCandidates) {
-            var project = app.findSymbols(word);
-            for (var p = 0; p < project.length; p++) addWord(project[p].name, "symbol");
-        }
-
-        if (out.length < pane._maxCandidates) {
-            var kw = pane._keywordsFor(pane.language);
-            for (var k = 0; k < kw.length; k++) {
-                if (kw[k].toLowerCase().indexOf(lower) === 0) addWord(kw[k], "keyword");
-            }
-        }
-
-        if (out.length < pane._maxCandidates) {
-            // Las del archivo, de una lista que se rehace al dejar de escribir (no la regex
-            // sobre el documento entero en cada letra).
-            var matches = tools.palabras(lower, pane._maxCandidates * 2);
-            for (var w = 0; w < matches.length; w++) addWord(matches[w], "word");
-        }
-
+        var pal = tools.palabrasParecidas(word, 30);
+        for (var w = 0; w < pal.length; w++)
+            out.push({ text: pal[w].texto, insert: pal[w].texto, kind: "word", detalle: "en el archivo",
+                       puntos: pal[w].puntos, marcas: pal[w].marcas });
         return out;
     }
 
-    function _updateCompletion() {
+    //: Junta lo de aquí y lo del proyecto, uno por nombre (gana el que más dice: el del proyecto
+    //: trae tipo, firma y archivo), del que mejor casa al que peor.
+    function _mostrarCandidatos() {
+        var q = pane._prefijoCompletar.toLowerCase(), lista = [], donde = {};
+        function meter(c) {
+            if (c.text === pane._prefijoCompletar && c.kind !== "snippet") return;
+            var i = donde[c.text];
+            if (i === undefined) { donde[c.text] = lista.length; lista.push(c); return; }
+            var antes = lista[i];
+            if (c.kind === "symbol" && antes.kind !== "snippet") {
+                c.puntos = Math.max(c.puntos, antes.puntos);
+                lista[i] = c;
+            } else if (c.puntos > antes.puntos && antes.kind !== "symbol") {
+                lista[i] = c;
+            }
+        }
+        (pane._localesCompletar || []).forEach(meter);
+        var proyecto = pane._proyectoCompletar || [];
+        for (var i = 0; i < proyecto.length; i++) {
+            var p = proyecto[i], r = pane._puntuar(q, p.texto);
+            if (!r) continue;
+            meter({ text: p.texto, insert: p.texto, kind: "symbol", tipo: p.tipo, letra: p.letra,
+                    detalle: p.rel.split("/").pop() + (p.veces > 1 ? "  +" + (p.veces - 1) : ""),
+                    firma: p.firma, doc: p.doc, puntos: r[0] + 300 + (30 - Math.min(30, i)) * 4, marcas: r[1] });
+        }
+        lista.sort(function(a, b) { return b.puntos - a.puntos || a.text.length - b.text.length; });
+        if (lista.length > pane._maxCandidates) lista = lista.slice(0, pane._maxCandidates);
+        if (lista.length === 0) { pane._hideCompletion(); return; }
+        var elegido = completionPopup.visible && completionPopup.candidates.length
+                      ? completionPopup.candidates[completionPopup.selectedIndex].text : "";
+        completionPopup.candidates = lista;
+        var sigue = -1;
+        for (var k = 0; elegido && k < lista.length; k++) if (lista[k].text === elegido) { sigue = k; break; }
+        completionPopup.selectedIndex = sigue >= 0 && pane._proyectoCompletar.length ? sigue : 0;
+        pane._showCompletionAt(pane._inicioCompletar);
+    }
+
+    function _updateCompletion(forzar) {
         // Programado por `_acceptCompletion()` mismo: sin esto, el cursor
-        // que ella misma deja justo detrás de lo insertado —normalmente
-        // en medio de una palabra— volvería a abrir un popup para ESA
-        // misma palabra nada más cerrarse la anterior.
+        // que ella misma deja justo detrás de lo insertado volvería a abrir
+        // una lista para esa misma palabra nada más cerrarse la anterior.
         if (pane._justAccepted) { pane._justAccepted = false; return; }
         if (pane.extraCursors.length > 0) { pane._hideCompletion(); return; }
         var pos = editor.cursorPosition;
         var wordStart = pane._wordStart(pos);
         var word = tools.texto(wordStart, pos);
-        if (word.length < pane._minWordLength) { pane._hideCompletion(); return; }
-        var list = pane._computeCandidates(word);
-        if (list.length === 0) { pane._hideCompletion(); return; }
-        completionPopup.candidates = list;
-        completionPopup.selectedIndex = 0;
-        pane._showCompletionAt(wordStart);
+        if (word.length < (forzar ? 1 : pane._minWordLength) || /^[0-9]/.test(word)) { pane._hideCompletion(); return; }
+        if (word !== pane._prefijoCompletar) pane._proyectoCompletar = (pane._proyectoCompletar || []).filter(function(p) {
+            return pane._puntuar(word.toLowerCase(), p.texto) !== null;
+        });
+        pane._prefijoCompletar = word;
+        pane._inicioCompletar = wordStart;
+        pane._localesCompletar = pane._computeCandidates(word);
+        if (pane.motor && pane.raizCodigo) {
+            pane._pedidoCompletar = pane.motor.completar(pane.raizCodigo, pane.diskPath, word);
+            completarEspera.restart();
+        } else {
+            pane._mostrarCandidatos();
+        }
+    }
+    //: Si el proceso aparte tarda (está leyendo la carpeta), se enseña lo de aquí sin esperarle.
+    Timer {
+        id: completarEspera
+        interval: 25
+        onTriggered: if (pane._localesCompletar !== null) pane._mostrarCandidatos()
     }
 
     function _hideCompletion() {
+        completarEspera.stop();
+        pane._localesCompletar = null;
+        pane._proyectoCompletar = [];
+        pane._prefijoCompletar = "";
         if (completionPopup.candidates.length > 0) completionPopup.candidates = [];
         completionPopup.visible = false;
     }
@@ -1499,7 +1763,7 @@ Item {
         var belowY = body.y + rect.y - body.contentY + rect.height + 4;
         var fitsBelow = belowY + completionPopup.height <= pane.height;
         completionPopup.x = Math.max(0, Math.min(
-            body.x + rect.x - body.contentX, pane.width - completionPopup.width - 4));
+            body.x + rect.x - body.contentX - 26, pane.width - completionPopup.width - 4));
         completionPopup.y = fitsBelow
             ? belowY
             : Math.max(0, body.y + rect.y - body.contentY - completionPopup.height - 4);
@@ -1631,6 +1895,16 @@ Item {
     function toggleBreakpointHere() { pane.toggleBreakpoint(pane.currentLine); }
 
     //: Lleva la vista a una línea sin mover el cursor (la del programa en pausa).
+    //: El cursor a la línea y a la vista SIN quitarle el teclado a quien lo tenga (el panel BUSCAR).
+    function verLinea(line) {
+        if (pane.cargando && line > tools.lineas()) { pane._saltoPendiente = line; return; }
+        pane.clearCursors();
+        pane.mostrarLinea(line);
+        editor.cursorPosition = pane._offsetOfLine(line);
+    }
+    //: El texto entre dos posiciones (lo elegido, para BUSCAR).
+    function textoEntre(desde, hasta) { return hasta > desde ? tools.texto(desde, hasta) : ""; }
+
     function mostrarLinea(line) {
         pane._olvidarEstado();
         if (pane._hidden > 0 && tools.unfoldAt(pane._offsetOfLine(line))) pane._remaquetar();
@@ -1895,7 +2169,9 @@ Item {
         if (!pane.isActive) { pane._gitStale = true; return; }
         pane._gitStale = false;
         if (pane.untitled || pane.loadError || !pane.path || pane.esImagen) { pane.gitMarks = []; return; }
-        pane.gitMarks = app.gitLineMarks(pane.diskPath, editor.text);
+        // difflib contra HEAD en el proceso aparte: aquí eran cientos de ms en cada pausa.
+        if (pane.motor) pane._pedidoMarcas = pane.motor.marcasGit(pane.diskPath, tools);
+        else pane.gitMarks = app.gitLineMarks(pane.diskPath, editor.text);
     }
     function _esPeek(m) {
         var v = pane.gitPeek;
@@ -2518,7 +2794,7 @@ Item {
                 padding: 8
                 topPadding: 8
                 rightPadding: 8 + _empuje
-                readOnly: pane.esImagen
+                readOnly: pane.esImagen || pane.cargando
                 selectByMouse: true
                 // La selección de un IDE: un azul oscuro con el texto de siempre encima.
                 selectionColor: theme.selection ? theme.selection : pane.accentColor
@@ -2545,7 +2821,7 @@ Item {
                 //: «sin guardar» dejaba que Guardar todo o el autoguardado escribieran ese vacío.
                 property int _edVistas: -1
                 onTextChanged: {
-                    if (!pane._leida) return;
+                    if (!pane._leida || pane.cargando) return;
                     var ediciones = tools.ediciones();
                     if (ediciones === editor._edVistas) return;
                     editor._edVistas = ediciones;
@@ -2569,6 +2845,19 @@ Item {
                 property bool _loading: false
 
                 Keys.onPressed: function(event) {
+                    if (pane.ficha !== null || pane._fichaRango !== null) pane.ocultarFicha();
+                    // Ctrl sin mover el ratón: encender el enlace bajo el
+                    // cursor ahora mismo, sin esperar a que Qt mande un
+                    // movimiento que no va a ocurrir.
+                    if (event.key === Qt.Key_Control && fichaHover.containsMouse) {
+                        pane._enlace = pane._palabraBajo(pane._raton.x, pane._raton.y);
+                    }
+                    if (event.key === Qt.Key_Escape && pane.firmaViva !== null) pane.cerrarFirma();
+                    if (event.key === Qt.Key_Space && (event.modifiers & Qt.ControlModifier)) {
+                        pane._updateCompletion(true);
+                        event.accepted = true;
+                        return;
+                    }
                     if (event.key === Qt.Key_Escape && pane.gitPeek !== null) {
                         pane.gitPeek = null;
                         event.accepted = true;
@@ -2616,6 +2905,13 @@ Item {
                         }
                         if (event.key === Qt.Key_Up) {
                             completionPopup.selectedIndex = Math.max(completionPopup.selectedIndex - 1, 0);
+                            event.accepted = true;
+                            return;
+                        }
+                        if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
+                            var paso = event.key === Qt.Key_PageDown ? 9 : -9;
+                            completionPopup.selectedIndex = Math.max(0, Math.min(completionPopup.candidates.length - 1,
+                                                                                 completionPopup.selectedIndex + paso));
                             event.accepted = true;
                             return;
                         }
@@ -2691,6 +2987,10 @@ Item {
                         return;
                     }
                 }
+                // Soltar Ctrl sin mover el ratón: apagar el enlace.
+                Keys.onReleased: function(event) {
+                    if (event.key === Qt.Key_Control) pane._enlace = null;
+                }
 
                 CodeHighlighter {
                     id: highlighter
@@ -2753,6 +3053,13 @@ Item {
                         text: "Renombrar símbolo…   (F2)"
                         onTriggered: pane.renameSymbol()
                     }
+                    MenuItem {
+                        text: "Todo lo relacionado   (Alt+F12)"
+                        onTriggered: {
+                            var palabra = pane._wordNear();
+                            if (palabra) pane.relacionadoPedido(palabra, pane.currentLine);
+                        }
+                    }
                 }
             }
 
@@ -2806,6 +3113,15 @@ Item {
                         pane.addCursorAt(editor.positionAt(eventPoint.position.x, eventPoint.position.y));
                     }
                 }
+                // Ctrl+clic: a la definición. Agarre pasivo: el clic también coloca el cursor.
+                TapHandler {
+                    acceptedModifiers: Qt.ControlModifier
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: function(eventPoint) {
+                        pane.ocultarFicha();
+                        pane.goToDefinition(editor.positionAt(eventPoint.position.x, eventPoint.position.y));
+                    }
+                }
                 // Un clic sin Alt quita los extra aunque caiga donde ya estaba el
                 // cursor. Sólo mira (agarre pasivo): el clic sigue llegando al texto.
                 PointHandler {
@@ -2813,6 +3129,18 @@ Item {
                     acceptedButtons: Qt.LeftButton
                     onActiveChanged: if (active) pane.clearCursors()
                 }
+            }
+
+            // Con Ctrl, el nombre bajo el ratón se lee como un enlace (Ctrl+clic va a su definición).
+            Rectangle {
+                readonly property rect desde: pane._enlace ? editor.positionToRectangle(pane._enlace.a) : Qt.rect(0, 0, 0, 0)
+                readonly property rect hasta: pane._enlace ? editor.positionToRectangle(pane._enlace.b) : Qt.rect(0, 0, 0, 0)
+                visible: pane._enlace !== null
+                x: editor.x + desde.x
+                y: editor.y + desde.y + desde.height - 1
+                width: Math.max(0, hasta.x - desde.x)
+                height: 1
+                color: theme.ink
             }
 
             // la llave que hace pareja con la que está junto al cursor
@@ -2912,14 +3240,19 @@ Item {
             // clic y el arrastre de selección atraviesan y llegan a
             // `editor`, que sigue debajo, tal cual antes de que esto
             // existiera.
+            //
+            // Es también quien ve pasar el ratón por el texto: la ficha y el enlace con Ctrl.
             MouseArea {
+                id: fichaHover
                 x: body.contentX
                 y: body.contentY
                 width: body.width
                 height: body.height
                 hoverEnabled: true
                 acceptedButtons: Qt.NoButton
-                cursorShape: Qt.IBeamCursor
+                cursorShape: pane._enlace !== null ? Qt.PointingHandCursor : Qt.IBeamCursor
+                onPositionChanged: function(mouse) { pane._ratonMovido(mapToItem(editor, mouse.x, mouse.y), mouse.modifiers); }
+                onExited: { pane._enlace = null; fichaSalida.restart(); }
             }
 
             // Los carets de los cursores extra: iguales al principal y con su parpadeo.
@@ -3191,9 +3524,9 @@ Item {
         id: completionPopup
         visible: false
         z: 1000
-        width: Math.max(200, Math.min(320, pane.width - 16))
-        height: Math.min(200, candidates.length * 26 + 8)
-        radius: theme.radius
+        width: Math.max(260, Math.min(460, pane.width - 16))
+        height: listaCompletar.height + 6 + (detalleCompletar.visible ? detalleCompletar.height + 7 : 0)
+        radius: theme.radius_small + 1
         color: theme.overlay
         border.width: 1
         border.color: theme.border_strong
@@ -3201,53 +3534,399 @@ Item {
 
         property var candidates: []
         property int selectedIndex: 0
+        readonly property var elegido: candidates.length > 0
+                                       ? candidates[Math.max(0, Math.min(selectedIndex, candidates.length - 1))] : null
+
+        function _html(t) { return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+        function marcado(t, marcas) {
+            if (!marcas || !marcas.length) return completionPopup._html(t);
+            var out = "", hasta = 0;
+            for (var k = 0; k < marcas.length; k++) {
+                var a = Math.max(hasta, marcas[k][0]), b = Math.min(t.length, marcas[k][1]);
+                if (b <= a) continue;
+                out += completionPopup._html(t.substring(hasta, a)) + "<b><font color='" + theme.ink + "'>"
+                     + completionPopup._html(t.substring(a, b)) + "</font></b>";
+                hasta = b;
+            }
+            return out + completionPopup._html(t.substring(hasta));
+        }
+        function colorDe(c) {
+            if (c.kind === "keyword") return theme.info;
+            if (c.kind === "snippet") return theme.ink_dim;
+            if (c.kind === "word") return theme.ink_faint;
+            var t = ({"clase": "#4EC9B0", "componente": "#4EC9B0", "enum": "#4EC9B0", "tabla": "#4EC9B0",
+                      "método": "#B180D7", "función": "#B180D7", "señal": "#B180D7", "propiedad": "#75BEFF",
+                      "variable": "#75BEFF", "alias": "#75BEFF", "id": "#9CDCFE"})[c.tipo];
+            return t || theme.ink_dim;
+        }
 
         ListView {
-            anchors.fill: parent
-            anchors.margins: 4
+            id: listaCompletar
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 3
+            height: Math.min(10, count) * 22
             model: completionPopup.candidates
             clip: true
+            boundsBehavior: Flickable.StopAtBounds
             currentIndex: completionPopup.selectedIndex
-            highlightMoveDuration: 60
+            highlightMoveDuration: 0
+            ScrollBar.vertical: ThinScrollBar {}
 
             delegate: Rectangle {
+                id: filaCompletar
+                required property var modelData
+                required property int index
                 width: ListView.view.width
-                height: 26
-                radius: theme.radius_small
+                height: 22
+                radius: 3
                 color: index === completionPopup.selectedIndex ? theme.raised : "transparent"
-
-                Row {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: 8
+                Rectangle {
+                    id: letraCompletar
+                    x: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 13
+                    height: 13
+                    radius: 3
+                    color: "transparent"
+                    border.width: 1
+                    border.color: completionPopup.colorDe(filaCompletar.modelData)
+                    Text {
+                        anchors.centerIn: parent
+                        text: filaCompletar.modelData.kind === "symbol" ? (filaCompletar.modelData.letra || "·")
+                            : filaCompletar.modelData.kind === "keyword" ? "k"
+                            : filaCompletar.modelData.kind === "snippet" ? "▤" : "w"
+                        color: completionPopup.colorDe(filaCompletar.modelData)
+                        font.pixelSize: 8
+                        font.family: theme.mono
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    anchors.left: letraCompletar.right
+                    anchors.leftMargin: 7
+                    anchors.right: detalleFila.left
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 7
-
-                    Text {
-                        text: modelData.kind === "snippet" ? "▤"
-                            : modelData.kind === "symbol" ? "◆"
-                            : modelData.kind === "keyword" ? "◈" : "·"
-                        color: theme.accent
-                        font.pixelSize: theme.small
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        text: modelData.label
-                        color: theme.ink
-                        font.pixelSize: theme.small
-                        font.family: theme.mono
-                        elide: Text.ElideRight
-                        width: completionPopup.width - 40
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
+                    text: completionPopup.marcado(filaCompletar.modelData.text, filaCompletar.modelData.marcas)
+                    textFormat: Text.StyledText
+                    elide: Text.ElideRight
+                    color: theme.ink_dim
+                    font.pixelSize: theme.small
+                    font.family: theme.mono
+                }
+                Text {
+                    id: detalleFila
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, filaCompletar.width * 0.4)
+                    text: filaCompletar.modelData.detalle || ""
+                    elide: Text.ElideLeft
+                    color: theme.ink_faint
+                    font.pixelSize: theme.tiny
+                    font.family: theme.ui
                 }
                 MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onEntered: completionPopup.selectedIndex = index
+                    onEntered: completionPopup.selectedIndex = filaCompletar.index
                     onClicked: pane._acceptCompletion()
+                }
+            }
+        }
+
+        // La elegida: su firma y lo que dice su comentario (si es del proyecto).
+        Column {
+            id: detalleCompletar
+            readonly property var c: completionPopup.elegido
+            visible: !!c && !!(c.firma || c.doc)
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: listaCompletar.bottom
+            anchors.topMargin: 4
+            anchors.leftMargin: 9
+            anchors.rightMargin: 9
+            spacing: 2
+            Rectangle { width: parent.width; height: 1; color: theme.border }
+            Text {
+                width: parent.width
+                visible: !!detalleCompletar.c && !!detalleCompletar.c.firma
+                text: detalleCompletar.c ? detalleCompletar.c.firma || "" : ""
+                elide: Text.ElideRight
+                color: theme.ink_dim
+                font.pixelSize: theme.tiny
+                font.family: theme.mono
+            }
+            Text {
+                width: parent.width
+                visible: !!detalleCompletar.c && !!detalleCompletar.c.doc
+                text: detalleCompletar.c ? detalleCompletar.c.doc || "" : ""
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: theme.ink_faint
+                font.pixelSize: theme.tiny
+                font.family: theme.ui
+            }
+        }
+    }
+
+    // La ficha del nombre bajo el ratón (ver `_pedirFicha`). Aquí, fuera del Flickable, como la
+    // lista de completar: dentro se cortaría por el borde. Se va al escribir o desplazar.
+    Connections {
+        target: body
+        function onContentYChanged() {
+            if (pane.ficha !== null || pane._fichaRango !== null) pane.ocultarFicha();
+            fijasTimer.restart();
+        }
+    }
+
+    // ── cabeceras fijas: al desplazar, la clase o la función en la que se está queda arriba ──
+    // Clic en una = saltar a ella. Hija del Flickable y no de su contenido: no se mueve con el texto.
+    //: [{line, text, x}] de fuera adentro (como mucho tres).
+    property var cabecerasFijas: []
+    function _calcularFijas() {
+        if (pane.esImagen || body.contentY <= 1) {
+            if (pane.cabecerasFijas.length) pane.cabecerasFijas = [];
+            return;
+        }
+        var primera = pane._filaEn(body.contentY - editor.y);
+        var fijas = [];
+        // Dos vueltas: lo que tapan las propias cabeceras también cuenta como «ya no se ve».
+        for (var vuelta = 0; vuelta < 2; vuelta++) {
+            var fila = primera + fijas.length;
+            var todas = tools.enclosingHeaders(pane._mapeado ? tools.lineOfRow(fila) : fila).slice(-3);
+            fijas = [];
+            for (var i = 0; i < todas.length; i++)
+                if (pane._rowOf(todas[i].line) < primera + fijas.length + 1) fijas.push(todas[i]);
+        }
+        var salida = [];
+        for (var k = 0; k < fijas.length; k++) {
+            var ini = tools.inicioDeLinea(fijas[k].line);
+            var lim = tools.limitesDeLinea(ini);
+            var crudo = tools.texto(lim.start, lim.end);
+            var sangria = crudo.length - crudo.replace(/^\s+/, "").length;
+            salida.push({line: fijas[k].line, text: fijas[k].text, x: editor.positionToRectangle(ini + sangria).x});
+        }
+        if (JSON.stringify(salida) !== JSON.stringify(pane.cabecerasFijas)) pane.cabecerasFijas = salida;
+    }
+    Timer { id: fijasTimer; interval: 30; onTriggered: pane._calcularFijas() }
+    Column {
+        id: fijasVista
+        parent: body
+        z: 20
+        width: body.width
+        visible: pane.cabecerasFijas.length > 0
+        Repeater {
+            model: pane.cabecerasFijas
+            delegate: Rectangle {
+                id: fija
+                required property var modelData
+                width: fijasVista.width
+                height: pane.lineHeight
+                color: fijaRaton.containsMouse ? theme.raised : theme.background
+                Text {
+                    x: editor.x + fija.modelData.x - body.contentX
+                    width: Math.max(0, fija.width - x - 8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: fija.modelData.text
+                    textFormat: Text.PlainText
+                    font.family: pane.fontFamily
+                    font.pixelSize: pane.fontPx
+                    color: theme.ink
+                    elide: Text.ElideRight
+                }
+                MouseArea {
+                    id: fijaRaton
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: pane.jumpTo(fija.modelData.line)
+                }
+            }
+        }
+        Rectangle { width: fijasVista.width; height: 1; color: theme.border }
+    }
+    Rectangle {
+        id: firmaCard
+        readonly property point ancla: {
+            pane.firmaViva; editor.cursorRectangle; body.contentY; body.contentX;
+            var r = editor.cursorRectangle;
+            return editor.mapToItem(pane, r.x, r.y);
+        }
+        visible: pane.firmaViva !== null && editor.activeFocus
+        z: 950
+        width: Math.min(firmaTexto.implicitWidth + 16, pane.width - 16)
+        height: firmaColumna.implicitHeight + 8
+        x: Math.max(8, Math.min(ancla.x - 12, pane.width - width - 8))
+        y: ancla.y - height - 3 >= 0 ? ancla.y - height - 3 : ancla.y + pane.lineHeight + 3
+        radius: theme.radius_small + 1
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+        Column {
+            id: firmaColumna
+            x: 8
+            y: 4
+            width: firmaCard.width - 16
+            spacing: 2
+            Text {
+                id: firmaTexto
+                width: Math.min(implicitWidth, pane.width - 32)
+                text: pane.firmaViva ? pane.firmaViva.html : ""
+                textFormat: Text.StyledText
+                color: theme.ink_dim
+                font.pixelSize: theme.small
+                font.family: theme.mono
+                elide: Text.ElideRight
+            }
+            Text {
+                visible: text !== ""
+                width: parent.width
+                text: pane.firmaViva ? String(pane.firmaViva.doc).split("\n")[0] : ""
+                textFormat: Text.PlainText
+                color: theme.ink_faint
+                font.pixelSize: theme.tiny
+                font.family: theme.ui
+                elide: Text.ElideRight
+            }
+        }
+    }
+    component FichaEnlace: Item {
+        id: enlace
+        property string texto
+        property string tecla
+        signal pulsado()
+        implicitWidth: filaEnlace.implicitWidth
+        implicitHeight: filaEnlace.implicitHeight
+        Row {
+            id: filaEnlace
+            spacing: 4
+            Text {
+                text: enlace.texto
+                color: theme.ink
+                font.pixelSize: theme.tiny
+                font.family: theme.ui
+                font.underline: enlaceRaton.containsMouse
+            }
+            Text { text: enlace.tecla; color: theme.ink_faint; font.pixelSize: theme.tiny; font.family: theme.ui }
+        }
+        MouseArea {
+            id: enlaceRaton
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: enlace.pulsado()
+        }
+    }
+    Rectangle {
+        id: fichaCard
+        readonly property bool encima: fichaRatonCard.hovered
+        readonly property var f: pane.ficha
+        readonly property point ancla: {
+            pane.ficha;
+            if (!pane._fichaRango) return Qt.point(0, 0);
+            var r = editor.positionToRectangle(pane._fichaRango[0]);
+            return editor.mapToItem(pane, r.x, r.y);
+        }
+        visible: f !== null && pane._fichaRango !== null
+        z: 900
+        width: Math.min(480, pane.width - 16)
+        height: fichaColumna.implicitHeight + 12
+        x: Math.max(8, Math.min(ancla.x - 8, pane.width - width - 8))
+        y: ancla.y + pane.lineHeight + height + 6 <= pane.height ? ancla.y + pane.lineHeight + 2
+                                                                  : Math.max(4, ancla.y - height - 2)
+        radius: theme.radius_small + 1
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+
+        HoverHandler {
+            id: fichaRatonCard
+            onHoveredChanged: if (hovered) fichaSalida.stop(); else fichaSalida.restart()
+        }
+        Column {
+            id: fichaColumna
+            x: 8
+            y: 6
+            width: fichaCard.width - 16
+            spacing: 4
+            Row {
+                width: parent.width
+                spacing: 6
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 13
+                    height: 13
+                    radius: 3
+                    color: "transparent"
+                    border.width: 1
+                    border.color: theme.ink_dim
+                    Text {
+                        anchors.centerIn: parent
+                        text: fichaCard.f ? (fichaCard.f.letra || "·") : ""
+                        color: theme.ink_dim
+                        font.pixelSize: 8
+                        font.family: theme.mono
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    width: parent.width - 19
+                    text: fichaCard.f ? (fichaCard.f.firma || fichaCard.f.nombre || "") : ""
+                    textFormat: Text.PlainText
+                    color: theme.ink
+                    font.pixelSize: theme.small
+                    font.family: theme.mono
+                    elide: Text.ElideRight
+                }
+            }
+            Text {
+                visible: !!(fichaCard.f && fichaCard.f.doc)
+                width: parent.width
+                text: fichaCard.f ? (fichaCard.f.doc || "") : ""
+                textFormat: Text.PlainText
+                color: theme.ink_dim
+                font.pixelSize: theme.small
+                font.family: theme.ui
+                wrapMode: Text.Wrap
+                maximumLineCount: 4
+                elide: Text.ElideRight
+            }
+            Text {
+                width: parent.width
+                text: {
+                    var f = fichaCard.f;
+                    if (!f) return "";
+                    return f.tipo + " · " + f.rel + ":" + f.linea
+                           + (f.defs > 1 ? " · " + f.defs + " definiciones" : "")
+                           + " · " + f.usos + (f.usos === 1 ? " uso" : " usos") + " en " + f.archivos
+                           + (f.archivos === 1 ? " archivo" : " archivos");
+                }
+                textFormat: Text.PlainText
+                color: theme.ink_faint
+                font.pixelSize: theme.tiny
+                font.family: theme.ui
+                elide: Text.ElideMiddle
+            }
+            Row {
+                spacing: 14
+                FichaEnlace {
+                    texto: "Ir a la definición"
+                    tecla: "F12 · Ctrl+clic"
+                    onPulsado: { var f = pane.ficha; pane.ocultarFicha(); if (f) pane._goTo(f.ruta, f.linea); }
+                }
+                FichaEnlace {
+                    texto: "Todo lo relacionado"
+                    tecla: "Alt+F12"
+                    onPulsado: {
+                        var f = pane.ficha, linea = pane._fichaRango ? tools.lineaDe(pane._fichaRango[0]) : pane.currentLine;
+                        pane.ocultarFicha();
+                        if (f) pane.relacionadoPedido(f.corto, linea);
+                    }
                 }
             }
         }

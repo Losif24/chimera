@@ -22,9 +22,14 @@ Item {
 
     //: Cargar el perfil de PowerShell (oh-my-posh, módulos) en las nuevas.
     property bool loadProfile: true
+    //: El proceso aparte de CODE: completa sin parar la terminal (ver `ui/explorar.py`).
+    property var motor: null
 
     //: Se cerró la última: `CodeEditor` pliega el panel.
     signal hideRequested()
+    //: Sacarla a una ventana aparte (sólo se ofrece mientras está dentro de CODE).
+    property bool puedeSoltar: false
+    signal soltarPedido()
     //: Ctrl+clic en una ruta de la salida: `CodeEditor` la abre.
     signal openPathRequested(string path, int line)
     //: Pestañas de programa («▶ ejercicio.py»): acabó, o Intro pide repetirlo.
@@ -403,6 +408,18 @@ Item {
                         root.focusInput();
                     }
                 }
+                IconButton {
+                    visible: root.puedeSoltar
+                    width: 24
+                    height: 24
+                    leftPadding: 6
+                    rightPadding: 6
+                    iconSize: 12
+                    quiet: true
+                    iconName: "external"
+                    tip: "Soltar en una ventana aparte"
+                    onClicked: root.soltarPedido()
+                }
             }
         }
 
@@ -433,6 +450,7 @@ Item {
                     onProgramFinished: function(code) { root.programFinished(model.runKey, code); }
                     onRerunRequested: root.rerunRequested(model.runKey)
                     loadProfile: root.loadProfile
+                    motor: root.motor
                     highlighted: root.split && terminalsModel.count > 1
                                  && index === root.currentIndex
                     onActivated: root.currentIndex = index

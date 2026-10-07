@@ -294,6 +294,23 @@ class CodeHighlighter(QSyntaxHighlighter):
         self._indent_rainbow = True
         self._indent_colors = [_indent_color(c, self._INDENT_ALPHA) for c in RAINBOW]
 
+        #: Mientras se carga un archivo no se colorea: lo hace la pasada del interlineado, que
+        #: llega justo detrás (ver `pausar`).
+        self._pausado = False
+
+    #: Abrir era colorear el archivo DOS veces: al poner el texto y al poner el interlineado
+    #: (cada uno re-procesa el documento entero). Con la primera en pausa, una sola, y dentro
+    #: del mismo cambio (Qt maqueta de una vez; un bloque suelto le cuesta ~11 ms de maquetar).
+    @Slot(bool)
+    def pausar(self, pausa: bool) -> None:
+        self._pausado = pausa
+
+    def _previo(self) -> int:
+        return self.previousBlockState()
+
+    def _estado(self, real: int) -> None:
+        self.setCurrentBlockState(real)
+
     # ── propiedades QML ─────────────────────────────────────────────────────
     def _set_document(self, doc: QQuickTextDocument | None) -> None:
         self.setDocument(doc.textDocument() if doc is not None else None)
@@ -637,16 +654,16 @@ class CodeHighlighter(QSyntaxHighlighter):
     _MD_CODE = re.compile(r"`[^`\n]+`")
 
     def _highlight_markdown(self, text: str) -> None:
-        in_fence = self.previousBlockState() == self._MD_FENCE_STATE
+        in_fence = self._previo() == self._MD_FENCE_STATE
         fence = self._MD_FENCE.match(text) is not None
         if in_fence or fence:
             # Dentro de un bloque de código, todo es código hasta la valla
             # que lo cierra.
             self.setFormat(0, len(text), self._string)
             closes = in_fence and fence
-            self.setCurrentBlockState(-1 if closes else self._MD_FENCE_STATE)
+            self._estado(-1 if closes else self._MD_FENCE_STATE)
             return
-        self.setCurrentBlockState(-1)
+        self._estado(-1)
         if self._MD_HEADING.match(text):
             self.setFormat(0, len(text), self._conditional)
             return
@@ -678,7 +695,7 @@ class CodeHighlighter(QSyntaxHighlighter):
     _SH_VARIABLE = re.compile(r"\$(?:\{[^}\n]*\}|[A-Za-z_]\w*|[0-9@#?$!*-])")
 
     def _highlight_shell(self, text: str) -> None:
-        self.setCurrentBlockState(-1)
+        self._estado(-1)
         for m in self._CALL.finditer(text):                 # nombre() { … }
             self.setFormat(m.start(1), m.end(1) - m.start(1), self._function)
         for patron, formato in ((self._keywords, self._keyword), (self._conditionals, self._conditional)):
@@ -731,13 +748,13 @@ class CodeHighlighter(QSyntaxHighlighter):
             self.setFormat(m.start(), m.end() - m.start(), self._number)
         # Lo de dentro de cadenas, comentarios y nombres entre comillas pinta encima.
         n, i = len(text), 0
-        estado = self.previousBlockState()
-        self.setCurrentBlockState(-1)
+        estado = self._previo()
+        self._estado(-1)
         if estado == self._SQL_EN_COMENTARIO:
             fin = text.find("*/")
             if fin == -1:
                 self.setFormat(0, n, self._comment)
-                self.setCurrentBlockState(self._SQL_EN_COMENTARIO)
+                self._estado(self._SQL_EN_COMENTARIO)
                 return
             self.setFormat(0, fin + 2, self._comment)
             i = fin + 2
@@ -745,7 +762,7 @@ class CodeHighlighter(QSyntaxHighlighter):
             fin = self._cierre(text, 0, "'")
             if fin is None:
                 self.setFormat(0, n, self._string)
-                self.setCurrentBlockState(self._SQL_EN_CADENA)
+                self._estado(self._SQL_EN_CADENA)
                 return
             self.setFormat(0, fin + 1, self._string)
             i = fin + 1
@@ -758,7 +775,7 @@ class CodeHighlighter(QSyntaxHighlighter):
                 fin = text.find("*/", i + 2)
                 if fin == -1:
                     self.setFormat(i, n - i, self._comment)
-                    self.setCurrentBlockState(self._SQL_EN_COMENTARIO)
+                    self._estado(self._SQL_EN_COMENTARIO)
                     return
                 self.setFormat(i, fin + 2 - i, self._comment)
                 i = fin + 2
@@ -766,7 +783,7 @@ class CodeHighlighter(QSyntaxHighlighter):
                 fin = self._cierre(text, i + 1, "'")
                 if fin is None:
                     self.setFormat(i, n - i, self._string)
-                    self.setCurrentBlockState(self._SQL_EN_CADENA)
+                    self._estado(self._SQL_EN_CADENA)
                     return
                 self.setFormat(i, fin + 1 - i, self._string)
                 i = fin + 1
@@ -779,6 +796,8 @@ class CodeHighlighter(QSyntaxHighlighter):
                 i += 1
 
     def highlightBlock(self, text: str) -> None:
+        if self._pausado:
+            return
         if self._markdown:
             self._highlight_markdown(text)
             return
@@ -807,17 +826,17 @@ class CodeHighlighter(QSyntaxHighlighter):
 
         spec = self._spec
         if spec is None:
-            self.setCurrentBlockState(-1)
+            self._estado(-1)
             return
 
         pos = 0
-        state = self.previousBlockState()
+        state = self._previo()
         if state == 0 and spec.block:
             close = spec.block[1]
             end = text.find(close)
             if end == -1:
                 self.setFormat(0, len(text), self._comment)
-                self.setCurrentBlockState(0)
+                self._estado(0)
                 return
             self.setFormat(0, end + len(close), self._comment)
             pos = end + len(close)
@@ -826,12 +845,12 @@ class CodeHighlighter(QSyntaxHighlighter):
             end = text.find(quote)
             if end == -1:
                 self.setFormat(0, len(text), self._string)
-                self.setCurrentBlockState(state)
+                self._estado(state)
                 return
             self.setFormat(0, end + len(quote), self._string)
             pos = end + len(quote)
 
-        self.setCurrentBlockState(-1)
+        self._estado(-1)
         while pos < len(text):
             m = spec.mask.search(text, pos)
             if m is None:
@@ -843,10 +862,10 @@ class CodeHighlighter(QSyntaxHighlighter):
 
             if spec.block and token.startswith(spec.block[0]) and \
                     not token.endswith(spec.block[1]):
-                self.setCurrentBlockState(0)
+                self._estado(0)
                 return
             for i, quote in enumerate(spec.triple_quotes):
                 if token.startswith(quote) and not (
                         len(token) >= 2 * len(quote) and token.endswith(quote)):
-                    self.setCurrentBlockState(i + 1)
+                    self._estado(i + 1)
                     return
