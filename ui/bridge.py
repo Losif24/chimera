@@ -27,6 +27,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import (Property, QObject, QThread, QTimer, QUrl,
@@ -55,6 +56,7 @@ from ..report.cuaderno import CuadernoRenderer
 from ..report.html import HtmlRenderer
 from ..report.ipynb import como_ipynb, nombre_archivo, texto_ipynb
 from . import archivos_proyecto as archivos
+from . import arbol_cache
 from . import git_lineas, ipc, paleta, paleta_code, reemplazar, sesion_code, tareas
 from .vigia_carpeta import Vigia
 from .models import FileListModel, role_options
@@ -160,6 +162,17 @@ def _filas_proyecto(raiz: Path, indice: list[tuple]) -> list[dict]:
              for ruta, nombre, carpeta, papel, lang in indice if en_disco.pop(ruta, None) is not None]
     filas.extend(_fila_de_disco(rel, Path(rel), f) for rel, f in en_disco.items())
     return filas
+
+
+def _firma_arbol(filas: list[dict]) -> int:
+    """Lo que el árbol enseña de cada fila: si no cambia, no se le manda nada.
+    Con papel y logo: un reindexado o un .exe en otra carpeta también cuentan."""
+    return hash(tuple((f["path"], f["roleColor"], f["langIcon"]) for f in filas))
+
+
+def _guardar_arbol_aparte(raiz: Path | str, filas: list[dict]) -> None:
+    """Para el árbol al instante de la próxima vez, sin que la ventana espere al disco."""
+    threading.Thread(target=arbol_cache.guardar, args=(raiz, filas), name="arbol-guardar", daemon=True).start()
 
 
 MODES = [
@@ -390,6 +403,8 @@ class Session(QObject):
 #: qué el grafo no se ha enterado» sin convertirlo en un recorrido constante
 #: del árbol para un proyecto que nadie está tocando.
 WATCH_INTERVAL_MS = 15_000
+#: `ProjectsBridge.details` se reutiliza este rato: «tocado» es una pista, no hace falta al segundo.
+DETALLES_VIGENCIA_S = 5.0
 
 
 # ── proyectos ───────────────────────────────────────────────────────────────
@@ -416,6 +431,10 @@ class ProjectsBridge(QObject):
         self._worker: _IndexWorker | None = None
         #: Se tocó un archivo mientras otro reindexado corría: se repite al terminar.
         self._otra_vuelta = False
+        #: `details` ya calculado y cuándo (ver `_get_details`).
+        self._detalles: list | None = None
+        self._detalles_en = 0.0
+        self.listChanged.connect(self._olvidar_detalles)
 
         # El reindexado automático sólo vigila el proyecto que se está
         # mirando ahora mismo — los otros dos que `Session` mantiene en
@@ -432,9 +451,12 @@ class ProjectsBridge(QObject):
     names = Property("QVariantList", _get_names, notify=listChanged)
 
     def _get_details(self) -> list:
-        out = []
-        for project in registry.all_projects():
-            out.append({
+        """Recalculado como mucho cada `DETALLES_VIGENCIA_S` o al cambiar la lista. QML lo lee
+        en muchos sitios (la raíz del proyecto, la terminal…) y cada lectura miraba en disco
+        todos los proyectos (`stale`, `indexed_ok`): ~0,25 s al abrir CODE, medido."""
+        ahora = time.monotonic()
+        if self._detalles is None or ahora - self._detalles_en > DETALLES_VIGENCIA_S:
+            self._detalles = [{
                 "name": project.name,
                 "root": project.root,
                 "files": project.files,
@@ -443,8 +465,12 @@ class ProjectsBridge(QObject):
                 "languages": ", ".join(project.languages),
                 "ok": project.indexed_ok,
                 "stale": project.stale,
-            })
-        return out
+            } for project in registry.all_projects()]
+            self._detalles_en = ahora
+        return self._detalles
+
+    def _olvidar_detalles(self) -> None:
+        self._detalles = None
 
     details = Property("QVariantList", _get_details, notify=listChanged)
 
@@ -1911,6 +1937,12 @@ class Bridge(QObject):
     legend = Property("QVariantList", _get_legend, notify=legendChanged)
 
     # ── arranque ────────────────────────────────────────────────────────────
+    def solo_editor(self) -> None:
+        """CODE: su árbol es `projectFiles`, no la lista de ANÁLISIS. Rellenarla al abrir
+        un proyecto calculaba el grafo de dependencias entero con la ventana esperando.
+        Tampoco en un hilo: compite por el GIL con la ventana y CODE entero va más lento."""
+        self.session.changed.disconnect(self._reload_files)
+
     def set_auto_reindex(self, enabled: bool) -> None:
         """Encender o apagar la vigilancia del proyecto abierto (ver
         `ProjectsBridge._watch_tick`). CODE la apaga: la lleva ANÁLISIS."""
@@ -2275,12 +2307,39 @@ class Bridge(QObject):
         indexador de verdad (`core.scan.walker.walk`): la misma poda de
         node_modules/.git/build y compañía, sin inventar una segunda lista
         de descartes que se puede desalinear de la primera."""
-        return self._recordar_arbol(root_path, _filas_carpeta(root_path))
+        filas = _filas_carpeta(root_path)
+        _guardar_arbol_aparte(_local_path(root_path) or root_path, filas)
+        return self._recordar_arbol(root_path, filas)
+
+    # ── el árbol al instante (ver `arbol_cache.py`) ─────────────────────────
+    # Al abrir un proyecto o una carpeta, o al volver a la ventana: lo de la última vez ya,
+    # y el disco en un hilo. Tras crear, renombrar o borrar desde CODE, en cambio, el árbol
+    # se lee exacto (`projectFiles`, `browseFolder`): ahí lo guardado ya no vale.
+    @Slot(result="QVariantList")
+    def projectFilesAlInstante(self) -> list:
+        view = self.session.view
+        if view is None:
+            return []
+        return self._arbol_al_instante("", view.root, self.projectFiles)
+
+    @Slot(str, result="QVariantList")
+    def browseFolderAlInstante(self, root_path: str) -> list:
+        raiz = _local_path(root_path) or Path(root_path)
+        return self._arbol_al_instante(root_path, raiz, lambda: self.browseFolder(root_path))
+
+    def _arbol_al_instante(self, clave: str, raiz: Path, exacto) -> list:
+        guardadas = arbol_cache.leer(raiz)
+        # Sólo para lo que vigila el árbol: el hilo relee esa clave y no otra.
+        if guardadas is None or clave != self._clave_arbol:
+            return exacto()
+        self._recordar_arbol(clave, guardadas)
+        self._releer_arbol()
+        return guardadas
 
     def _recordar_arbol(self, clave: str, filas: list) -> list:
         """Lo recién leído: para la paleta (Ctrl+P) y para no mandar dos veces lo mismo."""
         self._paleta_archivos[clave] = paleta_code.Archivos(f["path"] for f in filas)
-        self._firma_arbol[clave] = hash(tuple(f["path"] for f in filas))
+        self._firma_arbol[clave] = _firma_arbol(filas)
         return filas
 
     # ── el árbol de CODE al día: lo de fuera también se ve (ver `vigia_carpeta`) ──
@@ -2310,6 +2369,9 @@ class Bridge(QObject):
                 filas, ok = (_filas_carpeta(clave) if clave else _filas_proyecto(*indice) if indice else []), True
             except OSError:
                 filas, ok = [], False
+            raiz = _local_path(clave) if clave else (indice[0] if indice else None)
+            if ok and raiz is not None:
+                arbol_cache.guardar(raiz, filas)
             try:
                 self._arbolLeido.emit(clave, filas, ok)
             except RuntimeError:
@@ -2318,7 +2380,7 @@ class Bridge(QObject):
 
     def _al_leer_arbol(self, clave: str, filas: list, ok: bool) -> None:
         self._releyendo = False
-        if ok and clave == self._clave_arbol and hash(tuple(f["path"] for f in filas)) != self._firma_arbol.get(clave):
+        if ok and clave == self._clave_arbol and _firma_arbol(filas) != self._firma_arbol.get(clave):
             self.arbolCambiado.emit(clave, self._recordar_arbol(clave, filas))
         if self._otra_vez:
             self._otra_vez = False
@@ -2908,8 +2970,9 @@ class Bridge(QObject):
         view = self.session.view
         if view is None:
             return []
-        return self._recordar_arbol("", _filas_proyecto(view.root, [(r.path, r.name, r.folder, r.role, r.lang)
-                                                                     for r in view.files]))
+        filas = _filas_proyecto(view.root, [(r.path, r.name, r.folder, r.role, r.lang) for r in view.files])
+        _guardar_arbol_aparte(view.root, filas)
+        return self._recordar_arbol("", filas)
 
     @Slot(str, result=str)
     def languageIcon(self, lang: str) -> str:

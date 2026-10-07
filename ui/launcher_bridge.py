@@ -25,7 +25,7 @@ from ..db import archivo as db_archivo
 from ..db import recientes as db_recientes
 from ..r import recientes as r_recientes
 from . import archivos_proyecto as archivos
-from . import ipc, logs
+from . import inicio_windows, ipc, logs, reservas
 from .bridge import _load_launcher_prefs, _local_path, _save_launcher_prefs
 
 #: Las apps que abre el launcher, en el orden de sus pestañas (ver `apps.py`).
@@ -37,12 +37,20 @@ PREF_DEFAULTS = {
     "autoUpdate": "true",
     "backgroundDownload": "true",
     "selectedApp": "code",
-    "codeAlInstante": "true",       # CODE preparado de fondo (ver `ipc.RESERVA`)
+    "codeAlInstante": "true",       # apps preparadas de fondo (ver `reservas.py`); el nombre es de cuando sólo era CODE
     "minimizarAlAbrirArchivo": "true",
 }
 
 #: Si una app no dice «lista» en este tiempo, se deja de esperar.
 LAUNCH_TIMEOUT_S = 40
+#: Entre arrancar una reserva y la siguiente: que no compitan entre sí ni con el launcher.
+RESERVA_ESPACIO_S = 8
+#: Una reserva de la misma app no se vuelve a arrancar antes (si murió, algo le pasa).
+RESERVA_REINTENTO_S = 45
+#: El encargo con que Windows arranca CODE al iniciar sesión (ver «CODE listo al encender el equipo»).
+RESERVA_PERSISTENTE = {"cmd": "reserva", "persistente": True}
+#: Tras abrir una app, las reservas esperan: la recién abierta tiene el equipo para ella.
+RESERVA_TRAS_ABRIR_S = 30
 
 
 class LauncherBridge(QObject):
@@ -62,7 +70,10 @@ class LauncherBridge(QObject):
         #: Proyectos sin carpeta ya buscados en esta sesión (nombre, ruta): una vez cada uno.
         self._buscadas: set[tuple[str, str]] = set()
         self._inicio = time.monotonic()
+        #: Cuándo se arrancó por última vez la reserva de cada app, y cualquiera.
+        self._reserva_arrancada: dict[str, float] = {}
         self._ultima_reserva = -1e9
+        self._ultima_apertura = -1e9
         self._poll = QTimer(self)
         self._poll.setInterval(1500)
         self._poll.timeout.connect(self.refreshRunning)
@@ -95,19 +106,42 @@ class LauncherBridge(QObject):
                     self.notice.emit(f"{_label(role)} no llegó a abrirse. Mira los registros.")
         if changed:
             self.appsChanged.emit()
-        self._mantener_reserva()
+        self._mantener_reservas()
 
-    def _mantener_reserva(self) -> None:
-        """Con el launcher abierto y CODE cerrado, deja un CODE preparado de
-        fondo: abrir un archivo pasa de ~5 s a lo que tarda en enseñarse."""
+    def _mantener_reservas(self) -> None:
+        """Con el launcher abierto, cada app cerrada que quepa en memoria queda
+        preparada de fondo: abrirla pasa de segundos a enseñar una ventana.
+        Arranca una cada vez y suelta las que sobren si la RAM se acaba."""
         if os.environ.get("CHIMERA_SIN_RESERVA") or self.pref("codeAlInstante") != "true":
             return
         ahora = time.monotonic()
-        if (self._running["code"] or "code" in self._launching or ahora - self._inicio < 3
-                or ahora - self._ultima_reserva < 45 or ipc.is_running(ipc.RESERVA)):
+        activas = {rol for rol in APPS if ipc.is_running(ipc.RESERVAS[rol])}
+        disponible, total = reservas.memoria()
+        if total <= 0:
             return
-        self._ultima_reserva = ahora
-        ipc.launch("code", {"cmd": "reserva"})
+        elegidas = reservas.planear(self._prioridad_reservas(), disponible, total, activas)
+        listas = {rol for rol in activas if ipc.reserva_lista(rol)}
+        # A medio montar no escucha: se suelta en la vuelta siguiente, ya montada.
+        for rol in listas - set(elegidas):
+            ipc.deliver(ipc.RESERVAS[rol], {"cmd": "quit"})
+        # Una a la vez, y nunca justo después de abrir algo: montar una reserva es
+        # disco y CPU que en ese momento necesita la app que se acaba de abrir.
+        if (activas - listas or ahora - self._inicio < 3 or ahora - self._ultima_reserva < RESERVA_ESPACIO_S
+                or ahora - self._ultima_apertura < RESERVA_TRAS_ABRIR_S):
+            return
+        for rol in elegidas:
+            if (rol in activas or self._running[rol] or rol in self._launching
+                    or ahora - self._reserva_arrancada.get(rol, -1e9) < RESERVA_REINTENTO_S):
+                continue
+            self._ultima_reserva = self._reserva_arrancada[rol] = ahora
+            ipc.launch(rol, {"cmd": "reserva"})
+            return
+
+    def _prioridad_reservas(self) -> list[str]:
+        """La app elegida en el inicio primero (la que se va a abrir), luego CODE
+        y el resto en el orden de sus pestañas. Las abiertas no necesitan reserva."""
+        orden = [self.pref("selectedApp"), "code", *APPS]
+        return [rol for rol in dict.fromkeys(orden) if rol in APPS and not self._running[rol]]
 
     @Slot(str, "QVariantMap", result=bool)
     def open(self, role: str, message: dict) -> bool:
@@ -115,11 +149,13 @@ class LauncherBridge(QObject):
         if role not in APPS:
             return False
         message = dict(message) if message else {"cmd": "focus"}
+        self._ultima_apertura = time.monotonic()
         alive = ipc.is_running(role)
         if ipc.deliver(role, message):
             self.markReady(role)
             return True
-        if role == "code" and not alive and ipc.deliver(ipc.RESERVA, message):
+        if not alive and ipc.deliver_a_reserva(role, message):
+            # Se ve en cuanto despierta; el «lista» llega por `ready`.
             self._launching[role] = time.monotonic()
             self.appsChanged.emit()
             return True
@@ -145,8 +181,14 @@ class LauncherBridge(QObject):
         """Pide a las apps abiertas que se cierren (CODE pregunta si hay cambios
         sin guardar). Devuelve los que estaban abiertos."""
         asked = [role for role in APPS if ipc.deliver(role, {"cmd": "quit"})]
-        ipc.deliver(ipc.RESERVA, {"cmd": "quit"})
+        self._soltar_reservas()
         return asked
+
+    @staticmethod
+    def _soltar_reservas() -> None:
+        for reserva in ipc.RESERVAS.values():
+            if ipc.is_running(reserva):
+                ipc.deliver(reserva, {"cmd": "quit"})
 
     @Slot(result=bool)
     def anyAppRunning(self) -> bool:
@@ -219,6 +261,22 @@ class LauncherBridge(QObject):
         path = _local_path(url)
         return str(path) if path is not None else ""
 
+    # ── CODE con Windows (ver `AnfitrionCode.persistente`) ──────────────────
+    @Slot(result=bool)
+    def codeConWindows(self) -> bool:
+        return inicio_windows.leer() is not None
+
+    @Slot(bool)
+    def ponerCodeConWindows(self, encender: bool) -> None:
+        """Al encender: una reserva de CODE persistente al iniciar sesión (y una ya, si no
+        la hay). Al apagar se quita la entrada; la reserva de ahora se queda hasta que se cierre."""
+        programa, args = ipc.launch_command("code", RESERVA_PERSISTENTE)
+        if not inicio_windows.poner(subprocess.list2cmdline([programa, *args]) if encender else None):
+            self.notice.emit("Windows no dejó cambiar el inicio de sesión.")
+            return
+        if encender and not ipc.is_running("code") and not ipc.is_running(ipc.RESERVA):
+            ipc.launch("code", RESERVA_PERSISTENTE)
+
     # ── preferencias ────────────────────────────────────────────────────────
     @Slot(str, result=str)
     def pref(self, key: str) -> str:
@@ -235,7 +293,7 @@ class LauncherBridge(QObject):
         except OSError:
             return
         if key == "codeAlInstante" and value != "true":
-            ipc.deliver(ipc.RESERVA, {"cmd": "quit"})
+            self._soltar_reservas()
         self.prefsChanged.emit()
 
     # ── un proyecto por dentro (ver `archivos_proyecto.py`) ─────────────────

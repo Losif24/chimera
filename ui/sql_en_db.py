@@ -11,11 +11,17 @@ from __future__ import annotations
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from ..db import destinos
 from . import ipc
 
 QML_IMPORT_NAME = "chimera"
 QML_IMPORT_MAJOR_VERSION = 1
+
+
+def _destinos():
+    """`db.destinos` trae las conexiones de DB enteras (urllib incluido: ~90 ms medidos al
+    abrir CODE): se importa con el primer .sql, no al arrancar."""
+    from ..db import destinos
+    return destinos
 
 
 @QmlElement
@@ -32,15 +38,15 @@ class SqlEnDb(QObject):
     @Slot(str, str, result="QVariantList")
     def destinos(self, ruta: str, raiz: str) -> list:
         """Las bases posibles para ese .sql (`raiz`: la carpeta del proyecto abierto)."""
-        return destinos.listar(ruta, raiz)
+        return _destinos().listar(ruta, raiz)
 
     @Slot(str, result="QVariantMap")
     def elegido(self, ruta: str) -> dict:
-        return destinos.elegido(ruta) if ruta else {}
+        return _destinos().elegido(ruta) if ruta else {}
 
     @Slot(str, "QVariantMap", result="QVariantMap")
     def elegir(self, ruta: str, destino: dict) -> dict:
-        elegido = destinos.recordar(ruta, dict(destino))
+        elegido = _destinos().recordar(ruta, dict(destino))
         self._revision += 1
         self.cambiado.emit()
         return elegido
@@ -50,4 +56,4 @@ class SqlEnDb(QObject):
                  modo: str) -> bool:
         """A DB (la abre si no lo estaba). `modo`: «actual» (la sentencia del cursor) o «todo»
         (lo elegido o, sin nada elegido, el archivo entero)."""
-        return ipc.send("db", destinos.mensaje(ruta, dict(destino), texto, cursor, desde, hasta, modo))
+        return ipc.send("db", _destinos().mensaje(ruta, dict(destino), texto, cursor, desde, hasta, modo))

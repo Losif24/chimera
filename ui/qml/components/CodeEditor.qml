@@ -42,6 +42,24 @@ VentanaSinMarco {
         root.requestActivate();
     }
 
+    // `trabajo()` con el bucle de eventos libre un par de fotogramas: la ventana
+    // ya se pintó y lo que tarda no retrasa lo primero que se ve. Con un
+    // temporizador y no `frameSwapped`, que llega desde el hilo de render.
+    property var _trasFotograma: []
+    function trasPrimerFotograma(trabajo) {
+        root._trasFotograma.push(trabajo);
+        if (!trasFotogramaTimer.running) trasFotogramaTimer.start();
+    }
+    Timer {
+        id: trasFotogramaTimer
+        interval: 40
+        onTriggered: {
+            var pendientes = root._trasFotograma;
+            root._trasFotograma = [];
+            for (var i = 0; i < pendientes.length; i++) pendientes[i]();
+        }
+    }
+
     // ── qué archivos hay abiertos y cuál se ve ─────────────────────────────
     // `ListModel`, no un array de JS a secas: cerrar la pestaña 2 de 5 tiene
     // que destruir SÓLO el `EditorPane` de esa pestaña y dejar los otros
@@ -58,16 +76,10 @@ VentanaSinMarco {
         if (!root.active) return;
         var pane = root._activePane();
         if (pane) pane.checkDisk();
-        arbolTimer.restart();
     }
-    //: El árbol se relee al volver a la ventana (algo pudo crearse fuera), no en cada archivo
-    //: abierto como antes (0,2 s cada vez en un proyecto grande), y como mucho cada 8 s.
+    //: Cuándo se leyó el árbol. Lo de fuera lo trae el vigía (`vigia_carpeta.py`) al momento:
+    //: releer al volver a la ventana era un recorrido del disco más compitiendo con ella.
     property real _arbolLeido: 0
-    Timer {
-        id: arbolTimer
-        interval: 400
-        onTriggered: if (Date.now() - root._arbolLeido > 8000 && !root._nothingOpen) sidebar.reload()
-    }
 
     ListModel { id: openTabsModel }
     property int currentIndex: -1
@@ -299,12 +311,6 @@ VentanaSinMarco {
                  : asa.SplitHandle.hovered ? theme.border_strong : theme.border
             Behavior on color { ColorAnimation { duration: theme.fast } }
         }
-    }
-
-    //: Entrada de los menús de la barra de título; `hint` es el atajo que se
-    //: escribe a la derecha (ver `ThemedMenu`).
-    component MenuAction: Action {
-        property string hint: ""
     }
 
     // ── espacio de trabajo: paneles sueltos, BUSCAR, modo mini y enfoque ─────
@@ -675,7 +681,7 @@ VentanaSinMarco {
     function _panelesAbiertos() {
         var limpios = [], sucios = [];
         for (var i = 0; i < openTabsModel.count; i++) {
-            var pane = editorRepeater.itemAt(i);
+            var pane = root._pane(i);
             if (!pane || pane.untitled) continue;
             (pane.dirty ? sucios : limpios).push(pane);
         }
@@ -725,7 +731,7 @@ VentanaSinMarco {
         onPausado: root._alPausar()
         onTerminado: root._alTerminar()
         onPreparado: function(datos) {
-            terminalDock.runProgram("py:" + root._clave(root._ejecutando), datos.argv, datos.cwd,
+            root._terminal().runProgram("py:" + root._clave(root._ejecutando), datos.argv, datos.cwd,
                                     root._ejecutando.replace(/\\/g, "/").split("/").pop());
             root.terminalOpen = true;
         }
@@ -737,7 +743,8 @@ VentanaSinMarco {
     property alias depurador: depuracion
     //: BUSCAR, para las pruebas (su id vive dentro de la columna).
     property alias buscador: buscarPanel
-    property alias paleta: paletaCode
+    //: La paleta (Ctrl+P), creada al abrirla por primera vez (ver `Perezoso`).
+    readonly property var paleta: paletaCode.objeto
     property alias arbol: sidebar
     //: {clave de ruta: {ruta, lineas}}: los puntos de parada de cada archivo.
     property var puntos: ({})
@@ -826,7 +833,7 @@ VentanaSinMarco {
     function ejecutarRuta(ruta, modo) {
         // Lo que se ejecuta es el disco: primero se guarda lo que haya abierto sin guardar.
         for (var i = 0; i < openTabsModel.count; i++) {
-            var pane = editorRepeater.itemAt(i);
+            var pane = root._pane(i);
             if (pane && !pane.untitled && pane.dirty && root._clave(pane.diskPath) === root._clave(ruta)) {
                 var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
                 if (escrito.ok) { pane.dirty = false; pane.diskStamp = escrito.stamp || ""; }
@@ -849,7 +856,7 @@ VentanaSinMarco {
         if (!orden.argv) return;
         root._instalando = {ruta: root._ejecutando, modo: depuracion.modo || "depurar"};
         depuracion.olvidar();
-        terminalDock.runProgram("pip:" + root._clave(root._ejecutando), orden.argv, orden.cwd, orden.texto);
+        root._terminal().runProgram("pip:" + root._clave(root._ejecutando), orden.argv, orden.cwd, orden.texto);
         root.terminalOpen = true;
     }
     function _alTerminarPrograma(clave, codigo) {
@@ -927,7 +934,7 @@ VentanaSinMarco {
     function elegirBaseSql(luego) {
         var pane = root._activePane();
         if (!pane || pane.untitled) return;
-        destinoSqlPopup.abrir(pane.diskPath,
+        destinoSqlPopup.cargar().abrir(pane.diskPath,
                               sqlEnDb.destinos(pane.diskPath, root._nothingOpen ? "" : root._openFolderPath()),
                               root._destinoSql.clave || "", luego || "");
     }
@@ -949,9 +956,10 @@ VentanaSinMarco {
     function ejecutarProyecto() { root._lanzarTarea("ejecutar"); }
     function configurarTareas(pedido) {
         if (root._nothingOpen) { root.flash("Abre un proyecto o una carpeta primero"); return; }
-        tareasPopup.atajos = {compilar: root.textoAtajo("proyecto.compilar"),
-                              ejecutar: root.textoAtajo("proyecto.ejecutar")};
-        tareasPopup.abrir(root._openFolderPath(), pedido || "");
+        var tareas = tareasPopup.cargar();
+        tareas.atajos = {compilar: root.textoAtajo("proyecto.compilar"),
+                         ejecutar: root.textoAtajo("proyecto.ejecutar")};
+        tareas.abrir(root._openFolderPath(), pedido || "");
     }
     function _lanzarTarea(accion) {
         if (root._nothingOpen) { root.flash("Abre un proyecto o una carpeta primero"); return; }
@@ -959,7 +967,7 @@ VentanaSinMarco {
         if (tarea.error) { root.configurarTareas(accion); return; }
         // Se compila lo del disco: antes, lo abierto con cambios se guarda (como Visual Studio).
         for (var i = 0; i < openTabsModel.count; i++) {
-            var pane = editorRepeater.itemAt(i);
+            var pane = root._pane(i);
             if (pane && !pane.untitled && pane.dirty) {
                 var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
                 if (escrito.ok) { pane.dirty = false; pane.diskStamp = escrito.stamp || ""; }
@@ -969,13 +977,13 @@ VentanaSinMarco {
         var inicio = Object.assign({}, root._tareaInicio);
         inicio[clave] = Date.now();
         root._tareaInicio = inicio;
-        terminalDock.runProgram(clave, tarea.argv, tarea.cwd, accion === "compilar" ? "Compilar" : "Ejecutar");
+        root._terminal().runProgram(clave, tarea.argv, tarea.cwd, accion === "compilar" ? "Compilar" : "Ejecutar");
         root.terminalOpen = true;
     }
     function _alTerminarTarea(clave, codigo) {
         var accion = clave.substring("tarea:".length);
         var segundos = ((Date.now() - (root._tareaInicio[clave] || Date.now())) / 1000).toFixed(1);
-        var errores = app.erroresDeCompilacion(terminalDock.textoDe(clave, 6000), root._openFolderPath());
+        var errores = app.erroresDeCompilacion(root._terminal().textoDe(clave, 6000), root._openFolderPath());
         var nErrores = errores.filter(function(e) { return e.tipo === "error"; }).length;
         var nAvisos = errores.length - nErrores;
         if (codigo === 0) {
@@ -1019,7 +1027,7 @@ VentanaSinMarco {
     function detenerPython() {
         if (depuracion.estado === "preparando" || depuracion.estado === "faltan") { depuracion.olvidar(); return; }
         if (!root.depurando) return;
-        terminalDock.stopProgram("py:" + root._clave(root._ejecutando));
+        if (terminalCarga.item) terminalCarga.item.stopProgram("py:" + root._clave(root._ejecutando));
         depuracion.procesoTerminado(-1);
     }
     function reiniciarPython() {
@@ -1051,8 +1059,7 @@ VentanaSinMarco {
         if (!ruta || !linea) return;
         var indice = -1;
         for (var i = 0; i < openTabsModel.count; i++) {
-            var pane = editorRepeater.itemAt(i);
-            if (pane && root._clave(pane.diskPath) === root._clave(ruta)) { indice = i; break; }
+            if (!openTabsModel.get(i).untitled && root._clave(root._rutaDePestana(i)) === root._clave(ruta)) { indice = i; break; }
         }
         if (indice < 0) root.openFile(root._pathForTab(ruta));
         else root.currentIndex = indice;
@@ -1101,18 +1108,18 @@ VentanaSinMarco {
     //: Dónde estaba la vista al abrir la paleta: moverse por «@» o «:» la enseña, Esc vuelve.
     property var _vistaPaleta: null
     function abrirPaleta(prefijo) {
-        if (sidebar._all.length === 0) sidebar.reload();
+        if (sidebar._all.length === 0) sidebar.reload(true);
         var pane = root._paneEditable();
         root._vistaPaleta = pane ? {pane: pane, y: pane.vistaY()} : null;
         root.requestActivate();                 // desde una ventana suelta: el teclado, aquí
-        paletaCode.abrir(prefijo);
+        paletaCode.cargar().abrir(prefijo);
     }
     function _filasPaleta(texto) {
         var t = texto.replace(/^\s+/, "");
         if (t.charAt(0) === "#") {
             var q = t.slice(1).trim();
             root._pedidoPaleta = q && root._raizBusqueda ? motorCodigo.buscar(root._raizBusqueda, q, "nombres", {}) : 0;
-            if (q && root._raizBusqueda) return paletaCode.filas;     // se queda lo de antes hasta que llegue
+            if (q && root._raizBusqueda) return paletaCode.objeto.filas;     // se queda lo de antes hasta que llegue
             return [{tipo: "aviso", texto: root._raizBusqueda ? "Escribe un nombre: función, clase, variable…"
                                                               : "Abre una carpeta para buscar en todo el proyecto",
                      clave: "", detalle: "", pista: "", marcas: []}];
@@ -1131,7 +1138,8 @@ VentanaSinMarco {
         });
     }
     function _filasDelMotor(datos) {
-        if (!paletaCode.opened || paletaCode.texto.replace(/^\s+/, "").charAt(0) !== "#") return;
+        var paleta = paletaCode.objeto;
+        if (!paleta || !paleta.opened || paleta.texto.replace(/^\s+/, "").charAt(0) !== "#") return;
         var filas = [], src = datos.filas || [];
         for (var i = 0; i < src.length && filas.length < 50; i++) {
             var f = src[i];
@@ -1146,8 +1154,8 @@ VentanaSinMarco {
         if (!filas.length)
             filas.push({tipo: "aviso", texto: "Nada con ese nombre en el proyecto", clave: "", detalle: "",
                         pista: "", marcas: []});
-        paletaCode.filas = filas;
-        paletaCode.actual = 0;
+        paleta.filas = filas;
+        paleta.actual = 0;
     }
     function _elegidoPaleta(fila) {
         switch (fila.tipo) {
@@ -1187,7 +1195,8 @@ VentanaSinMarco {
             sidebar._all = filas;
             root._arbolLeido = Date.now();
             prepararTimer.restart();
-            if (paletaCode.opened && paletaCode.texto.charAt(0) !== "#") paletaCode.buscar();
+            var paleta = paletaCode.objeto;
+            if (paleta && paleta.opened && paleta.texto.charAt(0) !== "#") paleta.buscar();
         }
         //: Lo escrito por fuera en un archivo abierto: sin cambios propios se recarga ya (ver `checkDisk`).
         function onArchivosTocados(rutas) {
@@ -1195,7 +1204,7 @@ VentanaSinMarco {
             for (var k = 0; k < rutas.length; k++) tocadas[rutas[k].toLowerCase()] = true;
             for (var i = 0; i < openTabsModel.count; i++) {
                 if (openTabsModel.get(i).untitled || !tocadas[root._rutaDePestana(i).toLowerCase()]) continue;
-                var pane = editorRepeater.itemAt(i);
+                var pane = root._pane(i);
                 if (pane) pane.checkDisk();
             }
         }
@@ -1219,7 +1228,7 @@ VentanaSinMarco {
                       + (sucias ? (sucias === 1 ? "Tiene cambios sin guardar: se perderán. "
                                                 : sucias + " pestañas tienen cambios sin guardar: se perderán. ") : "")
                       + "Se puede recuperar desde la Papelera.";
-        confirmarCode.preguntar("ENVIAR A LA PAPELERA",
+        confirmarCode.cargar().preguntar("ENVIAR A LA PAPELERA",
                                 "¿Mandar <b>" + nombre + "</b> a la Papelera de Windows?",
                                 detalle, "A la Papelera", "trash", function() {
             var r = app.trashPath(absoluta);
@@ -1640,7 +1649,7 @@ VentanaSinMarco {
         case "menu.esquema": root.outlineOpen = !root.outlineOpen; break;
         case "menu.minimapa": root.minimapOpen = !root.minimapOpen; break;
         case "menu.apariencia": colorsDialog.open(); break;
-        case "menu.atajos": atajosDialog.abrir(); break;
+        case "menu.atajos": atajosDialog.cargar().abrir(); break;
         case "menu.comandosTerminal": manageCommandsDialog.reload(); manageCommandsDialog.open(); break;
         case "menu.carpetaDatos": app.openDataFolder(); break;
         case "menu.launcher": root.returnToLauncher(); break;
@@ -1676,7 +1685,28 @@ VentanaSinMarco {
     // y no un array propio: el `Repeater` ya sabe qué instancia corresponde
     // a cada fila del `ListModel`, aunque se hayan cerrado pestañas por en
     // medio.
-    function _activePane() { return editorRepeater.itemAt(root.currentIndex); }
+    function _activePane() { return root._pane(root.currentIndex); }
+    //: El editor de la pestaña `i`; null si es de la sesión y aún no se ha mirado (ver `cargaPestana`).
+    function _pane(i) {
+        var carga = editorRepeater.itemAt(i);
+        return carga ? carga.item : null;
+    }
+    //: Cursor y vista de las pestañas restauradas cuyo editor aún no existe: se le ponen al
+    //: crearse y, mientras, son las que se guardan con la sesión.
+    property var _estadosSinVer: ({})
+    //: Tras restaurar, el editor de las pestañas a la vista (las demás, al mirarlas).
+    function _crearVisibles() {
+        for (var i = 0; i < openTabsModel.count; i++) {
+            var carga = editorRepeater.itemAt(i);
+            if (carga && carga._aLaVista && !carga._vista) { carga._asentado = false; carga._vista = true; }
+        }
+    }
+    function _alCrearPane(pane, ruta) {
+        var estado = root._estadosSinVer[ruta];
+        if (!estado) return;
+        delete root._estadosSinVer[ruta];
+        pane.ponerEstadoSesion(estado);
+    }
 
     // ── abrir, cerrar, guardar ───────────────────────────────────────────
     // El botón CODE de la barra de arriba: el editor sobre una carpeta
@@ -1684,14 +1714,28 @@ VentanaSinMarco {
     // el árbol lateral —las pestañas que ya hubiera abiertas se quedan tal
     // cual, no hay motivo para cerrarlas de golpe—.
     function openStandalone(folderUrl) {
+        // La raíz de un proyecto de la biblioteca se abre COMO ese proyecto: sus pestañas son
+        // las de «project:nombre», y como carpeta suelta salía vacía («… está abierta») aunque
+        // la última vez se dejara un archivo abierto (`ch-code`, «Abrir con», recientes).
+        var proyecto = root.proyectoDeRaiz(folderUrl);
+        if (proyecto && (app.projects.current === proyecto || app.projects.open(proyecto))) {
+            root.openCurrentProject();
+            return;
+        }
         root.standalone = true;
         // Ruta normal desde ya, no la URL cruda: browseFolder() la acepta
         // tal cual, pero la terminal la usa directo como directorio de
         // arranque, y ahí una `file:///` no vale.
         root.standaloneRoot = app.localPath(folderUrl);
         root._rememberSession();
-        sidebar.reload();
+        sidebar.reload(true);
         root._present();
+    }
+
+    //: El proyecto de la biblioteca cuya raíz es justo esta carpeta ("" si ninguno).
+    function proyectoDeRaiz(folderUrl) {
+        var hallado = app.projects.projectForPath(app.localPath(folderUrl));
+        return hallado.name && !hallado.rel ? hallado.name : "";
     }
 
     // Con qué se está en CODE —proyecto registrado o carpeta suelta—, para
@@ -1771,8 +1815,9 @@ VentanaSinMarco {
             if (openTabsModel.get(i).untitled) continue;
             var ruta = root._rutaDePestana(i);
             if (ruta.toLowerCase().indexOf(raiz + "/") !== 0) continue;
-            var pane = editorRepeater.itemAt(i);
-            var e = pane ? pane.estadoSesion() : {linea: 1, col: 1, arriba: 1};
+            var pane = root._pane(i);
+            var e = pane ? pane.estadoSesion()
+                         : (root._estadosSinVer[openTabsModel.get(i).path] || {linea: 1, col: 1, arriba: 1});
             nuevo[i] = pestanas.length;
             pestanas.push({ruta: ruta, grupo: root._grupoDe(i), linea: e.linea, col: e.col, arriba: e.arriba});
         }
@@ -1808,11 +1853,13 @@ VentanaSinMarco {
         root._normalizarGrupos();
         if (vacia) root.currentIndex = indices[sesion.activa >= 0 ? sesion.activa : 0];
         root._restaurando = false;
+        root._crearVisibles();
         // Los paneles nacen al final de este ciclo (ver `openFile`).
         Qt.callLater(function() {
             for (var j = 0; j < pendientes.length; j++) {
-                var pane = editorRepeater.itemAt(pendientes[j].indice);
+                var pane = root._pane(pendientes[j].indice);
                 if (pane) pane.ponerEstadoSesion(pendientes[j].estado);
+                else root._estadosSinVer[openTabsModel.get(pendientes[j].indice).path] = pendientes[j].estado;
             }
             if (vacia) root._enfocarActiva();
         });
@@ -1835,7 +1882,7 @@ VentanaSinMarco {
         if (last.kind === "folder" && app.folderExists(last.value)) {
             root.standalone = true;
             root.standaloneRoot = last.value;
-            sidebar.reload();
+            sidebar.reload(true);
             root._present();
             return;
         }
@@ -1853,8 +1900,43 @@ VentanaSinMarco {
     function openCurrentProject() {
         root.standalone = false;
         root._rememberSession();
-        sidebar.reload();
+        sidebar.reload(true);
         root._present();
+    }
+
+    //: La reserva, oculta: el árbol y las pestañas del proyecto ya abierto (la que se ve,
+    //: leída), sin enseñar ni recordar nada. Volver a él es enseñar la ventana.
+    function prepararReserva() {
+        root.standalone = false;
+        sidebar.reload(true);
+        root.restaurarSesion();
+        root.cargarMenus();
+        root.precompilarLuego();
+    }
+    //: La barra de menús (`menusCarga`), ya con la ventana a la vista. De una vez y no repartida
+    //: entre fotogramas: los `Repeater` de un menú creados así salen desordenados (Qt avisa
+    //: «Cannot stack … before …»). En la reserva ya está hecha antes de enseñarse.
+    function cargarMenus() {
+        menusCarga.active = true;
+    }
+
+    //: Los diálogos que se dejaron para el primer uso, compilados ya de fondo (hilo de carga
+    //: de Qt): la ventana no los espera al abrir y ellos no se hacen esperar al pedirlos.
+    function precompilarDiferidos() {
+        var diferidos = [paletaCode, confirmarCode, atajosDialog, destinoSqlPopup, tareasPopup];
+        for (var i = 0; i < diferidos.length; i++) diferidos[i].precompilar();
+    }
+    Timer { id: precompilarTimer; interval: 1500; onTriggered: root.precompilarDiferidos() }
+    function precompilarLuego() { precompilarTimer.restart(); }
+
+    //: Si el encargo es otra cosa, esas pestañas (sin tocar) se cierran antes de atenderlo:
+    //: una ventana recién abierta no mezcla las de dos proyectos.
+    function soltarReserva() {
+        if (!root.claveSesion) return;
+        var todas = [];
+        for (var i = openTabsModel.count - 1; i >= 0; i--) todas.push(i);
+        root.claveSesion = "";
+        root._doCloseTabs(todas);
     }
 
     // Cambiar a otro proyecto YA registrado, sin volver a ANÁLISIS —el
@@ -1949,7 +2031,7 @@ VentanaSinMarco {
     property int _reindexados: 0
     Connections {
         target: app.projects
-        function onSilentlyReindexed() { root._reindexados++; sidebar.reload(); root._pedirSimbolos(); }
+        function onSilentlyReindexed() { root._reindexados++; sidebar.reload(true); root._pedirSimbolos(); }
         function onIndexed() { root._reindexados++; }
         function onOpened() { root._reindexados++; }
     }
@@ -1978,7 +2060,7 @@ VentanaSinMarco {
     // Se añade ANTES de abrir el panel: al abrirse, el panel crea una por su
     // cuenta si no hay ninguna, y saldrían dos.
     function newTerminal(folder) {
-        terminalDock.newTerminal(folder);
+        root._terminal().newTerminal(folder);
         root.terminalOpen = true;
     }
 
@@ -2016,7 +2098,7 @@ VentanaSinMarco {
     // En la terminal activa: con varias abiertas, la que se tocó la última.
     function runQuickCommand(command) {
         root.terminalOpen = true;
-        terminalDock.runCommandIn(command, terminalDock.cwd);
+        var terminal = root._terminal(); terminal.runCommandIn(command, terminal.cwd);
     }
 
     //: Por la ruta en DISCO: la misma ruta relativa en dos proyectos son dos archivos, y un
@@ -2123,7 +2205,7 @@ VentanaSinMarco {
     function _reloadIfOpen(filePath) {
         var idx = root._tabIndexFor(filePath);
         if (idx < 0) return;
-        var pane = editorRepeater.itemAt(idx);
+        var pane = root._pane(idx);
         if (pane) pane.reload();
     }
 
@@ -2153,7 +2235,7 @@ VentanaSinMarco {
         // nadie más refresca por su cuenta: sin esto, abrir el editor por
         // primera vez lo dejaba vacío. Sólo si está vacío: re-recorrer la
         // carpeta en CADA archivo abierto costaba ~0,2 s en un proyecto grande.
-        if (sidebar._all.length === 0) sidebar.reload();
+        if (sidebar._all.length === 0) sidebar.reload(true);
         // Maximizada de fábrica, pedido tal cual: `_present()` le da el tamaño
         // ANTES de mostrarla, sin parpadeo del tamaño pequeño de por medio.
         root._present();
@@ -2183,7 +2265,7 @@ VentanaSinMarco {
         for (var k = 0; k < indices.length; k++) {
             var i = indices[k];
             if (i < 0 || i >= openTabsModel.count || !openTabsModel.get(i).dirty) continue;
-            var pane = editorRepeater.itemAt(i);
+            var pane = root._pane(i);
             if (!pane || pane.esImagen || pane.loadError) continue;
             // Sin leer, nadie ha podido escribir en ella (y guardarla dejaría el archivo vacío).
             var igual = !pane._leida
@@ -2239,7 +2321,7 @@ VentanaSinMarco {
     function _guardarYCerrar(lista) {
         var cerrar = [], quedan = 0;
         for (var k = 0; k < lista.length; k++) {
-            var pane = editorRepeater.itemAt(lista[k]);
+            var pane = root._pane(lista[k]);
             if (pane && pane.dirty) {
                 if (pane.untitled) { quedan++; continue; }
                 var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
@@ -2371,7 +2453,7 @@ VentanaSinMarco {
 
     function saveAs(index) {
         if (index === undefined) index = root.currentIndex;
-        var pane = editorRepeater.itemAt(index);
+        var pane = root._pane(index);
         if (!pane || pane.esImagen) return;
         var folder = pane.untitled ? root._openFolderPath()
             : pane.diskPath.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
@@ -2383,7 +2465,7 @@ VentanaSinMarco {
     }
 
     function _saveAsTo(index, absolutePath) {
-        var pane = editorRepeater.itemAt(index);
+        var pane = root._pane(index);
         if (!pane || !absolutePath) return;
         if (pane.cargando) { root.flash("Termina de abrirse en un momento: guárdalo entonces"); return; }
         pane.asegurarLeida();               // una restaurada sin mirar aún guardaría un archivo vacío
@@ -2407,7 +2489,7 @@ VentanaSinMarco {
     function saveAll() {
         var saved = 0, pending = 0;
         for (var i = 0; i < openTabsModel.count; i++) {
-            var pane = editorRepeater.itemAt(i);
+            var pane = root._pane(i);
             if (!pane || !pane.dirty) continue;
             if (pane.untitled) { pending++; continue; }
             var result = app.writeFile(pane.diskPath, pane.text, pane.newline);
@@ -2533,13 +2615,19 @@ VentanaSinMarco {
         // cierra el programa entero. La consola es un proceso de verdad
         // aparte: si no se avisa aquí mismo, al cerrar el editor se queda
         // una `cmd.exe` huérfana corriendo de fondo indefinidamente.
-        terminalDock.closeAll();
+        if (terminalCarga.item) terminalCarga.item.closeAll();
         // Y se cierra el panel con ella: si se queda «abierto» de nombre
         // con el proceso ya muerto, la próxima vez que se abra el editor
         // se ve una terminal muerta en vez de volver a arrancar sola.
         root.terminalOpen = false;
         root.closed();
         if (root._quitAfterClose) ipc.cerrarTodas();
+    }
+
+    //: La terminal, creada ahora si aún no lo estaba (ver `terminalCarga`).
+    function _terminal() {
+        terminalCarga.active = true;
+        return terminalCarga.item;
     }
 
     function _projectRoot() {
@@ -2571,7 +2659,7 @@ VentanaSinMarco {
         var th = root._terminalDentro ? 260 : 0;
         huecoTerminal.SplitView.minimumHeight = th;
         huecoTerminal.SplitView.maximumHeight = th;
-        if (root.terminalOpen) terminalDock.ensureOne();
+        if (root.terminalOpen) root._terminal().ensureOne();
         var rh = root._resultadosDentro ? 220 : 0;
         huecoResultados.SplitView.minimumHeight = rh;
         huecoResultados.SplitView.maximumHeight = rh;
@@ -2586,7 +2674,7 @@ VentanaSinMarco {
         if (root.modoMini && root.terminalOpen && !root.suelto("terminal")) root.soltarPanel("terminal");
         _syncPanelWidths();
         if (root.terminalOpen) {
-            terminalDock.focusInput();
+            root._terminal().focusInput();
             if (root.suelto("terminal")) Qt.callLater(function() { ventanaTerminal.requestActivate(); });
         }
     }
@@ -2655,585 +2743,13 @@ VentanaSinMarco {
                     mipmap: true
                 }
 
-                BarraMenus {
-                    id: titleMenus
+                // La barra de menús va en `MenusCode.qml` y se crea tras el primer fotograma
+                // (`cargarMenus`): la ventana no espera a sus ~2.000 objetos.
+                Loader {
+                    id: menusCarga
                     anchors.verticalCenter: parent.verticalCenter
-
-                    ThemedMenu {
-                        id: fileMenu
-                        title: "Archivo"
-                        menuWidth: 330
-                        itemHeight: 26
-                        checkColumn: true
-                        property int dirtyTabs: 0
-                        onAboutToShow: fileMenu.dirtyTabs = root._dirtyCount()
-
-                        MenuAction { text: "Nuevo archivo de texto"; hint: root.textoAtajo("archivo.nuevo"); onTriggered: root.newUntitled() }
-                        MenuAction {
-                            text: "Nuevo archivo…"
-                            hint: root.textoAtajo("archivo.nuevoEnCarpeta")
-                            enabled: !root._nothingOpen
-                            onTriggered: root._newEntry("file")
-                        }
-                        MenuAction {
-                            text: "Nueva carpeta…"
-                            enabled: !root._nothingOpen
-                            onTriggered: root._newEntry("folder")
-                        }
-                        MenuAction { text: "Nueva ventana"; hint: root.textoAtajo("ventana.nueva"); onTriggered: ipc.send("code", { cmd: "newWindow" }) }
-                        MenuLine {}
-                        MenuAction { text: "Abrir archivo…"; hint: root.textoAtajo("archivo.abrir"); onTriggered: root.showOpenFile() }
-                        MenuAction { text: "Abrir carpeta…"; hint: root.textoAtajo("carpeta.abrir"); onTriggered: openFolderDialog.open() }
-                        ThemedMenu {
-                            id: recentMenu
-                            title: "Abrir reciente"
-                            menuWidth: 420
-                            itemHeight: 26
-                            checkColumn: true
-                            onAboutToShow: root._recents = app.recentCodeSessions()
-
-                            MenuAction {
-                                text: "Reabrir editor cerrado"
-                                hint: root.textoAtajo("pestana.reabrir")
-                                enabled: root._closedTabs.length > 0
-                                onTriggered: root.reopenClosedTab()
-                            }
-                            MenuLine {}
-                            ThemedMenuItem {
-                                text: "No hay nada reciente"
-                                enabled: false
-                                visible: root._recents.length === 0
-                                height: visible ? implicitHeight : 0
-                            }
-                            Repeater {
-                                model: root._recents
-                                delegate: ThemedMenuItem {
-                                    required property var modelData
-                                    text: modelData.label
-                                    enabled: modelData.exists
-                                    onTriggered: root.openRecent(modelData)
-                                }
-                            }
-                            MenuLine {}
-                            MenuAction {
-                                text: "Limpiar abiertos recientemente"
-                                enabled: root._recents.length > 0
-                                onTriggered: { app.clearRecentCodeSessions(); root._recents = []; }
-                            }
-                        }
-                        ThemedMenu {
-                            title: "Cambiar de proyecto"
-                            menuWidth: 260
-                            itemHeight: 26
-                            checkColumn: true
-                            ThemedMenuItem {
-                                text: "No hay proyectos indexados"
-                                enabled: false
-                                visible: app.projects.names.length === 0
-                                height: visible ? implicitHeight : 0
-                            }
-                            Repeater {
-                                model: app.projects.names
-                                delegate: ThemedMenuItem {
-                                    required property string modelData
-                                    text: modelData
-                                    marked: !root.standalone && app.projects.current === modelData
-                                    onTriggered: root.openProject(modelData)
-                                }
-                            }
-                        }
-                        MenuLine {}
-                        MenuAction { text: "Guardar"; hint: root.textoAtajo("archivo.guardar"); enabled: openTabsModel.count > 0; onTriggered: root.save() }
-                        MenuAction { text: "Guardar como…"; hint: root.textoAtajo("archivo.guardarComo"); enabled: openTabsModel.count > 0; onTriggered: root.saveAs() }
-                        MenuAction { text: "Guardar todo"; hint: root.textoAtajo("archivo.guardarTodo"); enabled: fileMenu.dirtyTabs > 0; onTriggered: root.saveAll() }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Autoguardado"
-                            checkable: true
-                            checked: root.autosaveEnabled
-                            onTriggered: root.toggleAutosave()
-                        }
-                        ThemedMenu {
-                            title: "Preferencias"
-                            menuWidth: 300
-                            itemHeight: 26
-                            checkColumn: true
-                            MenuAction { text: "Apariencia del editor…"; onTriggered: colorsDialog.open() }
-                            MenuAction { text: "Atajos de teclado…"; onTriggered: atajosDialog.abrir() }
-                            MenuAction {
-                                text: "Comandos rápidos de la terminal…"
-                                onTriggered: { manageCommandsDialog.reload(); manageCommandsDialog.open(); }
-                            }
-                            MenuLine {}
-                            MenuAction { text: "Abrir la carpeta de datos de Chimera"; onTriggered: app.openDataFolder() }
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Revertir archivo"
-                            enabled: root.dirty && root._activePane() !== null && !root._activePane().untitled
-                            onTriggered: root.revertFile()
-                        }
-                        MenuAction {
-                            text: "Cerrar editor"
-                            hint: root.textoAtajo("pestana.cerrar")
-                            enabled: openTabsModel.count > 0
-                            onTriggered: root.closeTab(root.currentIndex)
-                        }
-                        MenuAction {
-                            text: "Cerrar todas las pestañas"
-                            hint: root.textoAtajo("pestana.cerrarTodas")
-                            enabled: openTabsModel.count > 0
-                            onTriggered: root.closeAllTabs()
-                        }
-                        MenuAction { text: "Cerrar carpeta"; hint: root.textoAtajo("carpeta.cerrar"); enabled: !root._nothingOpen; onTriggered: root.closeFolder() }
-                        MenuAction { text: "Cerrar ventana"; hint: "Alt+F4"; onTriggered: root.close() }
-                        MenuLine {}
-                        MenuAction { text: "Ver en ANÁLISIS"; hint: root.textoAtajo("analisis.ver"); onTriggered: root.openInAnalysis() }
-                        MenuAction { text: "Ir al launcher"; onTriggered: root.returnToLauncher() }
-                        MenuAction { text: "Salir"; onTriggered: root.exitApp() }
-                    }
-
-                    ThemedMenu {
-                        title: "Editar"
-                        menuWidth: 300
-                        itemHeight: 26
-                        checkColumn: true
-                        MenuAction {
-                            text: "Deshacer"
-                            hint: "Ctrl+Z"
-                            enabled: root._activePane() ? root._activePane().canUndo : false
-                            onTriggered: { var p = root._activePane(); if (p) p.undo(); }
-                        }
-                        MenuAction {
-                            text: "Rehacer"
-                            hint: "Ctrl+Y"
-                            enabled: root._activePane() ? root._activePane().canRedo : false
-                            onTriggered: { var p = root._activePane(); if (p) p.redo(); }
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Buscar en el archivo"
-                            hint: root.textoAtajo("buscar.archivo")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.openFind(); }
-                        }
-                        MenuAction { text: "Buscar en el proyecto"; hint: root.textoAtajo("buscar.proyecto"); onTriggered: root.openSearch() }
-                        MenuAction {
-                            text: "Reemplazar en el proyecto"
-                            hint: root.textoAtajo("buscar.reemplazarProyecto")
-                            enabled: !root._nothingOpen
-                            onTriggered: root.openReplace()
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Comentar línea"
-                            hint: root.textoAtajo("linea.comentar")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.toggleComment(); }
-                        }
-                        MenuAction {
-                            text: "Duplicar línea"
-                            hint: root.textoAtajo("linea.duplicar")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.duplicateLine(); }
-                        }
-                        MenuAction {
-                            text: "Subir línea"
-                            hint: root.textoAtajo("linea.subir")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.moveLineUp(); }
-                        }
-                        MenuAction {
-                            text: "Bajar línea"
-                            hint: root.textoAtajo("linea.bajar")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.moveLineDown(); }
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Plegar bloque"
-                            hint: root.textoAtajo("codigo.plegar")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.fold(); }
-                        }
-                        MenuAction {
-                            text: "Desplegar bloque"
-                            hint: root.textoAtajo("codigo.desplegar")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.unfold(); }
-                        }
-                        MenuAction {
-                            text: "Plegar todo"
-                            hint: root.textoAtajo("codigo.plegarTodo")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.foldAll(); }
-                        }
-                        MenuAction {
-                            text: "Desplegar todo"
-                            hint: root.textoAtajo("codigo.desplegarTodo")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.unfoldAll(); }
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Añadir cursor arriba"
-                            hint: root.textoAtajo("cursor.arriba")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.addCursorVertical(-1); }
-                        }
-                        MenuAction {
-                            text: "Añadir cursor abajo"
-                            hint: root.textoAtajo("cursor.abajo")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.addCursorVertical(1); }
-                        }
-                        MenuAction {
-                            text: "Un cursor en cada aparición"
-                            hint: root.textoAtajo("cursor.apariciones")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.cursorsAtOccurrences(); }
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Renombrar símbolo…"
-                            hint: root.textoAtajo("codigo.renombrar")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.renameSymbol(); }
-                        }
-                    }
-
-                    ThemedMenu {
-                        title: "Ver"
-                        menuWidth: 300
-                        itemHeight: 26
-                        checkColumn: true
-                        MenuAction {
-                            text: "Árbol de archivos"
-                            hint: root.textoAtajo("vista.arbol")
-                            checkable: true
-                            checked: root.suelto("archivos") ? root.espacio.abiertos.archivos !== false : root.sidebarOpen
-                            onTriggered: root.alternarArchivos()
-                        }
-                        MenuAction {
-                            text: "BUSCAR: nombres, funciones y comentarios"
-                            hint: root.textoAtajo("buscar.simbolos")
-                            checkable: true
-                            checked: root._buscarALaVista
-                            onTriggered: root._buscarALaVista ? root.ocultarBuscar() : root.buscarSimbolos("", "")
-                        }
-                        MenuAction {
-                            text: "Esquema"
-                            checkable: true
-                            checked: root.outlineOpen
-                            onTriggered: root.outlineOpen = !root.outlineOpen
-                        }
-                        MenuAction {
-                            text: "Minimapa"
-                            checkable: true
-                            checked: root.minimapOpen
-                            onTriggered: root.minimapOpen = !root.minimapOpen
-                        }
-                        MenuAction {
-                            text: "Ajuste de línea" + (root.path ? "  (" + root._extension(root.path) + ")" : "")
-                            hint: root.textoAtajo("vista.ajuste")
-                            checkable: true
-                            checked: root.path !== "" && root._extAjuste.indexOf(root._extension(root.path)) >= 0
-                            enabled: root.path !== "" && root.language !== "Imagen"
-                            onTriggered: root.alternarAjuste()
-                        }
-                        MenuAction {
-                            text: "Terminal"
-                            hint: root.textoAtajo("terminal.alternar")
-                            checkable: true
-                            checked: root.terminalOpen
-                            onTriggered: root.terminalOpen = !root.terminalOpen
-                        }
-                        MenuAction {
-                            text: "Problemas del proyecto"
-                            checkable: true
-                            checked: root.referencesOpen && root.referencesMode === "problems"
-                            onTriggered: root.toggleProblems()
-                        }
-                        MenuAction {
-                            text: "Quién usa cada declaración"
-                            checkable: true
-                            checked: root.mostrarUsos
-                            onTriggered: root.toggleUsos()
-                        }
-                        MenuAction {
-                            text: "Historia del archivo"
-                            hint: root.textoAtajo("historia.ver")
-                            checkable: true
-                            checked: root._historiaVisible
-                            enabled: root.path !== ""
-                            onTriggered: root.toggleHistoria()
-                        }
-                        MenuAction {
-                            text: "Quién escribió la línea actual"
-                            checkable: true
-                            checked: root.mostrarAutoria
-                            onTriggered: root.toggleAutoria()
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Enfoque: sólo el código"
-                            hint: root.textoAtajo("vista.enfoque")
-                            checkable: true
-                            checked: root.modoEnfoque
-                            enabled: !root.modoMini
-                            onTriggered: root.alternarEnfoque()
-                        }
-                        MenuAction {
-                            text: "Modo mini"
-                            hint: root.textoAtajo("vista.mini")
-                            checkable: true
-                            checked: root.modoMini
-                            onTriggered: root.alternarMini()
-                        }
-                        MenuAction {
-                            text: "Siempre por encima"
-                            hint: root.textoAtajo("vista.encima")
-                            checkable: true
-                            checked: root.siempreEncima
-                            onTriggered: root.siempreEncima = !root.siempreEncima
-                        }
-                        ThemedMenu {
-                            title: "Paneles en su propia ventana"
-                            menuWidth: 280
-                            itemHeight: 26
-                            checkColumn: true
-                            Repeater {
-                                model: ["archivos", "buscar", "esquema", "terminal", "resultados"]
-                                delegate: ThemedMenuItem {
-                                    required property var modelData
-                                    text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
-                                    marked: root.suelto(modelData)
-                                    onTriggered: root.suelto(modelData) ? root.acoplarPanel(modelData) : root.soltarPanel(modelData)
-                                }
-                            }
-                            MenuLine {}
-                            MenuAction {
-                                text: "Devolver todos a la ventana"
-                                enabled: Object.keys(root.espacio.sueltos).length > 0
-                                onTriggered: root.acoplarTodo()
-                            }
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: root.dividido ? "Llevar la pestaña a la otra mitad" : "Dividir el editor"
-                            hint: root.textoAtajo("editor.dividir")
-                            enabled: openTabsModel.count > 1
-                            onTriggered: root.dividirEditor()
-                        }
-                        MenuAction {
-                            text: "Unir las dos mitades"
-                            hint: root.textoAtajo("editor.unir")
-                            enabled: root.dividido
-                            onTriggered: root.unirMitades()
-                        }
-                        MenuLine {}
-                        MenuAction { text: "Acercar"; hint: root.textoAtajo("vista.acercar"); onTriggered: root.zoomIn() }
-                        MenuAction { text: "Alejar"; hint: root.textoAtajo("vista.alejar"); onTriggered: root.zoomOut() }
-                        MenuAction { text: "Restablecer el zoom"; hint: root.textoAtajo("vista.restablecer"); onTriggered: root.zoomReset() }
-                        MenuLine {}
-                        MenuAction { text: "Apariencia del editor…"; onTriggered: colorsDialog.open() }
-                    }
-
-                    ThemedMenu {
-                        title: "Ir"
-                        menuWidth: 300
-                        itemHeight: 26
-                        checkColumn: true
-                        MenuAction { text: "Ir a un archivo…"; hint: root.textoAtajo("paleta.archivos"); onTriggered: root.abrirPaleta("") }
-                        MenuAction {
-                            text: "Ir a un símbolo del archivo…"
-                            hint: root.textoAtajo("paleta.simbolos")
-                            enabled: root.path !== ""
-                            onTriggered: root.abrirPaleta("@")
-                        }
-                        MenuAction { text: "Todas las órdenes…"; hint: root.textoAtajo("paleta.ordenes"); onTriggered: root.abrirPaleta(">") }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Ir a la línea…"
-                            hint: root.textoAtajo("ir.linea")
-                            enabled: root.path !== "" && root.language !== "Imagen"
-                            onTriggered: root.irALinea()
-                        }
-                        MenuAction {
-                            text: "Ir a la definición"
-                            hint: root.textoAtajo("codigo.definicion")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.goToDefinition(); }
-                        }
-                        MenuAction {
-                            text: "Buscar referencias"
-                            hint: root.textoAtajo("codigo.referencias")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.findReferences(); }
-                        }
-                        MenuAction {
-                            text: "Posibles usos"
-                            hint: root.textoAtajo("codigo.usos")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.possibleUses(); }
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Pestaña siguiente"
-                            hint: root.textoAtajo("pestana.siguiente")
-                            enabled: openTabsModel.count > 1
-                            onTriggered: root._cycleTab(1)
-                        }
-                        MenuAction {
-                            text: "Pestaña anterior"
-                            hint: root.textoAtajo("pestana.anterior")
-                            enabled: openTabsModel.count > 1
-                            onTriggered: root._cycleTab(-1)
-                        }
-                    }
-
-                    ThemedMenu {
-                        title: "Ejecutar"
-                        menuWidth: 340
-                        itemHeight: 26
-                        checkColumn: true
-                        MenuAction {
-                            text: depuracion.estado === "pausa" ? "Continuar" : "Ejecutar (para en errores y puntos)"
-                            hint: root.textoAtajo("ejecutar.depurar")
-                            enabled: depuracion.estado === "pausa" || (root._esPython && !root.depurando)
-                            onTriggered: root.continuarOEjecutar()
-                        }
-                        MenuAction {
-                            text: "Ejecutar sin pausas"
-                            hint: root.textoAtajo("ejecutar.seguido")
-                            enabled: root._esPython && !root.depurando
-                            onTriggered: root.ejecutarPython("seguido")
-                        }
-                        MenuAction {
-                            text: depuracion.estado === "pausa" ? "Pasar por encima" : "Ejecutar paso a paso"
-                            hint: root.textoAtajo("ejecutar.paso")
-                            enabled: depuracion.estado === "pausa" || (root._esPython && !root.depurando)
-                            onTriggered: root.pasoOSobre()
-                        }
-                        MenuAction {
-                            text: "Entrar en la función"
-                            hint: root.textoAtajo("ejecutar.entrar")
-                            enabled: depuracion.estado === "pausa" && depuracion.motivo !== "error"
-                            onTriggered: root.ordenDepuracion("entrar")
-                        }
-                        MenuAction {
-                            text: "Salir de la función"
-                            hint: root.textoAtajo("ejecutar.salir")
-                            enabled: depuracion.estado === "pausa" && depuracion.motivo !== "error"
-                            onTriggered: root.ordenDepuracion("salir")
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Reiniciar"
-                            hint: root.textoAtajo("ejecutar.reiniciar")
-                            enabled: root._ejecutando !== ""
-                            onTriggered: root.reiniciarPython()
-                        }
-                        MenuAction {
-                            text: "Detener"
-                            hint: root.textoAtajo("ejecutar.detener")
-                            enabled: root.depurando
-                            onTriggered: root.detenerPython()
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Poner o quitar punto de parada"
-                            hint: root.textoAtajo("ejecutar.punto")
-                            enabled: root.path !== ""
-                            onTriggered: { var p = root._paneEditable(); if (p) p.toggleBreakpointHere(); }
-                        }
-                        MenuAction {
-                            text: "Quitar todos los puntos de parada"
-                            enabled: root._listaPuntos.length > 0
-                            onTriggered: root.quitarTodosLosPuntos()
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "SQL en Chimera DB: la sentencia del cursor"
-                            hint: root.textoAtajo("sql.actual")
-                            enabled: root._esSql
-                            onTriggered: root.ejecutarSqlEnDb("actual")
-                        }
-                        MenuAction {
-                            text: "SQL en Chimera DB: lo elegido o todo"
-                            hint: root.textoAtajo("sql.todo")
-                            enabled: root._esSql
-                            onTriggered: root.ejecutarSqlEnDb("todo")
-                        }
-                        MenuAction {
-                            text: "Elegir la base de este archivo…"
-                            enabled: root._esSql
-                            onTriggered: root.elegirBaseSql("")
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Compilar el proyecto"
-                            hint: root.textoAtajo("proyecto.compilar")
-                            enabled: !root._nothingOpen
-                            onTriggered: root.compilarProyecto()
-                        }
-                        MenuAction {
-                            text: "Ejecutar el proyecto"
-                            hint: root.textoAtajo("proyecto.ejecutar")
-                            enabled: !root._nothingOpen
-                            onTriggered: root.ejecutarProyecto()
-                        }
-                        MenuAction {
-                            text: "Configurar compilar y ejecutar…"
-                            enabled: !root._nothingOpen
-                            onTriggered: root.configurarTareas("")
-                        }
-                    }
-
-                    ThemedMenu {
-                        title: "Terminal"
-                        menuWidth: 300
-                        itemHeight: 26
-                        checkColumn: true
-                        MenuAction { text: "Nueva terminal"; hint: root.textoAtajo("terminal.nueva"); onTriggered: root.newTerminal("") }
-                        MenuAction {
-                            text: "Dividir: todas a la vista"
-                            checkable: true
-                            checked: terminalDock.split
-                            onTriggered: {
-                                terminalDock.split = !terminalDock.split;
-                                root.terminalOpen = true;
-                            }
-                        }
-                        MenuAction {
-                            text: "Cargar mi perfil de PowerShell"
-                            checkable: true
-                            checked: root.terminalProfile
-                            onTriggered: root.toggleTerminalProfile()
-                        }
-                        MenuLine {}
-                        MenuAction {
-                            text: "Comandos del proyecto…"
-                            onTriggered: {
-                                root.terminalOpen = true;
-                                terminalDock.showCommandPalette();
-                            }
-                        }
-                        MenuAction {
-                            text: "Comandos rápidos…"
-                            onTriggered: {
-                                quickCommandsMenu.reload();
-                                quickCommandsMenu.popup(titleMenus, 0, titleMenus.height + 2);
-                            }
-                        }
-                        MenuAction {
-                            text: "Gestionar comandos…"
-                            onTriggered: {
-                                manageCommandsDialog.reload();
-                                manageCommandsDialog.open();
-                            }
-                        }
-                    }
+                    active: false
+                    source: active ? "MenusCode.qml" : ""
                 }
             }
 
@@ -3493,11 +3009,16 @@ VentanaSinMarco {
                             sidebar._open = next;
                             if (sidebar._treeKey) app.setTreeOpenFolders(sidebar._treeKey, Object.keys(next));
                         }
-                        function reload() {
+                        //: `alInstante`: lo de la última vez ya y el disco de fondo (abrir, volver a la
+                        //: ventana). Sin él, exacto: tras crear, renombrar o borrar desde aquí.
+                        function reload(alInstante) {
                             root._vigilarArbol();
                             root._arbolLeido = Date.now();
-                            sidebar._all = root.standalone ? app.browseFolder(root.standaloneRoot)
-                                                           : app.projectFiles();
+                            if (root.standalone)
+                                sidebar._all = alInstante ? app.browseFolderAlInstante(root.standaloneRoot)
+                                                          : app.browseFolder(root.standaloneRoot);
+                            else
+                                sidebar._all = alInstante ? app.projectFilesAlInstante() : app.projectFiles();
                         }
 
                         // Abre las carpetas ancestro de `folderPath` y encuadra la
@@ -5137,91 +4658,110 @@ VentanaSinMarco {
                             Repeater {
                                 id: editorRepeater
                                 model: openTabsModel
-                                delegate: EditorPane {
-                                    id: panelPestana
+                                delegate: Loader {
+                                    id: cargaPestana
                                     readonly property int grupoPestana: model.grupo || 0
+                                    readonly property bool _aLaVista: index === root._visibleDe(grupoPestana)
+                                    //: Su editor existe desde la primera vez que se ve (y ya no se va: guarda el
+                                    //: deshacer): una sesión de 13 pestañas creaba 13 editores al abrir CODE para
+                                    //: enseñar uno (~0,4 s medidos). Las abiertas a mano, ya. Sin enlace a propósito.
+                                    property bool _vista: false
+                                    //: Creado al cambiar a ella: oculto e inactivo un instante y luego a la
+                                    //: vista, que es como lee y pone el cursor bien (creado ya visible caía
+                                    //: una línea más abajo, medido). Mientras se restaura no se decide nada:
+                                    //: cada pestaña nueva parecía la visible (ver `_crearVisibles`).
+                                    property bool _asentado: true
+                                    Component.onCompleted: if (!root._restaurando) _vista = _aLaVista || !model.diferida
+                                    on_ALaVistaChanged: if (_aLaVista && !_vista && !root._restaurando) { _asentado = false; _vista = true; }
+                                    onLoaded: {
+                                        root._alCrearPane(item, model.path);
+                                        if (!_asentado) Qt.callLater(function() { cargaPestana._asentado = true; });
+                                    }
+                                    active: _vista
                                     x: root.dividido && grupoPestana === 1 ? editorStack.anchoIzquierda + 5 : 0
                                     width: !root.dividido ? editorStack.width
                                            : grupoPestana === 1 ? editorStack.width - editorStack.anchoIzquierda - 5
                                            : editorStack.anchoIzquierda
                                     height: editorStack.height
-                                    visible: index === root._visibleDe(grupoPestana)
-                                    // Escribir en la otra mitad le da el foco (y con él, guardar, buscar…).
-                                    // Sólo si se ve: al activarse la ventana, Qt devuelve el foco al editor
-                                    // que lo tenía, ya oculto, y un archivo abierto desde ANÁLISIS se cerraba a la vista.
-                                    onEnfocado: if (visible && root.currentIndex !== index) root.currentIndex = index
-                                    ajuste: root._extAjuste.indexOf(root._extension(model.path)) >= 0
-                                    path: model.path
-                                    fileRoot: model.fileRoot || ""
-                                    untitled: model.untitled || false
-                                    cargaDiferida: model.diferida || false
-                                    language: model.language
-                                    breakpoints: root.puntosDe(diskPath)
-                                    lineaEjecucion: root._lineaEjecucionPara(diskPath)
-                                    ejecucionError: lineaEjecucion > 0
-                                                    && (depuracion.motivo === "error" || root._terminoConError)
-                                    errorEjecucion: ejecucionError ? depuracion.error : null
-                                    variablesEjecucion: lineaEjecucion > 0 ? depuracion.variables : []
-                                    onBreakpointsEdited: function(lines) { root.ponerPuntosDe(diskPath, lines); }
-                                    onEditadoTrasError: if (depuracion.estado === "terminado") depuracion.olvidar()
-                                    minimapVisible: root.minimapOpen
-                                    fontFamily: root.fontFamily
-                                    fontPx: root.editorFontPx
-                                    accentColor: root.accentColor
-                                    conditionalColor: root.conditionalColor
-                                    keywordColorValue: root.keywordColorValue
-                                    commentColorValue: root.commentColorValue
-                                    stringColorValue: root.stringColorValue
-                                    numberColorValue: root.numberColorValue
-                                    functionColorValue: root.functionColorValue
-                                    decoratorColorValue: root.decoratorColorValue
-                                    isActive: index === root.currentIndex
-                                    autosaveEnabled: root.autosaveEnabled
-                                    lentesVisibles: root.mostrarUsos
-                                    historia: historiaArchivo
-                                    motor: motorCodigo
-                                    raizCodigo: root._raizBusqueda
-                                    autoriaVisible: root.mostrarAutoria
-                                    onHistoriaPedida: function(commit, linea) { root.verCommit(commit, linea); }
-                                    onAutosaveRequested: {
-                                        // Guarda ESTA pestaña, sea o no la
-                                        // activa —ver el porqué en la propia
-                                        // señal, EditorPane.qml—. Sin toast: el
-                                        // autoguardado es silencioso a
-                                        // propósito, no un "Guardado" cada
-                                        // 1,2 s mientras se teclea sin parar.
-                                        var result = app.writeFile(diskPath, text, newline);
-                                        if (result.ok) {
-                                            dirty = false;
-                                            diskStamp = result.stamp || "";
-                                            diskConflict = false;
-                                            refreshDiagnostics();
+                                    visible: _aLaVista && _asentado
+                                    sourceComponent: EditorPane {
+                                        // Escribir en la otra mitad le da el foco (y con él, guardar, buscar…).
+                                        // Sólo si se ve: al activarse la ventana, Qt devuelve el foco al editor
+                                        // que lo tenía, ya oculto, y un archivo abierto desde ANÁLISIS se cerraba a la vista.
+                                        onEnfocado: if (visible && root.currentIndex !== index) root.currentIndex = index
+                                        ajuste: root._extAjuste.indexOf(root._extension(model.path)) >= 0
+                                        path: model.path
+                                        fileRoot: model.fileRoot || ""
+                                        untitled: model.untitled || false
+                                        cargaDiferida: model.diferida || false
+                                        language: model.language
+                                        breakpoints: root.puntosDe(diskPath)
+                                        lineaEjecucion: root._lineaEjecucionPara(diskPath)
+                                        ejecucionError: lineaEjecucion > 0
+                                                        && (depuracion.motivo === "error" || root._terminoConError)
+                                        errorEjecucion: ejecucionError ? depuracion.error : null
+                                        variablesEjecucion: lineaEjecucion > 0 ? depuracion.variables : []
+                                        onBreakpointsEdited: function(lines) { root.ponerPuntosDe(diskPath, lines); }
+                                        onEditadoTrasError: if (depuracion.estado === "terminado") depuracion.olvidar()
+                                        minimapVisible: root.minimapOpen
+                                        fontFamily: root.fontFamily
+                                        fontPx: root.editorFontPx
+                                        accentColor: root.accentColor
+                                        conditionalColor: root.conditionalColor
+                                        keywordColorValue: root.keywordColorValue
+                                        commentColorValue: root.commentColorValue
+                                        stringColorValue: root.stringColorValue
+                                        numberColorValue: root.numberColorValue
+                                        functionColorValue: root.functionColorValue
+                                        decoratorColorValue: root.decoratorColorValue
+                                        isActive: index === root.currentIndex && cargaPestana._asentado
+                                        autosaveEnabled: root.autosaveEnabled
+                                        lentesVisibles: root.mostrarUsos
+                                        historia: historiaArchivo
+                                        motor: motorCodigo
+                                        raizCodigo: root._raizBusqueda
+                                        autoriaVisible: root.mostrarAutoria
+                                        onHistoriaPedida: function(commit, linea) { root.verCommit(commit, linea); }
+                                        onAutosaveRequested: {
+                                            // Guarda ESTA pestaña, sea o no la
+                                            // activa —ver el porqué en la propia
+                                            // señal, EditorPane.qml—. Sin toast: el
+                                            // autoguardado es silencioso a
+                                            // propósito, no un "Guardado" cada
+                                            // 1,2 s mientras se teclea sin parar.
+                                            var result = app.writeFile(diskPath, text, newline);
+                                            if (result.ok) {
+                                                dirty = false;
+                                                diskStamp = result.stamp || "";
+                                                diskConflict = false;
+                                                refreshDiagnostics();
+                                            }
                                         }
-                                    }
-                                    onNewlineChanged: {
-                                        if (index >= 0 && index < openTabsModel.count) {
-                                            openTabsModel.setProperty(index, "newline", newline);
+                                        onNewlineChanged: {
+                                            if (index >= 0 && index < openTabsModel.count) {
+                                                openTabsModel.setProperty(index, "newline", newline);
+                                            }
                                         }
-                                    }
-                                    onDirtyChanged: {
-                                        if (index >= 0 && index < openTabsModel.count) {
-                                            openTabsModel.setProperty(index, "dirty", dirty);
+                                        onDirtyChanged: {
+                                            if (index >= 0 && index < openTabsModel.count) {
+                                                openTabsModel.setProperty(index, "dirty", dirty);
+                                            }
                                         }
+                                        onZoomInRequested: root.zoomIn()
+                                        onZoomOutRequested: root.zoomOut()
+                                        onSaveRequested: root.save()
+                                        onOpenRequested: function(path, line) { root.openFile(path, line); }
+                                        onResultsReady: function(title, results, footer) {
+                                            root.showResults(title, results, {footer: footer});
+                                        }
+                                        onRenameRequested: function(path, word) {
+                                            renameDialog.fromPath = path;
+                                            renameDialog.wordToRename = word;
+                                            renameDialog.open();
+                                        }
+                                        onNotify: function(message) { root.flash(message); }
+                                        onRelacionadoPedido: function(nombre, linea) { root.verRelacionado(nombre, diskPath, linea); }
                                     }
-                                    onZoomInRequested: root.zoomIn()
-                                    onZoomOutRequested: root.zoomOut()
-                                    onSaveRequested: root.save()
-                                    onOpenRequested: function(path, line) { root.openFile(path, line); }
-                                    onResultsReady: function(title, results, footer) {
-                                        root.showResults(title, results, {footer: footer});
-                                    }
-                                    onRenameRequested: function(path, word) {
-                                        renameDialog.fromPath = path;
-                                        renameDialog.wordToRename = word;
-                                        renameDialog.open();
-                                    }
-                                    onNotify: function(message) { root.flash(message); }
-                                    onRelacionadoPedido: function(nombre, linea) { root.verRelacionado(nombre, diskPath, linea); }
                                 }
                             }
 
@@ -5267,25 +4807,37 @@ VentanaSinMarco {
                         SplitView.preferredHeight: 260
                         visible: root._terminalDentro
 
-                        TerminalDock {
-                            id: terminalDock
+                        // La terminal no se compila ni se crea hasta que se abre o se usa
+                        // (ejecutar, compilar): ~0,2 s menos al abrir CODE. Ver `_terminal()`.
+                        Loader {
+                            id: terminalCarga
                             parent: root.suelto("terminal") ? ventanaTerminal.hueco : huecoTerminal
                             anchors.fill: parent
                             visible: root.terminalOpen
-                            puedeSoltar: !root.suelto("terminal")
-                            onSoltarPedido: root.soltarPanel("terminal")
-                            cwd: root.standalone ? root.standaloneRoot : root._projectRoot()
-                            editorDir: {
+                            active: false
+                            source: active ? "TerminalDock.qml" : ""
+                        }
+                        Binding { target: terminalCarga.item; property: "puedeSoltar"; value: !root.suelto("terminal"); when: terminalCarga.item !== null }
+                        Binding { target: terminalCarga.item; property: "cwd"; value: root.standalone ? root.standaloneRoot : root._projectRoot(); when: terminalCarga.item !== null }
+                        Binding {
+                            target: terminalCarga.item
+                            property: "editorDir"
+                            when: terminalCarga.item !== null
+                            value: {
                                 root.currentIndex;
                                 var pane = root._activePane();
                                 return pane && pane.path ? pane.path.replace(/[\\/][^\\/]*$/, "") : "";
                             }
-                            loadProfile: root.terminalProfile
-                        motor: motorCodigo
-                            onOpenPathRequested: function(path, line) { root.openFile(path, line); }
-                            onProgramFinished: function(key, code) { root._alTerminarPrograma(key, code); }
-                            onRerunRequested: function(key) { root.reiniciarPython(); }
-                            onHideRequested: {
+                        }
+                        Binding { target: terminalCarga.item; property: "loadProfile"; value: root.terminalProfile; when: terminalCarga.item !== null }
+                        Binding { target: terminalCarga.item; property: "motor"; value: motorCodigo; when: terminalCarga.item !== null }
+                        Connections {
+                            target: terminalCarga.item
+                            function onSoltarPedido() { root.soltarPanel("terminal"); }
+                            function onOpenPathRequested(path, line) { root.openFile(path, line); }
+                            function onProgramFinished(key, code) { root._alTerminarPrograma(key, code); }
+                            function onRerunRequested(key) { root.reiniciarPython(); }
+                            function onHideRequested() {
                                 root.terminalOpen = false;
                                 var pane = root._activePane();
                                 if (pane) pane.focusEditor();
@@ -6603,25 +6155,35 @@ VentanaSinMarco {
         }
     }
 
-    DestinoSqlPopup {
+    Perezoso {
         id: destinoSqlPopup
-        onElegido: function(destino, luego) {
-            var elegido = sqlEnDb.elegir(destinoSqlPopup.ruta, destino);
-            if (!elegido.tipo) { root.flash("Ese archivo no es una base SQLite"); return; }
-            if (luego) root.ejecutarSqlEnDb(luego);
-            else root.flash("Este archivo se ejecutará contra " + elegido.nombre);
+        archivo: "DestinoSqlPopup.qml"
+        padre: root.contentItem
+        onCreado: function(popup) {
+            popup.elegido.connect(function(destino, luego) {
+                var elegido = sqlEnDb.elegir(popup.ruta, destino);
+                if (!elegido.tipo) { root.flash("Ese archivo no es una base SQLite"); return; }
+                if (luego) root.ejecutarSqlEnDb(luego);
+                else root.flash("Este archivo se ejecutará contra " + elegido.nombre);
+            });
+            popup.abrirDb.connect(function() {
+                ipc.send("db", { cmd: "focus", aviso: "Las conexiones nuevas se crean con «+» en el árbol" });
+            });
         }
-        onAbrirDb: ipc.send("db", { cmd: "focus", aviso: "Las conexiones nuevas se crean con «+» en el árbol" })
     }
 
-    TareasPopup {
+    Perezoso {
         id: tareasPopup
-        onGuardarPedido: function(datos, luego) {
-            app.guardarTareas(tareasPopup.raiz, datos);
-            root._revTareas++;
-            if (luego === "compilar") root.compilarProyecto();
-            else if (luego === "ejecutar") root.ejecutarProyecto();
-            else root.flash("Guardado: compilar y ejecutar de este proyecto");
+        archivo: "TareasPopup.qml"
+        padre: root.contentItem
+        onCreado: function(popup) {
+            popup.guardarPedido.connect(function(datos, luego) {
+                app.guardarTareas(popup.raiz, datos);
+                root._revTareas++;
+                if (luego === "compilar") root.compilarProyecto();
+                else if (luego === "ejecutar") root.ejecutarProyecto();
+                else root.flash("Guardado: compilar y ejecutar de este proyecto");
+            });
         }
     }
 
@@ -7239,25 +6801,30 @@ VentanaSinMarco {
         }
     }
 
-    AtajosDialog { id: atajosDialog }
-    ConfirmarPopup { id: confirmarCode }
-    Paleta {
+    // Diálogos que no se ven al abrir: se compilan y crean al primer uso (ver `Perezoso`).
+    Perezoso { id: atajosDialog; archivo: "AtajosDialog.qml"; padre: root.contentItem }
+    Perezoso { id: confirmarCode; archivo: "ConfirmarPopup.qml"; padre: root.contentItem }
+    Perezoso {
         id: paletaCode
-        fuente: function(texto) { return root._filasPaleta(texto); }
-        indicacion: "Archivo por su nombre…  o  > orden  ·  @ símbolo  ·  # proyecto  ·  : línea"
-        ayuda: ""
-        altoFila: 26
-        letraCampo: 13
-        ancho: 600
-        onElegido: function(fila) { root._elegidoPaleta(fila); }
-        onResaltada: function(fila) {
-            var v = root._vistaPaleta;
-            if (v && v.pane === root._paneEditable() && (fila.tipo === "símbolo" || fila.tipo === "línea") && fila.linea > 0)
-                v.pane.mostrarLinea(fila.linea);
-        }
-        onCancelada: {
-            var v = root._vistaPaleta;
-            if (v && v.pane === root._paneEditable()) { v.pane.volverAVista(v.y); v.pane.focusEditor(); }
+        archivo: "Paleta.qml"
+        padre: root.contentItem
+        onCreado: function(paleta) {
+            paleta.fuente = function(texto) { return root._filasPaleta(texto); };
+            paleta.indicacion = "Archivo por su nombre…  o  > orden  ·  @ símbolo  ·  # proyecto  ·  : línea";
+            paleta.ayuda = "";
+            paleta.altoFila = 26;
+            paleta.letraCampo = 13;
+            paleta.ancho = 600;
+            paleta.elegido.connect(function(fila) { root._elegidoPaleta(fila); });
+            paleta.resaltada.connect(function(fila) {
+                var v = root._vistaPaleta;
+                if (v && v.pane === root._paneEditable() && (fila.tipo === "símbolo" || fila.tipo === "línea") && fila.linea > 0)
+                    v.pane.mostrarLinea(fila.linea);
+            });
+            paleta.cancelada.connect(function() {
+                var v = root._vistaPaleta;
+                if (v && v.pane === root._paneEditable()) { v.pane.volverAVista(v.y); v.pane.focusEditor(); }
+            });
         }
     }
 

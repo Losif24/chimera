@@ -117,6 +117,12 @@ class Canal(unittest.TestCase):
         hub.messageReceived.connect(recibidos.append)
         self.assertTrue(hub.listen())
         try:
+            # A medio montar no escucha: no se le entrega nada ni se le espera.
+            empezado = time.monotonic()
+            self.assertFalse(rapida.intentar(["code", str(archivo)]))
+            self.assertFalse(ipc.deliver_a_reserva("code", {"cmd": "focus"}))
+            self.assertLess(time.monotonic() - empezado, 1.0)
+            self.assertTrue(hub.reserva_montada())
             resultado = []
             hilo = threading.Thread(target=lambda: resultado.append(rapida.intentar(["code", str(archivo)])))
             hilo.start()

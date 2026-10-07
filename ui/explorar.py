@@ -8,7 +8,6 @@ primera vez que se le pide algo, y si muriera se vuelve a arrancar.
 """
 from __future__ import annotations
 
-import multiprocessing
 import threading
 import weakref
 
@@ -55,6 +54,8 @@ class _Proceso:
     def _arrancar(self) -> None:
         # En un hilo: crear el proceso son ~100 ms que la ventana no tiene por qué esperar.
         try:
+            # Aquí, en el hilo, y no arriba: importarlo son ~80 ms del arranque de la ventana.
+            import multiprocessing
             contexto = multiprocessing.get_context("spawn")
             padre, hijo = contexto.Pipe(duplex=True)
             proc = contexto.Process(target=motor.servir, name="chimera-motor", daemon=True,

@@ -195,5 +195,13 @@
   ],
   "1.17.1": [
     "Mejoras en Chimera Analysis"
+  ],
+  "1.18.0": [
+    "CODE abre con el archivo que dejaste abierto, también con ch-code o «Abrir con» sobre la carpeta de un proyecto",
+    "CODE arranca más rápido: de tus pestañas sólo se crea la que ves; las demás, al abrirlas",
+    "Al cerrar CODE se queda listo de fondo: volver a abrirlo es casi instantáneo",
+    "Nuevo en los ajustes: «CODE listo al encender el equipo»",
+    "Las apps se preparan de fondo según la memoria libre del equipo",
+    "Launcher más compacto: tarjetas en filas y biblioteca por páginas"
   ]
 }

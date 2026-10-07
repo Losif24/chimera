@@ -9,8 +9,6 @@ cuadra se devuelve `False` y el camino de siempre lo hace todo.
 """
 from __future__ import annotations
 
-import getpass
-import hashlib
 import json
 import os
 import re
@@ -20,18 +18,38 @@ from pathlib import Path
 
 from .apps import APPS
 
-#: El CODE preparado de fondo por el launcher (ver `ui/ipc.py`).
-RESERVA = "code-reserva"
+#: Una app preparada de fondo por el launcher (ver `ui/ipc.py`): oculta y sin
+#: el candado de su rol, que toma al primer encargo.
+def reserva_de(rol: str) -> str:
+    return rol + "-reserva"
+
+
+RESERVA = reserva_de("code")
 #: Comando de `chimera.py` → rol.
 ROLES = {app.comando: app.rol for app in APPS}
+
+
+def _usuario() -> str:
+    """Lo mismo que `getpass.getuser()` (las mismas variables, en el mismo orden) sin importarlo:
+    este archivo es la vía rápida de «Abrir con» y cada import se nota (~30 ms ése)."""
+    for nombre in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+        if os.environ.get(nombre):
+            return os.environ[nombre]
+    import getpass
+    return getpass.getuser()
+
+
+def _sha1(texto: str) -> str:
+    import hashlib                       # sólo con `CHIMERA_HOME` (las pruebas)
+    return hashlib.sha1(texto.encode("utf-8")).hexdigest()
 
 
 def nombre_tuberia(rol: str) -> str:
     """Por usuario, para no cruzarse con otra sesión de Windows; y con
     `CHIMERA_HOME` (las pruebas) aparte, para no hablar con la app real."""
-    user = re.sub(r"[^A-Za-z0-9_-]", "", getpass.getuser()) or "user"
+    user = re.sub(r"[^A-Za-z0-9_-]", "", _usuario()) or "user"
     home = os.environ.get("CHIMERA_HOME", "")
-    suffix = "-" + hashlib.sha1(home.encode("utf-8")).hexdigest()[:8] if home else ""
+    suffix = "-" + _sha1(home)[:8] if home else ""
     return f"chimera-{rol}-{user}{suffix}"
 
 
@@ -133,6 +151,6 @@ def intentar(argv: list[str]) -> bool:
         return False
     if _abierto(rol):
         return entregar(rol, mensaje)
-    if rol == "code" and _abierto(RESERVA):
-        return entregar(RESERVA, mensaje)
+    if rol != "launcher" and _abierto(reserva_de(rol)):
+        return entregar(reserva_de(rol), mensaje)
     return False

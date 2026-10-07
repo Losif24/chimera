@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from ..model import FileFacts
@@ -71,6 +70,10 @@ def _scan_serial(paths: list[Path], root: Path,
 
 def _scan_parallel(paths: list[Path], root: Path, workers: int,
                    progress: Progress | None) -> list[FileFacts]:
+    # Aquí y no arriba: `multiprocessing` entero son ~70 ms que cualquiera que importe el
+    # escáner (CODE al abrir, sin indexar nada) pagaba sin usarlo.
+    from concurrent.futures import ProcessPoolExecutor
+
     out: list[FileFacts] = []
     args = [(str(p), str(root)) for p in paths]
     with ProcessPoolExecutor(max_workers=workers) as pool:

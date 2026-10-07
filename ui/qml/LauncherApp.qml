@@ -117,7 +117,7 @@ ApplicationWindow {
         if (rol === "code") return win.recentList;
         if (rol === "db") return win.recentDbList;
         if (rol === "r") return win.recentRList;
-        return win.projectList.slice(0, 10);
+        return win.projectList;
     }
     onActiveChanged: if (active) refreshLibrary()
 
@@ -372,9 +372,11 @@ ApplicationWindow {
         property color tone: win.current.accent
         property bool primary: false
         property bool busy: false
+        //: El de las filas de la biblioteca: más bajo y con letra menor.
+        property bool compact: false
         signal clicked()
-        implicitWidth: Math.max(buttonText.implicitWidth + 40, primary ? 220 : 0)
-        implicitHeight: primary ? 56 : 38
+        implicitWidth: Math.max(buttonText.implicitWidth + (compact ? 24 : 40), primary ? 190 : 0)
+        implicitHeight: primary ? 46 : compact ? 28 : 38
         radius: primary ? 6 : 5
         opacity: enabled ? 1 : 0.45
         color: primary ? (buttonMouse.pressed ? Qt.darker(tone, 1.25) : buttonMouse.containsMouse ? Qt.lighter(tone, 1.12) : tone)
@@ -390,9 +392,9 @@ ApplicationWindow {
             text: button.label
             color: button.primary ? "#0A0A0C" : "#EDE6D8"
             font.family: win.display
-            font.pixelSize: button.primary ? 19 : 13
+            font.pixelSize: button.primary ? 16 : button.compact ? 11 : 13
             font.weight: button.primary ? Font.Bold : Font.DemiBold
-            font.letterSpacing: button.primary ? 3 : 0.6
+            font.letterSpacing: button.primary ? 2.6 : 0.6
         }
         MouseArea {
             id: buttonMouse
@@ -460,6 +462,35 @@ ApplicationWindow {
             tint: barMouse.containsMouse ? "#FFFFFF" : "#ADA391"
         }
         MouseArea { id: barMouse; anchors.fill: parent; hoverEnabled: true; onClicked: barButton.clicked() }
+    }
+
+    //: Las flechas del paginador de la biblioteca.
+    component PageArrow: Rectangle {
+        id: flecha
+        property string label: ""
+        signal clicked()
+        implicitWidth: 28
+        implicitHeight: 24
+        radius: 5
+        opacity: enabled ? 1 : 0.35
+        color: flechaMouse.containsMouse && enabled ? "#231E18" : "#191510"
+        border.width: 1
+        border.color: "#2F281F"
+        Text {
+            anchors.centerIn: parent
+            text: flecha.label
+            color: "#EDE6D8"
+            font.family: win.display
+            font.pixelSize: 15
+        }
+        MouseArea {
+            id: flechaMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: flecha.enabled
+            cursorShape: Qt.PointingHandCursor
+            onClicked: flecha.clicked()
+        }
     }
 
     component SectionTitle: Text {
@@ -736,13 +767,13 @@ ApplicationWindow {
                         x: 28
                         y: 24
                         width: parent.width - 56
-                        spacing: 26
+                        spacing: 18
 
                         // La portada.
                         Rectangle {
                             id: hero
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(380, Math.min(470, win.height - 290))
+                            Layout.preferredHeight: Math.max(330, Math.min(420, win.height - 300))
                             radius: 12
                             clip: true
                             color: "#110F0C"
@@ -842,9 +873,9 @@ ApplicationWindow {
                             ColumnLayout {
                                 id: heroText
                                 anchors.left: parent.left
-                                anchors.leftMargin: 44
+                                anchors.leftMargin: 36
                                 anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 38
+                                anchors.bottomMargin: 30
                                 width: Math.min(520, hero.width * 0.55)
                                 spacing: 0
 
@@ -856,8 +887,8 @@ ApplicationWindow {
                                         source: win.current.icon
                                         sourceSize.width: 128
                                         sourceSize.height: 128
-                                        Layout.preferredWidth: 58
-                                        Layout.preferredHeight: 58
+                                        Layout.preferredWidth: 46
+                                        Layout.preferredHeight: 46
                                         smooth: true
                                         mipmap: true
                                     }
@@ -875,7 +906,7 @@ ApplicationWindow {
                                             text: win.current.name
                                             color: "#FFFFFF"
                                             font.family: win.display
-                                            font.pixelSize: 58
+                                            font.pixelSize: 46
                                             font.weight: Font.Bold
                                             font.letterSpacing: 2
                                         }
@@ -886,7 +917,7 @@ ApplicationWindow {
                                     text: win.current.tagline
                                     color: "#F3EDE2"
                                     font.family: theme.ui
-                                    font.pixelSize: 19
+                                    font.pixelSize: 16
                                     font.weight: Font.DemiBold
                                 }
                                 Text {
@@ -895,21 +926,21 @@ ApplicationWindow {
                                     text: win.current.description
                                     color: "#C2B8A6"
                                     font.family: theme.ui
-                                    font.pixelSize: 13
+                                    font.pixelSize: 12
                                     lineHeight: 1.25
                                     wrapMode: Text.WordWrap
                                 }
                                 Flow {
-                                    Layout.topMargin: 14
+                                    Layout.topMargin: 12
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Repeater {
                                         model: win.current.features
                                         delegate: Rectangle {
                                             required property string modelData
-                                            width: featureText.implicitWidth + 22
-                                            height: 26
-                                            radius: 13
+                                            width: featureText.implicitWidth + 18
+                                            height: 22
+                                            radius: 11
                                             color: "#6613100D"
                                             border.width: 1
                                             border.color: "#33FFFFFF"
@@ -919,13 +950,13 @@ ApplicationWindow {
                                                 text: modelData
                                                 color: "#E4DCCD"
                                                 font.family: theme.ui
-                                                font.pixelSize: 11
+                                                font.pixelSize: 10
                                             }
                                         }
                                     }
                                 }
                                 RowLayout {
-                                    Layout.topMargin: 24
+                                    Layout.topMargin: 18
                                     spacing: 14
                                     ActionButton {
                                         primary: true
@@ -940,8 +971,8 @@ ApplicationWindow {
                                     // La carga: el sello de la app gira mientras arranca.
                                     Image {
                                         visible: win.currentLaunching
-                                        Layout.preferredWidth: 46
-                                        Layout.preferredHeight: 46
+                                        Layout.preferredWidth: 38
+                                        Layout.preferredHeight: 38
                                         source: win.current.icon
                                         sourceSize.width: 128
                                         sourceSize.height: 128
@@ -972,131 +1003,143 @@ ApplicationWindow {
                                 SectionTitle { text: win.current.continuar; font.pixelSize: 11; font.letterSpacing: 1.6 }
                                 Item { Layout.fillWidth: true }
                                 Text {
-                                    text: "Ver biblioteca  ›"
+                                    text: continueGrid.fuera > 0 ? "Ver biblioteca (+" + continueGrid.fuera + ")  ›" : "Ver biblioteca  ›"
                                     color: libraryLink.containsMouse ? "#FFFFFF" : "#9A9080"
                                     font.family: theme.ui
                                     font.pixelSize: 11
                                     MouseArea { id: libraryLink; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { win.refreshLibrary(); win.page = "library"; } }
                                 }
                             }
-                            ListView {
-                                id: continueList
+                            // Sin barra de desplazamiento: las tarjetas que caben en
+                            // `filas`, repartidas a lo ancho; las demás, en la
+                            // biblioteca. Sólo nacen las que se ven.
+                            Item {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: count > 0 ? 64 : 0
-                                visible: count > 0
-                                orientation: ListView.Horizontal
-                                spacing: 8
-                                clip: true
-                                boundsBehavior: Flickable.StopAtBounds
-                                model: win.tarjetasDe(win.selectedApp)
-                                ScrollBar.horizontal: ThinScrollBar { visible: size < 1.0 }
-                                delegate: Rectangle {
-                                    id: card
-                                    required property var modelData
-                                    //: De qué app es la tarjeta: cambia su rótulo, sus textos y qué abre.
-                                    readonly property string rol: win.selectedApp
-                                    //: Medida con la letra del rótulo; el espaciado entre letras se suma
-                                    //: aparte (FontMetrics no lo cuenta) para no quedarse corto.
-                                    FontMetrics {
-                                        id: medidaLenguajes
-                                        font.family: win.display
-                                        font.pixelSize: 8
-                                        font.weight: Font.Bold
-                                    }
-                                    function _ancho(texto) {
-                                        return medidaLenguajes.advanceWidth(texto) + texto.length * 1.2;
-                                    }
-                                    function lenguajesQueCaben(lista, ancho) {
-                                        if (!lista.length) return "PROYECTO";
-                                        var puestos = [];
-                                        for (var i = 0; i < lista.length; i++) {
-                                            var quedan = lista.length - i - 1;
-                                            var prueba = puestos.concat([lista[i]]).join(" · ").toUpperCase()
-                                                         + (quedan > 0 ? "  +" + quedan : "");
-                                            if (puestos.length > 0 && card._ancho(prueba) > ancho) break;
-                                            puestos.push(lista[i]);
-                                        }
-                                        var fuera = lista.length - puestos.length;
-                                        return puestos.join(" · ").toUpperCase() + (fuera > 0 ? "  +" + fuera : "");
-                                    }
-                                    width: 190
-                                    height: 58
-                                    radius: 7
-                                    color: cardMouse.containsMouse ? "#1B1712" : "#14110E"
-                                    border.width: 1
-                                    border.color: cardMouse.containsMouse ? Qt.darker(win.current.accent, 1.6) : "#221E18"
-                                    Behavior on color { ColorAnimation { duration: 120 } }
-                                    Column {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 11
-                                        anchors.rightMargin: 11
-                                        anchors.topMargin: 8
-                                        anchors.bottomMargin: 8
-                                        spacing: 2
-                                        // Los lenguajes que caben, del de más líneas al de menos, y el
-                                        // resto como «+N». Sin ancho ni recorte, «JAVASCRIPT/TYPESCRIPT ·
-                                        // PYTHON · QML» se salía de la tarjeta y pisaba la de al lado.
-                                        Text {
-                                            id: lenguajesCard
-                                            width: parent.width
-                                            elide: Text.ElideRight
-                                            text: card.rol === "code" ? (card.modelData.kind === "project" ? "PROYECTO" : "CARPETA")
-                                                  : card.rol === "db" ? String(card.modelData.motorNombre || card.modelData.motor || "").toUpperCase()
-                                                  : card.rol === "r" ? (card.modelData.tipo === "carpeta" ? "CARPETA" : "SCRIPT")
-                                                  : card.lenguajesQueCaben(card.modelData.languages || [], width)
-                                            color: win.current.accent
-                                            font.family: win.display
-                                            font.pixelSize: 8
-                                            font.weight: Font.Bold
-                                            font.letterSpacing: 1.2
-                                        }
-                                        Text {
-                                            width: parent.width
-                                            text: card.rol === "code" ? card.modelData.title
-                                                  : card.rol === "db" || card.rol === "r" ? card.modelData.nombre : card.modelData.name
-                                            color: "#FFFFFF"
-                                            font.family: theme.ui
-                                            font.pixelSize: 12
-                                            font.weight: Font.DemiBold
-                                            elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            width: parent.width
-                                            text: card.rol === "code" ? card.modelData.subtitle
-                                                  : card.rol === "db" ? (card.modelData.conexion ? card.modelData.detalle
-                                                                                                 : app.rutaNativa(card.modelData.carpeta || ""))
-                                                  : card.rol === "r" ? app.rutaNativa(card.modelData.carpeta || "")
-                                                  : card.modelData.files + " archivos · " + Number(card.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
-                                            color: "#9A9080"
-                                            font.family: theme.ui
-                                            font.pixelSize: 10
-                                            elide: Text.ElideMiddle
-                                        }
-                                    }
-                                    MouseArea {
-                                        id: cardMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        //: Con «+N», los que no cupieron se leen al pasar por encima.
-                                        ToolTip.visible: containsMouse && card.rol === "analysis" && lenguajesCard.text.indexOf("+") >= 0
-                                        ToolTip.delay: 500
-                                        ToolTip.text: (card.modelData.languages || []).join(" · ")
-                                        onClicked: {
-                                            // Una conexión (a un servidor o del servidor de Chimera) se conecta; un archivo se abre.
-                                            if (card.rol === "db" && card.modelData.conexion) win.openApp("db", { cmd: "conectar", id: card.modelData.id });
-                                            else if (card.rol === "db") win.openApp("db", { cmd: "abrirBase", path: card.modelData.ruta });
-                                            else if (card.rol === "r" && card.modelData.tipo === "carpeta") win.openApp("r", { cmd: "abrirCarpeta", folder: card.modelData.ruta });
-                                            else if (card.rol === "r") win.openApp("r", { cmd: "abrirScript", path: card.modelData.ruta });
-                                            else if (card.rol === "analysis") win.openApp("analysis", { cmd: "openProject", name: card.modelData.name });
-                                            else if (card.modelData.kind === "project") win.openApp("code", { cmd: "openProject", name: card.modelData.value });
-                                            else win.openApp("code", { cmd: "openFolder", folder: card.modelData.value });
+                                Layout.preferredHeight: continueGrid.lista.length > 0 ? continueGrid.implicitHeight : 0
+                                visible: continueGrid.lista.length > 0
+                                Grid {
+                                    id: continueGrid
+                                    readonly property int filas: 2
+                                    readonly property int anchoMinimo: 150
+                                    readonly property var lista: win.tarjetasDe(win.selectedApp)
+                                    readonly property int columnasQueCaben: Math.max(1, Math.floor((width + spacing) / (anchoMinimo + spacing)))
+                                    readonly property int cabe: columnasQueCaben * filas
+                                    readonly property int fuera: Math.max(0, lista.length - cabe)
+                                    readonly property real anchoTarjeta: Math.floor((width - (columnasQueCaben - 1) * spacing) / columnasQueCaben)
+                                    width: parent.width
+                                    columns: columnasQueCaben
+                                    spacing: 6
+                                    Repeater {
+                                        model: continueGrid.lista.slice(0, continueGrid.cabe)
+                                        delegate: Rectangle {
+                                            id: card
+                                            required property var modelData
+                                            //: De qué app es la tarjeta: cambia su rótulo, sus textos y qué abre.
+                                            readonly property string rol: win.selectedApp
+                                            //: Medida con la letra del rótulo; el espaciado entre letras se suma
+                                            //: aparte (FontMetrics no lo cuenta) para no quedarse corto.
+                                            FontMetrics {
+                                                id: medidaLenguajes
+                                                font.family: win.display
+                                                font.pixelSize: 7
+                                                font.weight: Font.Bold
+                                            }
+                                            function _ancho(texto) {
+                                                return medidaLenguajes.advanceWidth(texto) + texto.length * 1;
+                                            }
+                                            function lenguajesQueCaben(lista, ancho) {
+                                                if (!lista.length) return "PROYECTO";
+                                                var puestos = [];
+                                                for (var i = 0; i < lista.length; i++) {
+                                                    var quedan = lista.length - i - 1;
+                                                    var prueba = puestos.concat([lista[i]]).join(" · ").toUpperCase()
+                                                                 + (quedan > 0 ? "  +" + quedan : "");
+                                                    if (puestos.length > 0 && card._ancho(prueba) > ancho) break;
+                                                    puestos.push(lista[i]);
+                                                }
+                                                var fuera = lista.length - puestos.length;
+                                                return puestos.join(" · ").toUpperCase() + (fuera > 0 ? "  +" + fuera : "");
+                                            }
+                                            width: continueGrid.anchoTarjeta
+                                            height: 46
+                                            radius: 6
+                                            color: cardMouse.containsMouse ? "#1B1712" : "#14110E"
+                                            border.width: 1
+                                            border.color: cardMouse.containsMouse ? Qt.darker(win.current.accent, 1.6) : "#221E18"
+                                            Behavior on color { ColorAnimation { duration: 120 } }
+                                            Column {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 9
+                                                anchors.rightMargin: 9
+                                                anchors.topMargin: 6
+                                                anchors.bottomMargin: 6
+                                                spacing: 1
+                                                // Los lenguajes que caben, del de más líneas al de menos, y el
+                                                // resto como «+N». Sin ancho ni recorte, «JAVASCRIPT/TYPESCRIPT ·
+                                                // PYTHON · QML» se salía de la tarjeta y pisaba la de al lado.
+                                                Text {
+                                                    id: lenguajesCard
+                                                    width: parent.width
+                                                    elide: Text.ElideRight
+                                                    text: card.rol === "code" ? (card.modelData.kind === "project" ? "PROYECTO" : "CARPETA")
+                                                          : card.rol === "db" ? String(card.modelData.motorNombre || card.modelData.motor || "").toUpperCase()
+                                                          : card.rol === "r" ? (card.modelData.tipo === "carpeta" ? "CARPETA" : "SCRIPT")
+                                                          : card.lenguajesQueCaben(card.modelData.languages || [], width)
+                                                    color: win.current.accent
+                                                    font.family: win.display
+                                                    font.pixelSize: 7
+                                                    font.weight: Font.Bold
+                                                    font.letterSpacing: 1
+                                                }
+                                                Text {
+                                                    width: parent.width
+                                                    text: card.rol === "code" ? card.modelData.title
+                                                          : card.rol === "db" || card.rol === "r" ? card.modelData.nombre : card.modelData.name
+                                                    color: "#FFFFFF"
+                                                    font.family: theme.ui
+                                                    font.pixelSize: 11
+                                                    font.weight: Font.DemiBold
+                                                    elide: Text.ElideRight
+                                                }
+                                                Text {
+                                                    width: parent.width
+                                                    text: card.rol === "code" ? card.modelData.subtitle
+                                                          : card.rol === "db" ? (card.modelData.conexion ? card.modelData.detalle
+                                                                                                         : app.rutaNativa(card.modelData.carpeta || ""))
+                                                          : card.rol === "r" ? app.rutaNativa(card.modelData.carpeta || "")
+                                                          : card.modelData.files + " archivos · " + Number(card.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
+                                                    color: "#9A9080"
+                                                    font.family: theme.ui
+                                                    font.pixelSize: 9
+                                                    elide: Text.ElideMiddle
+                                                }
+                                            }
+                                            MouseArea {
+                                                id: cardMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                //: Con «+N», los que no cupieron se leen al pasar por encima.
+                                                ToolTip.visible: containsMouse && card.rol === "analysis" && lenguajesCard.text.indexOf("+") >= 0
+                                                ToolTip.delay: 500
+                                                ToolTip.text: (card.modelData.languages || []).join(" · ")
+                                                onClicked: {
+                                                    // Una conexión (a un servidor o del servidor de Chimera) se conecta; un archivo se abre.
+                                                    if (card.rol === "db" && card.modelData.conexion) win.openApp("db", { cmd: "conectar", id: card.modelData.id });
+                                                    else if (card.rol === "db") win.openApp("db", { cmd: "abrirBase", path: card.modelData.ruta });
+                                                    else if (card.rol === "r" && card.modelData.tipo === "carpeta") win.openApp("r", { cmd: "abrirCarpeta", folder: card.modelData.ruta });
+                                                    else if (card.rol === "r") win.openApp("r", { cmd: "abrirScript", path: card.modelData.ruta });
+                                                    else if (card.rol === "analysis") win.openApp("analysis", { cmd: "openProject", name: card.modelData.name });
+                                                    else if (card.modelData.kind === "project") win.openApp("code", { cmd: "openProject", name: card.modelData.value });
+                                                    else win.openApp("code", { cmd: "openFolder", folder: card.modelData.value });
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                             Text {
-                                visible: continueList.count === 0
+                                visible: continueGrid.lista.length === 0
                                 text: win.current.vacio
                                 color: "#7C7264"
                                 font.family: theme.ui
@@ -1110,129 +1153,169 @@ ApplicationWindow {
                 Item {
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 28
-                        spacing: 16
+                        anchors.margins: 24
+                        spacing: 12
                         RowLayout {
                             Layout.fillWidth: true
                             ColumnLayout {
                                 spacing: 2
-                                Text { text: "BIBLIOTECA"; color: "#FFFFFF"; font.family: win.display; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: 2 }
-                                Text { text: win.projectList.length + (win.projectList.length === 1 ? " proyecto indexado" : " proyectos indexados"); color: "#9A9080"; font.family: theme.ui; font.pixelSize: 12 }
+                                Text { text: "BIBLIOTECA"; color: "#FFFFFF"; font.family: win.display; font.pixelSize: 22; font.weight: Font.Bold; font.letterSpacing: 2 }
+                                Text { text: win.projectList.length + (win.projectList.length === 1 ? " proyecto indexado" : " proyectos indexados"); color: "#9A9080"; font.family: theme.ui; font.pixelSize: 11 }
                             }
                             Item { Layout.fillWidth: true }
-                            ActionButton { label: "Añadir proyecto…"; tone: win.apps.analysis.accent; onClicked: win.openApp("analysis", { cmd: "addProject" }) }
+                            ActionButton { label: "Añadir proyecto…"; compact: true; tone: win.apps.analysis.accent; onClicked: win.openApp("analysis", { cmd: "addProject" }) }
                         }
-                        ListView {
+                        // Filas por páginas, sin barra de desplazamiento: las que caben
+                        // en el alto de la ventana y sólo ésas existen (con cientos de
+                        // proyectos no hay nada que desplazar ni que crear de más).
+                        Item {
                             id: libraryList
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            clip: true
-                            spacing: 8
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: win.projectList
-                            ScrollBar.vertical: ThinScrollBar { visible: size < 1.0 }
-                            delegate: Rectangle {
-                                id: row
-                                required property var modelData
-                                width: libraryList.width - 10
-                                height: 72
-                                radius: 10
-                                color: rowMouse.containsMouse ? "#191510" : "#13100D"
-                                border.width: 1
-                                border.color: "#211C16"
-                                MouseArea {
-                                    id: rowMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    onClicked: function(ev) {
-                                        if (ev.button === Qt.RightButton) {
-                                            bibliotecaMenu.info = row.modelData;
-                                            bibliotecaMenu.popup();
-                                        } else win.abrirProyecto(row.modelData.name);
-                                    }
+                            readonly property int altoFila: 52
+                            readonly property int separacion: 6
+                            readonly property int porPagina: Math.max(1, Math.floor((height + separacion) / (altoFila + separacion)))
+                            readonly property int paginas: Math.max(1, Math.ceil(win.projectList.length / porPagina))
+                            property int pagina: 0
+                            //: La pedida, dentro de las que hay (la ventana cambia de alto, la lista de largo).
+                            readonly property int paginaVista: Math.min(pagina, paginas - 1)
+                            function irA(n) { pagina = Math.max(0, Math.min(paginas - 1, n)); }
+
+                            WheelHandler {
+                                property real acumulado: 0
+                                onWheel: function(ev) {
+                                    acumulado += ev.angleDelta.y;
+                                    if (Math.abs(acumulado) < 120) return;
+                                    libraryList.irA(libraryList.paginaVista + (acumulado < 0 ? 1 : -1));
+                                    acumulado = 0;
                                 }
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 18
-                                    anchors.rightMargin: 14
-                                    spacing: 16
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 4
+                            }
+                            Column {
+                                width: parent.width
+                                spacing: libraryList.separacion
+                                Repeater {
+                                    model: win.projectList.slice(libraryList.paginaVista * libraryList.porPagina,
+                                                                 (libraryList.paginaVista + 1) * libraryList.porPagina)
+                                    delegate: Rectangle {
+                                        id: row
+                                        required property var modelData
+                                        width: libraryList.width
+                                        height: libraryList.altoFila
+                                        radius: 8
+                                        color: rowMouse.containsMouse ? "#191510" : "#13100D"
+                                        border.width: 1
+                                        border.color: "#211C16"
+                                        MouseArea {
+                                            id: rowMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                            onClicked: function(ev) {
+                                                if (ev.button === Qt.RightButton) {
+                                                    bibliotecaMenu.info = row.modelData;
+                                                    bibliotecaMenu.popup();
+                                                } else win.abrirProyecto(row.modelData.name);
+                                            }
+                                        }
                                         RowLayout {
-                                            spacing: 10
-                                            Text { text: row.modelData.name; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 15; font.weight: Font.DemiBold }
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 14
+                                            anchors.rightMargin: 10
+                                            spacing: 12
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                RowLayout {
+                                                    spacing: 10
+                                                    Text { text: row.modelData.name; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                                    Text {
+                                                        visible: !row.modelData.exists
+                                                        text: "carpeta no encontrada"
+                                                        color: "#EF5350"
+                                                        font.family: theme.ui
+                                                        font.pixelSize: 10
+                                                    }
+                                                }
+                                                //: La ruta: un clic la copia (el icono sale al pasar por encima).
+                                                Item {
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: rutaFila.implicitHeight
+                                                    Row {
+                                                        id: rutaFila
+                                                        width: parent.width
+                                                        spacing: 6
+                                                        Text {
+                                                            id: rutaTexto
+                                                            width: Math.min(implicitWidth, rutaFila.width - 18)
+                                                            text: row.modelData.root
+                                                            color: rutaRaton.containsMouse ? "#EDE6D8" : "#8A806F"
+                                                            font.family: theme.ui
+                                                            font.pixelSize: 10
+                                                            elide: Text.ElideMiddle
+                                                        }
+                                                        Icon {
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            name: "copy"
+                                                            size: 11
+                                                            tint: win.apps.analysis.accent
+                                                            opacity: rutaRaton.containsMouse ? 1 : (rowMouse.containsMouse ? 0.45 : 0)
+                                                        }
+                                                    }
+                                                    MouseArea {
+                                                        id: rutaRaton
+                                                        width: rutaTexto.width + 18
+                                                        height: parent.height
+                                                        hoverEnabled: true
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: win.copiarRuta(row.modelData.root)
+                                                        ToolTip.visible: containsMouse
+                                                        ToolTip.delay: 500
+                                                        ToolTip.text: "Copiar la ruta"
+                                                    }
+                                                }
+                                            }
                                             Text {
-                                                visible: !row.modelData.exists
-                                                text: "carpeta no encontrada"
-                                                color: "#EF5350"
+                                                text: row.modelData.files + " archivos\n" + Number(row.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
+                                                color: "#B0A694"
+                                                horizontalAlignment: Text.AlignRight
                                                 font.family: theme.ui
-                                                font.pixelSize: 11
+                                                font.pixelSize: 10
+                                                Layout.preferredWidth: 96
                                             }
-                                        }
-                                        //: La ruta: un clic la copia (el icono sale al pasar por encima).
-                                        Item {
-                                            Layout.fillWidth: true
-                                            implicitHeight: rutaFila.implicitHeight
-                                            Row {
-                                                id: rutaFila
-                                                width: parent.width
-                                                spacing: 6
-                                                Text {
-                                                    id: rutaTexto
-                                                    width: Math.min(implicitWidth, rutaFila.width - 18)
-                                                    text: row.modelData.root
-                                                    color: rutaRaton.containsMouse ? "#EDE6D8" : "#8A806F"
-                                                    font.family: theme.ui
-                                                    font.pixelSize: 11
-                                                    elide: Text.ElideMiddle
-                                                }
-                                                Icon {
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    name: "copy"
-                                                    size: 11
-                                                    tint: win.apps.analysis.accent
-                                                    opacity: rutaRaton.containsMouse ? 1 : (rowMouse.containsMouse ? 0.45 : 0)
-                                                }
+                                            Text {
+                                                text: (row.modelData.languages || []).slice(0, 4).join(" · ") + "\n" + row.modelData.when
+                                                color: "#8A806F"
+                                                font.family: theme.ui
+                                                font.pixelSize: 10
+                                                Layout.preferredWidth: 150
+                                                elide: Text.ElideRight
                                             }
-                                            MouseArea {
-                                                id: rutaRaton
-                                                width: rutaTexto.width + 18
-                                                height: parent.height
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: win.copiarRuta(row.modelData.root)
-                                                ToolTip.visible: containsMouse
-                                                ToolTip.delay: 500
-                                                ToolTip.text: "Copiar la ruta"
-                                            }
+                                            ActionButton { label: "ANÁLISIS"; compact: true; visible: row.modelData.exists; onClicked: win.openApp("analysis", { cmd: "openProject", name: row.modelData.name }) }
+                                            ActionButton { label: "CODE"; compact: true; visible: row.modelData.exists; onClicked: win.openApp("code", { cmd: "openProject", name: row.modelData.name }) }
+                                            //: Sin carpeta: lo útil es decir dónde está, no dos botones apagados.
+                                            ActionButton { label: "Reubicar…"; compact: true; visible: !row.modelData.exists; onClicked: win.pedirReubicar(row.modelData.name) }
                                         }
                                     }
-                                    Text {
-                                        text: row.modelData.files + " archivos\n" + Number(row.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
-                                        color: "#B0A694"
-                                        horizontalAlignment: Text.AlignRight
-                                        font.family: theme.ui
-                                        font.pixelSize: 11
-                                        Layout.preferredWidth: 110
-                                    }
-                                    Text {
-                                        text: (row.modelData.languages || []).slice(0, 4).join(" · ") + "\n" + row.modelData.when
-                                        color: "#8A806F"
-                                        font.family: theme.ui
-                                        font.pixelSize: 11
-                                        Layout.preferredWidth: 170
-                                        elide: Text.ElideRight
-                                    }
-                                    ActionButton { label: "ANÁLISIS"; visible: row.modelData.exists; onClicked: win.openApp("analysis", { cmd: "openProject", name: row.modelData.name }) }
-                                    ActionButton { label: "CODE"; visible: row.modelData.exists; onClicked: win.openApp("code", { cmd: "openProject", name: row.modelData.name }) }
-                                    //: Sin carpeta: lo útil es decir dónde está, no dos botones apagados.
-                                    ActionButton { label: "Reubicar…"; visible: !row.modelData.exists; onClicked: win.pedirReubicar(row.modelData.name) }
                                 }
                             }
                         }
+                        // ‹ página › — también con la rueda sobre la lista y con RePág/AvPág.
+                        RowLayout {
+                            Layout.alignment: Qt.AlignHCenter
+                            visible: libraryList.paginas > 1
+                            spacing: 10
+                            PageArrow { label: "‹"; enabled: libraryList.paginaVista > 0; onClicked: libraryList.irA(libraryList.paginaVista - 1) }
+                            Text {
+                                text: "Página " + (libraryList.paginaVista + 1) + " de " + libraryList.paginas
+                                color: "#9A9080"
+                                font.family: theme.ui
+                                font.pixelSize: 11
+                            }
+                            PageArrow { label: "›"; enabled: libraryList.paginaVista < libraryList.paginas - 1; onClicked: libraryList.irA(libraryList.paginaVista + 1) }
+                        }
+                        Shortcut { sequence: StandardKey.MoveToNextPage; enabled: win.page === "library"; onActivated: libraryList.irA(libraryList.paginaVista + 1) }
+                        Shortcut { sequence: StandardKey.MoveToPreviousPage; enabled: win.page === "library"; onActivated: libraryList.irA(libraryList.paginaVista - 1) }
                         ThemedMenu {
                             id: bibliotecaMenu
                             property var info: ({})
@@ -1246,7 +1329,7 @@ ApplicationWindow {
                             ThemedMenuItem { text: "Reubicar la carpeta…"; onTriggered: win.pedirReubicar(bibliotecaMenu.info.name) }
                         }
                         Text {
-                            visible: libraryList.count === 0
+                            visible: win.projectList.length === 0
                             Layout.alignment: Qt.AlignHCenter
                             Layout.bottomMargin: 200
                             text: "No hay proyectos todavía."
@@ -1472,10 +1555,16 @@ ApplicationWindow {
                         }
                         SectionTitle { text: "RAPIDEZ"; Layout.topMargin: 14 }
                         ToggleRow {
-                            label: "Abrir CODE al instante"
-                            detail: "Con el launcher abierto deja CODE preparado de fondo (usa algo de memoria)"
+                            label: "Abrir las apps al instante"
+                            detail: "Con el launcher abierto deja preparadas de fondo las que quepan en la memoria libre"
                             checked: app.pref("codeAlInstante") === "true"
                             onToggled: { app.setPref("codeAlInstante", checked ? "false" : "true"); checked = !checked; }
+                        }
+                        ToggleRow {
+                            label: "CODE listo al encender el equipo"
+                            detail: "Arranca oculto con Windows: ch-code y «Abrir con» son instantáneos desde la primera vez"
+                            checked: app.codeConWindows()
+                            onToggled: { app.ponerCodeConWindows(!checked); checked = app.codeConWindows(); }
                         }
                         ToggleRow {
                             label: "Minimizar el launcher al abrir un archivo"

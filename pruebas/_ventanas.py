@@ -289,7 +289,10 @@ def carga() -> None:
     esperar(300)
     js(v, f"codeEditor.openFile('{demo}/main.py', 2)")
     esperar(500)
-    check("CODE: abre la carpeta", js(v, "codeEditor.standaloneRoot").replace("\\", "/") == demo)
+    # La raíz de un proyecto de la biblioteca se abre como ESE proyecto (sus pestañas, su índice).
+    check("CODE: la carpeta de un proyecto se abre como el proyecto",
+          js(v, "codeEditor.standalone") is False and js(v, "app.projects.current") == "demo",
+          (js(v, "codeEditor.standalone"), js(v, "app.projects.current")))
     check("CODE: abre el archivo", str(js(v, "codeEditor.path")).endswith("main.py"))
     js(v, f"codeEditor.openFile('{demo}/notas.md')")
     esperar(400)
@@ -1188,8 +1191,9 @@ def editor_dividido() -> None:
         while pendientes:
             item = pendientes.pop()
             if item.metaObject().className().startswith("EditorPane"):
+                # En la ventana y no en su padre: cada editor va dentro del `Loader` de su pestaña.
                 if item.property("visible"):
-                    salida.append((str(item.property("path")).rsplit("/", 1)[-1], round(item.property("x"))))
+                    salida.append((str(item.property("path")).rsplit("/", 1)[-1], round(item.mapToScene(QPointF(0, 0)).x())))
                 continue
             pendientes.extend(item.childItems())
         return sorted(salida, key=lambda p: p[1])
@@ -1513,7 +1517,8 @@ def sesion_restaurada() -> None:
           (js(v, "codeEditor.path"), js(v, "codeEditor._activePane().currentLine")))
     check("y la vista donde se dejó", abs(js(v, "codeEditor._activePane().desplazamiento") - paso * 30) < paso,
           (js(v, "codeEditor._activePane().desplazamiento"), paso * 30))
-    check("lo que no se ve no se lee hasta mirarlo", leidas() == {"a.py": False, "b.py": True, "c.py": True},
+    # a.py, que no se ve, ni siquiera tiene editor todavía (se crea al mirarla: `cargaPestana`).
+    check("lo que no se ve no se lee hasta mirarlo", leidas() == {"b.py": True, "c.py": True},
           leidas())
     js(v, "codeEditor.currentIndex = 0")
     esperar(300)
@@ -2302,10 +2307,15 @@ def cerrar_sin_cambios() -> None:
 
     # Qt avisa de «texto cambiado» sin que nadie escriba (en Windows, con las pestañas restauradas
     # sin mirar, cerrar CODE preguntaba por cinco archivos intactos).
-    esperar(5000, lambda: panel_de("b.py") is not None)
+    # Sin mirarla no tiene ni editor (se crea al verla: ver `cargaPestana`), así que no hay nada
+    # que Qt pueda ensuciar; el aviso de Qt se prueba ya con su editor.
+    check("b.py restaurada sin mirar: su pestaña está, su editor aún no",
+          js(v, f"codeEditor._tabIndexFor('{raiz}/b.py')") == 1 and panel_de("b.py") is None
+          and js(v, "codeEditor._pane(1)") is None,
+          (js(v, f"codeEditor._tabIndexFor('{raiz}/b.py')"), panel_de("b.py") is not None, js(v, "codeEditor.path")))
+    js(v, "codeEditor.currentIndex = 1")
+    esperar(5000, lambda: panel_de("b.py") is not None and panel_de("b.py").property("_leida") is True)
     b = panel_de("b.py")
-    check("b.py restaurada y sin leer", b is not None and b.property("_leida") is False,
-          (b is not None, b.property("_leida") if b is not None else None, js(v, "codeEditor.path")))
     check("restaurar no la marca «sin guardar»", b is not None and b.property("dirty") is False,
           b.property("dirty") if b is not None else None)
     if b is not None:
@@ -2616,9 +2626,10 @@ def buscar_y_espacio() -> None:
     check("acoplar la devuelve a la columna", buscador.window() == v.root and not suelta.isVisible())
     check("y se recuerda", "buscar" not in json.loads(str(js(v, "app.uiPref('code.espacio')")))["sueltos"])
 
-    dock = _hijo_de_tipo(v.root.contentItem(), "TerminalDock")
+    check("la terminal no se crea hasta abrirla", _hijo_de_tipo(v.root.contentItem(), "TerminalDock") is None)
     js(v, "codeEditor.terminalOpen = true")
     esperar(1500)
+    dock = _hijo_de_tipo(v.root.contentItem(), "TerminalDock")
     antes = dock.property("count")
     js(v, "codeEditor.soltarPanel('terminal')")
     esperar(600)

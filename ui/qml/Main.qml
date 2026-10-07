@@ -15,8 +15,8 @@ ApplicationWindow {
     minimumWidth: 1080
     minimumHeight: 620
     // ANÁLISIS es su propio proceso; el launcher y CODE se hablan por `ipc`.
-    visible: true
-    visibility: Window.Maximized
+    // De reserva (preparada por el launcher) espera oculta a su primer encargo.
+    visibility: ipc.enReserva ? Window.Hidden : Window.Maximized
     color: theme.background
     title: app.projects.current
            ? "Chimera ANÁLISIS — " + app.projects.current

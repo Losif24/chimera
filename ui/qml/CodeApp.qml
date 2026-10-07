@@ -16,19 +16,36 @@ CodeEditor {
 
     Component.onCompleted: {
         var first = ipc.initialMessage;
-        // Preparada de antemano y oculta: espera a `activar`.
-        if (first && first.cmd === "reserva") return;
+        // Preparada de antemano y oculta: espera a `activar`, con el último proyecto ya
+        // montado (ver `AnfitrionCode.preparar`): árbol y pestañas salen en el primer fotograma.
+        if (first && first.cmd === "reserva") {
+            if (app.projects.current) codeEditor.prepararReserva();
+            else { codeEditor.cargarMenus(); codeEditor.precompilarLuego(); }
+            return;
+        }
         codeEditor.activar(first);
     }
 
+    // Proyecto, árbol y pestañas de la última sesión ANTES de enseñar la ventana: sale con el
+    // archivo que se dejó abierto, nunca con «… está abierta» mientras llegan (el árbol es al
+    // instante, ver `Bridge.projectFilesAlInstante`; cada pestaña lee su archivo al verse).
     function activar(m) {
+        var actual = app.projects.current;
+        var mismoProyecto = !m || !m.cmd || m.cmd === "focus"
+                            || (m.cmd === "openProject" && m.name === actual)
+                            || (m.cmd === "openFolder" && actual !== "" && codeEditor.proyectoDeRaiz(m.folder) === actual);
+        if (!mismoProyecto) codeEditor.soltarReserva();
         if (m && m.cmd && m.cmd !== "focus") codeEditor.handleMessage(m);
         else codeEditor.openLastSession();
         // Las pestañas que tenía ese proyecto (un archivo suelto o una ventana nueva, ninguna).
         codeEditor.restaurarSesion();
         codeEditor._present();
-        ipc.announceReady();
-        if (!ipc.isRunning("launcher")) updater.check(false);
+        codeEditor.trasPrimerFotograma(function() {
+            codeEditor.cargarMenus();
+            codeEditor.precompilarLuego();
+            ipc.announceReady();
+            if (!ipc.isRunning("launcher")) updater.check(false);
+        });
     }
 
     function handleMessage(m) {

@@ -20,17 +20,20 @@ import time
 from pathlib import Path
 
 import shiboken6
-from PySide6.QtCore import Property, QObject, QProcess, Signal, Slot
+from PySide6.QtCore import Property, QCoreApplication, QObject, QProcess, QTimer, Signal, Slot
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from ..apps import APPS
+from ..apps import APPS, VENTANAS
 from ..entrega_rapida import RESERVA as _RESERVA
-from ..entrega_rapida import nombre_tuberia
+from ..entrega_rapida import nombre_tuberia, reserva_de
 
 #: Un CODE preparado de fondo por el launcher, sin candado de «code»: se
 #: queda con él (y enseña su ventana ya creada) al primer encargo.
 RESERVA = _RESERVA
-ROLES = tuple(app.rol for app in APPS) + (RESERVA,)
+#: La reserva de cada app que abre el launcher, y al revés.
+RESERVAS = {rol: reserva_de(rol) for rol in VENTANAS}
+ROL_DE_RESERVA = {reserva: rol for rol, reserva in RESERVAS.items()}
+ROLES = tuple(app.rol for app in APPS) + tuple(RESERVAS.values())
 
 #: El .exe de cada rol dentro de la carpeta instalada.
 EXE_NAMES = {app.rol: app.exe + ".exe" for app in APPS}
@@ -76,6 +79,8 @@ if sys.platform == "win32":
     _kernel32.OpenMutexW.restype = wintypes.HANDLE
     _kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     _SYNCHRONIZE = 0x00100000
     _ERROR_ALREADY_EXISTS = 183
 else:
@@ -185,17 +190,44 @@ def launch(role: str, message: dict | None = None) -> bool:
     return bool(ok)
 
 
+def reserva_lista(role: str) -> bool:
+    """Si la reserva del rol ya está montada: sólo entonces escucha (ver `Hub.reserva_montada`)."""
+    reserva = RESERVAS.get(role)
+    return reserva is not None and is_running(reserva) and _socket_alive(reserva)
+
+
+def deliver_a_reserva(role: str, message: dict) -> bool:
+    """Con el rol cerrado, a su reserva si ya está montada: se ve al instante. A medio
+    montar no: esperarla costaba hasta 1,5 s y luego se arrancaba otra igual."""
+    return not is_running(role) and reserva_lista(role) and deliver(RESERVAS[role], message)
+
+
 def send(role: str, message: dict) -> bool:
-    """Al rol abierto; si no lo está, a la reserva de CODE o lo arranca."""
-    return (deliver(role, message)
-            or (role == "code" and not is_running("code") and deliver(RESERVA, message))
-            or launch(role, message))
+    """Al rol abierto; si no lo está, a su reserva o lo arranca."""
+    return deliver(role, message) or deliver_a_reserva(role, message) or launch(role, message)
+
+
+def prioridad_baja(baja: bool) -> None:
+    """Una reserva se prepara con la CPU por detrás de lo que se está usando; al despertar
+    vuelve a la normal. No el «modo de fondo» de Windows: recorta también su memoria y su
+    disco, y medido tardaba 10 s en montarse y no contestaba a tiempo al despertarla."""
+    if _kernel32 is None:
+        return
+    below_normal, normal = 0x00004000, 0x00000020
+    _kernel32.SetPriorityClass(_kernel32.GetCurrentProcess(), below_normal if baja else normal)
 
 
 class Hub(QObject):
-    """El extremo de un proceso: escucha lo suyo y manda a los demás."""
+    """El extremo de un proceso: escucha lo suyo y manda a los demás.
+
+    Con el rol de reserva de ANÁLISIS, DB o R (CODE lleva la suya en
+    `AnfitrionCode`) la ventana ya está creada y oculta: el primer encargo
+    la despierta (`_despertar`) y toma el candado del rol de verdad."""
 
     messageReceived = Signal("QVariantMap")
+    enReservaChanged = Signal()
+    #: Para Python: reanudar lo que la reserva dejó parado.
+    despertada = Signal()
 
     def __init__(self, role: str, initial: dict | None = None, parent=None):
         super().__init__(parent)
@@ -205,15 +237,47 @@ class Hub(QObject):
         self._server = QLocalServer(self)
         self._server.newConnection.connect(self._accept)
         self._sockets: set = set()
+        self._vigia: QTimer | None = None
 
-    role = Property(str, lambda self: self._role, constant=True)
+    role = Property(str, lambda self: ROL_DE_RESERVA.get(self._role, self._role), constant=True)
     #: El mensaje con el que se arrancó este proceso (vacío si ninguno).
     initialMessage = Property("QVariantMap", lambda self: self._initial, constant=True)
+    #: La ventana espera oculta su primer encargo.
+    enReserva = Property(bool, lambda self: self._en_reserva(), notify=enReservaChanged)
+
+    def _en_reserva(self) -> bool:
+        return self._role in ROL_DE_RESERVA and self._role != RESERVA
 
     def listen(self) -> bool:
-        """`False` si ya hay otra copia de este rol abierta."""
+        """`False` si ya hay otra copia de este rol abierta. Una reserva sólo toma el
+        candado y se pone de fondo: escucha cuando acaba de montarse (`reserva_montada`)."""
         if not _acquire(self._role):
             return False
+        if self._role not in ROL_DE_RESERVA:
+            self._escuchar()
+            return True
+        prioridad_baja(True)
+        if self._en_reserva():
+            # Sin launcher no hay a quién servir: la reserva se va sola.
+            self._vigia = QTimer(self)
+            self._vigia.setInterval(4000)
+            self._vigia.timeout.connect(self._vigilar_launcher)
+            self._vigia.start()
+        return True
+
+    def reserva_montada(self) -> bool:
+        """La ventana de reserva ya está hecha: desde ahora acepta encargos. `False` si
+        mientras tanto se abrió la app de verdad (la reserva sobra y se cierra)."""
+        if is_running(ROL_DE_RESERVA[self._role]):
+            return False
+        self._escuchar()
+        return True
+
+    def _vigilar_launcher(self) -> None:
+        if self._en_reserva() and not is_running("launcher"):
+            QCoreApplication.quit()
+
+    def _escuchar(self) -> None:
         name = server_name(self._role)
         self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         if not self._server.listen(name):
@@ -222,7 +286,6 @@ class Hub(QObject):
                 # El candado es nuestro: se abre igual, sólo que sorda.
                 print(f"ipc: no se pudo escuchar en {name}: "
                       f"{self._server.errorString()}", file=sys.stderr)
-        return True
 
     def close(self) -> None:
         # Un Hub que ya atendió conexiones NO se puede destruir a mitad de
@@ -278,8 +341,37 @@ class Hub(QObject):
             message = json.loads(line.decode("utf-8"))
         except ValueError:
             return
-        if isinstance(message, dict) and message.get("cmd"):
+        if not (isinstance(message, dict) and message.get("cmd")):
+            return
+        if self._en_reserva():
+            # Después del «ok» al que lo mandó: despertar enseña la ventana.
+            QTimer.singleShot(0, lambda m=message: self._despertar(m))
+            return
+        self.messageReceived.emit(message)
+
+    def _despertar(self, message: dict) -> None:
+        """De reserva a app: suelta la tubería de reserva, toma la del rol y
+        le pasa el encargo a la ventana, que ya estaba creada."""
+        if not self._en_reserva():
             self.messageReceived.emit(message)
+            return
+        rol = ROL_DE_RESERVA[self._role]
+        if message.get("cmd") == "quit" or not _acquire(rol):
+            # Se abrió otra copia del rol mientras tanto: el encargo es suyo.
+            if message.get("cmd") != "quit":
+                deliver(rol, message, patience_ms=15000)
+            QCoreApplication.quit()
+            return
+        self._vigia.stop()
+        self._server.close()
+        _release(self._role)
+        self._role = rol
+        self._escuchar()
+        prioridad_baja(False)
+        self.enReservaChanged.emit()
+        self.despertada.emit()
+        self.messageReceived.emit(message)
+        self.announceReady()
 
     # ── desde QML ───────────────────────────────────────────────────────────
     @Slot(str, "QVariantMap", result=bool)
@@ -300,5 +392,5 @@ class Hub(QObject):
     @Slot()
     def announceReady(self) -> None:
         """Avisa al launcher (si está abierto) de que esta ventana ya se ve."""
-        if self._role != "launcher":
+        if self._role != "launcher" and not self._en_reserva():
             deliver("launcher", {"cmd": "ready", "role": self._role})

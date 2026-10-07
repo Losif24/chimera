@@ -299,11 +299,22 @@ VentanaSinMarco {
     }
     Connections {
         target: ipc
-        function onMessageReceived(message) { rApp.handleMessage(message); }
+        function onMessageReceived(message) {
+            if (rApp._sinArrancar) rApp._arrancar(message);
+            else rApp.handleMessage(message);
+        }
     }
 
+    //: De reserva (preparada por el launcher): R arranca con el primer encargo,
+    //: que dice en qué carpeta, y con la ventana ya puesta.
+    property bool _sinArrancar: false
     Component.onCompleted: {
-        var primero = ipc.initialMessage || {};
+        if (ipc.enReserva) rApp._sinArrancar = true;
+        else rApp._arrancar(ipc.initialMessage || {});
+    }
+
+    function _arrancar(primero) {
+        rApp._sinArrancar = false;
         // La carpeta de trabajo: la pedida, la del script que se abre, o la última.
         var conScript = primero.cmd === "abrirScript" || primero.cmd === "ejecutarScript";
         var inicio = primero.cmd === "abrirCarpeta" ? primero.folder

@@ -125,6 +125,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-db.e
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-db.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Tasks: comandos
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-r.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\ch-r.exe"; Flags: uninsdeletekey; Tasks: comandos
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ch-r.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Tasks: comandos
+; «CODE listo al encender el equipo» (ajustes del launcher) escribe esta entrada; desinstalar la quita.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "ChimeraCode"; Flags: uninsdeletevalue dontcreatekey
 
 ; Clic derecho sobre una carpeta, sobre el fondo de una carpeta y sobre un archivo.
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\ChimeraCode"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Abrir con Chimera CODE"; Flags: uninsdeletekey; Tasks: menucontextual

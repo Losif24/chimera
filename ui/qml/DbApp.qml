@@ -484,7 +484,8 @@ VentanaSinMarco {
     Component.onCompleted: {
         var primero = ipc.initialMessage;
         if (primero && primero.cmd) dbApp.handleMessage(primero);
-        dbApp._present();
+        // De reserva se queda oculta: la enseña su primer encargo.
+        if (!ipc.enReserva) dbApp._present();
         ipc.announceReady();
     }
 

@@ -27,27 +27,41 @@ from PySide6.QtQuick import QQuickWindow
 from .. import __version__
 from ..apps import APPS, POR_ROL, VENTANAS
 from ..render.theme import THEME, tema_code
-from . import db_bridge, ipc, logs
-from .bridge import ESCALA_ARRANQUE, Bridge, escala_guardada, para_qml
-from .db_bridge import DbBridge
+from . import ipc, logs, reservas
+from .bridge import ESCALA_ARRANQUE, Bridge, _load_launcher_prefs, escala_guardada, para_qml
 from .iconprovider import PROVIDER_ID, IconProvider
-from .launcher_bridge import LauncherBridge
 from .pantallas import pantallas
-from .r_bridge import RBridge
 from .updater import Updater
 
-# Importar el módulo es lo que REGISTRA `GraphItem` como tipo de QML.  Sin esta
-# línea el `import chimera 1.0` de la ventana falla con un mensaje que habla de
-# un módulo que no existe, y no de un import que falta.
-from . import db_grafica  # noqa: F401
+# Importar el módulo es lo que REGISTRA sus tipos de QML.  Sin esta línea el
+# `import chimera 1.0` de la ventana falla con un mensaje que habla de un
+# módulo que no existe, y no de un import que falta. Éstos los usa CODE; los
+# de una sola app, en `_registrar_tipos`.
 from . import depuracion  # noqa: F401
 from . import edicion  # noqa: F401
 from . import explorar  # noqa: F401
-from . import graphitem  # noqa: F401
 from . import highlighter  # noqa: F401
 from . import historia  # noqa: F401
 from . import sql_en_db  # noqa: F401
 from . import terminal  # noqa: F401
+
+
+#: CODE cerrado se queda caliente este rato sin launcher (ver `AnfitrionCode._quedarse_caliente`).
+RESIDENTE_MAX_S = 30 * 60
+
+
+def _al_instante() -> bool:
+    """La opción del launcher «Abrir las apps al instante» (de fábrica, encendida)."""
+    return str(_load_launcher_prefs().get("launcher.codeAlInstante", "true")) == "true"
+
+
+def _registrar_tipos(role: str) -> None:
+    """Lo que sólo usa una app, al montarla: importarlo todo en cada arranque le costaba a
+    CODE ~0,2 s (medido: `db_bridge` trae servidores, credenciales y urllib)."""
+    if role == "db":
+        from . import db_grafica  # noqa: F401 — `GraficaDb`
+    elif role == "analysis":
+        from . import graphitem  # noqa: F401 — `GraphItem`
 
 QML_DIR = Path(__file__).resolve().parent / "qml"
 
@@ -197,14 +211,16 @@ class AnfitrionCode(QObject):
         self.ventanas: list[Ventana] = []
         self._orden: list[Ventana] = []
         self._preparada: Ventana | None = None
+        #: Desde cuándo es reserva por haberse cerrado CODE (None: la preparó el launcher).
+        self._residente_desde: float | None = None
+        #: Arrancada con Windows («CODE listo al encender el equipo»): sin caducar, sólo la memoria.
+        self.persistente = False
+        self._vigia: QTimer | None = None
         if hub is not None:
             hub.messageReceived.connect(self.recibir)
         if reserva:
             # Sin launcher no hay a quién servir: la reserva se va sola.
-            self._vigia = QTimer(self)
-            self._vigia.setInterval(4000)
-            self._vigia.timeout.connect(self._vigilar_reserva)
-            self._vigia.start()
+            self._vigilar_desde_ya()
 
     # ── crear y repartir ────────────────────────────────────────────────────
     def crear(self, mensaje: dict | None, project_name: str | None = None,
@@ -215,6 +231,7 @@ class AnfitrionCode(QObject):
         # propio contexto raíz y revienta al salir. Se borra en `_desmontar_ventana`.
         contexto = QQmlContext(self.engine.rootContext())
         bridge = Bridge()
+        bridge.solo_editor()
         bridge.set_auto_reindex(False)
         opened = bridge.start(project_name) if con_proyecto else False
         bridge.attach_context(contexto)
@@ -242,8 +259,11 @@ class AnfitrionCode(QObject):
         return ventana
 
     def preparar(self) -> bool:
-        """Una ventana creada y oculta, lista para el primer encargo."""
-        self._preparada = self.crear({"cmd": "reserva"}, oculta=True)
+        """Una ventana creada y oculta, lista para el primer encargo. Con el
+        último proyecto de CODE ya abierto: leer su índice es lo que más tarda."""
+        prefs = _load_launcher_prefs()
+        ultimo = prefs.get("lastCodeValue") if prefs.get("lastCodeKind") == "project" else None
+        self._preparada = self.crear({"cmd": "reserva"}, ultimo, oculta=True, con_proyecto=bool(ultimo))
         return self._preparada is not None
 
     @Slot("QVariantMap")
@@ -307,14 +327,33 @@ class AnfitrionCode(QObject):
             self.hub.messageReceived.disconnect(self.recibir)
             self.hub.close()
         self.hub, self.en_reserva = principal, False
+        self._residente_desde = None
+        ipc.prioridad_baja(False)
         principal.messageReceived.connect(self.recibir)
-        self._vigia.stop()
+        if self._vigia is not None:
+            self._vigia.stop()
         for ventana in self.ventanas:
             ventana.hub = principal
         self.atender(mensaje)
 
+    def _vigilar_desde_ya(self) -> None:
+        if self._vigia is None:
+            self._vigia = QTimer(self)
+            self._vigia.setInterval(4000)
+            self._vigia.timeout.connect(self._vigilar_reserva)
+        self._vigia.start()
+
     def _vigilar_reserva(self) -> None:
-        if self.en_reserva and not ipc.is_running("launcher"):
+        """La del launcher se va con él. La que se quedó al cerrar CODE, al pasar
+        `RESIDENTE_MAX_S` sin usarse o si la memoria se pone justa (con launcher, decide él)."""
+        if not self.en_reserva or ipc.is_running("launcher"):
+            return
+        caducada = not self.persistente and time.monotonic() - (self._residente_desde or 0) > RESIDENTE_MAX_S
+        if self._residente_desde is None or caducada:
+            QCoreApplication.quit()
+            return
+        disponible, total = reservas.memoria()
+        if not reservas.planear(["code"], disponible, total, {"code"}):
             QCoreApplication.quit()
 
     # ── cerrar ──────────────────────────────────────────────────────────────
@@ -328,8 +367,31 @@ class AnfitrionCode(QObject):
         _desmontar_ventana(ventana)
         # La sesión, cuando la ventana ya no exista y no quede un enlace leyéndola.
         QTimer.singleShot(500, sesion.close)
-        if not any(v.root is not None and v.root.isVisible() for v in self.ventanas):
+        if not any(v.root is not None and v.root.isVisible() for v in self.ventanas) \
+                and not self._quedarse_caliente():
             QCoreApplication.quit()
+
+    def _quedarse_caliente(self) -> bool:
+        """Cerrada la última ventana, el proceso no se va: pasa a reserva oculta con el último
+        proyecto montado, y el próximo «Abrir con CODE» (o `ch-code`) enseña una ventana ya
+        hecha en vez de arrancar en frío (~3 s medidos). Sólo con «al instante» encendido y
+        memoria de sobra (`reservas.py`); sin usarse, se va a los `RESIDENTE_MAX_S`."""
+        if os.environ.get("CHIMERA_SIN_RESERVA") or self.hub is None or not (self.persistente or _al_instante()):
+            return False
+        disponible, total = reservas.memoria()
+        if not reservas.planear(["code"], disponible, total):
+            return False
+        reserva = ipc.Hub(ipc.RESERVA)
+        if not reserva.listen():                       # ya hay otra reserva de CODE
+            return False
+        self.hub.messageReceived.disconnect(self.recibir)
+        self.hub.close()
+        self.hub, self.en_reserva = reserva, True
+        reserva.messageReceived.connect(self.recibir)
+        self._residente_desde = time.monotonic()
+        self._vigilar_desde_ya()
+        # Si mientras se montaba se abrió otro CODE, éste sobra.
+        return self.preparar() and reserva.reserva_montada()
 
     def cerrar_todo(self) -> None:
         """Ventanas, contextos, componente y motor, en ese orden y con los
@@ -403,23 +465,31 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
         if ventana is None:
             anfitrion.cerrar_todo()
         return ventana
+    _registrar_tipos(role)
     engine = QQmlApplicationEngine()
     engine.addImageProvider(PROVIDER_ID, IconProvider())
     context = engine.rootContext()
+    # Cada puente se importa sólo en su app (ver `_registrar_tipos`).
     if role == "launcher":
+        from .launcher_bridge import LauncherBridge
         bridge = LauncherBridge(hub)
         opened = False
     elif role == "db":
+        from .db_bridge import DbBridge
         bridge = DbBridge()
         opened = False
     elif role == "r":
+        from .r_bridge import RBridge
         bridge = RBridge()
         opened = False
     else:
         bridge = Bridge()
         # El reindexado automático lo lleva ANÁLISIS: dos procesos
-        # reescribiendo el mismo índice a la vez se pisan.
-        bridge.set_auto_reindex(role == "analysis")
+        # reescribiendo el mismo índice a la vez se pisan. En reserva espera a despertar.
+        en_reserva = hub is not None and hub.enReserva
+        bridge.set_auto_reindex(role == "analysis" and not en_reserva)
+        if role == "analysis" and en_reserva:
+            hub.despertada.connect(lambda: bridge.set_auto_reindex(True))
         opened = bridge.start(project_name)
         bridge.attach_context(context)
     _contexto_comun(context, role, updater)
@@ -474,8 +544,11 @@ def run(project_name: str | None = None, role: str = "analysis",
 
     # El tamaño de ANÁLISIS y el de DB: Qt sólo lo lee al crear la aplicación, y no se hereda a CODE.
     escala = ""
-    if "QT_SCALE_FACTOR" not in os.environ:
-        escala = escala_guardada() if role == "analysis" else db_bridge.escala_guardada() if role == "db" else ""
+    if "QT_SCALE_FACTOR" not in os.environ and role == "analysis":
+        escala = escala_guardada()
+    elif "QT_SCALE_FACTOR" not in os.environ and role == "db":
+        from .db_bridge import escala_guardada as escala_db
+        escala = escala_db()
     if escala and escala != "1":
         os.environ["QT_SCALE_FACTOR"] = escala
     app = QGuiApplication(sys.argv)
@@ -484,17 +557,33 @@ def run(project_name: str | None = None, role: str = "analysis",
         ESCALA_ARRANQUE[0] = escala
     if role == "code":
         return _run_code(app, project_name, message)
-    if os.environ.pop("CHIMERA_REABRIENDO", None):
+    reabriendo = bool(os.environ.pop("CHIMERA_REABRIENDO", None))
+    if reabriendo:
         # La ventana de antes se está cerrando (se reabre con otro tamaño): se espera a que
         # suelte su candado; si no, ésta le pasaría el encargo a ella y se cerraría.
         limite = time.monotonic() + 15
         while ipc.is_running(role) and time.monotonic() < limite:
             time.sleep(0.1)
-    # Una sola copia por rol: la segunda le pasa su encargo a la primera.
-    hub = ipc.Hub(role, message)
-    if not hub.listen():
-        ipc.deliver(role, message or {"cmd": "focus"}, patience_ms=15000)
-        return 0
+        # Una reserva de este rol nació con el tamaño viejo: fuera.
+        reserva = ipc.RESERVAS.get(role)
+        if reserva and ipc.is_running(reserva):
+            ipc.deliver(reserva, {"cmd": "quit"})
+    en_reserva = (message or {}).get("cmd") == "reserva"
+    if en_reserva:
+        # Preparada de fondo por el launcher (ver `ipc.Hub._despertar`).
+        hub = ipc.Hub(ipc.RESERVAS[role])
+        if ipc.is_running(role) or not hub.listen():
+            return 0
+    else:
+        encargo = message or {"cmd": "focus"}
+        # A la reserva, si la hay: ya está cargada. Al reabrir no, que tiene el tamaño viejo.
+        if not reabriendo and ipc.deliver_a_reserva(role, encargo):
+            return 0
+        # Una sola copia por rol: la segunda le pasa su encargo a la primera.
+        hub = ipc.Hub(role, message)
+        if not hub.listen():
+            ipc.deliver(role, encargo, patience_ms=15000)
+            return 0
     logs.install(role)
     app.setWindowIcon(_window_icon(role))
 
@@ -504,6 +593,9 @@ def run(project_name: str | None = None, role: str = "analysis",
               "de aquí arriba: casi siempre es una errata en un archivo .qml.",
               file=sys.stderr)
         return 3
+    if en_reserva and not hub.reserva_montada():
+        ventana.cerrar()
+        return 0
 
     # Para las pruebas del empaquetado: cargar, esperar y salir con 0.
     smoke = os.environ.get("CHIMERA_SMOKE_MS")
@@ -529,7 +621,7 @@ def _run_code(app: QGuiApplication, project_name: str | None, message: dict | No
     else:
         encargo = message or {"cmd": "focus"}
         # Antes de tomar el candado: la reserva lo necesita para despertar.
-        if not ipc.is_running("code") and ipc.deliver(ipc.RESERVA, encargo):
+        if ipc.deliver_a_reserva("code", encargo):
             return 0
         hub = ipc.Hub("code", message)
         if not hub.listen():
@@ -542,6 +634,10 @@ def _run_code(app: QGuiApplication, project_name: str | None, message: dict | No
     app.setWindowIcon(_window_icon("code"))
     app.setQuitOnLastWindowClosed(False)
     anfitrion = AnfitrionCode(hub, Updater(app), reserva=cmd == "reserva")
+    if cmd == "reserva" and message.get("persistente"):
+        # Arrancada con Windows: se queda aunque no haya launcher (ver `inicio_windows.py`).
+        anfitrion.persistente = True
+        anfitrion._residente_desde = time.monotonic()
     if cmd == "reserva":
         ok = anfitrion.preparar()
     else:
@@ -552,6 +648,10 @@ def _run_code(app: QGuiApplication, project_name: str | None, message: dict | No
               "de aquí arriba: casi siempre es una errata en un archivo .qml.",
               file=sys.stderr)
         return 3
+    # La reserva ya montada empieza a aceptar encargos; si CODE se abrió entretanto, sobra.
+    if cmd == "reserva" and not hub.reserva_montada():
+        anfitrion.cerrar_todo()
+        return 0
     smoke = os.environ.get("CHIMERA_SMOKE_MS")
     if smoke:
         QTimer.singleShot(int(smoke), app.quit)
