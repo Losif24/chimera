@@ -670,6 +670,8 @@ class GraphBridge(QObject):
         #: La carpeta abierta en la rama por módulos: None = recién abierto (se saltan los envoltorios),
         #: "" = la raíz pedida a mano.
         self._rama_raiz: str | None = None
+        #: La rama por módulos sólo si se pide: por defecto, el proyecto entero (se recuerda).
+        self._por_modulos = _load_analisis_prefs().get("porModulos") == "1"
         self._role_focus = ""
         self._hops = 1
         self._selected = ""
@@ -865,6 +867,22 @@ class GraphBridge(QObject):
 
     ramaRaiz = Property(str, _get_rama_raiz, notify=modeChanged)
 
+    def _get_por_modulos(self) -> bool:
+        return self._por_modulos
+
+    porModulos = Property(bool, _get_por_modulos, notify=modeChanged)
+
+    @Slot(bool)
+    def setPorModulos(self, value: bool) -> None:
+        """Rama por módulos (entrar carpeta a carpeta) o el proyecto entero de una vez."""
+        if value == self._por_modulos:
+            return
+        self._por_modulos = value
+        self._rama_raiz = None                       # al volver a módulos, se saltan los envoltorios
+        _guardar_pref("porModulos", "1" if value else "0")
+        self.modeChanged.emit()
+        self.rebuild(keep_view=False)
+
     def _get_migas(self) -> list:
         """Las migas de la rama por módulos: [{nombre, ruta}], del proyecto a la carpeta abierta ([] si no hay)."""
         escena = self._item.scene if self._item is not None else None
@@ -1042,7 +1060,7 @@ class GraphBridge(QObject):
         medida = None if exportar or (modo not in RESPONSIVE and modo != "vecindario") else self._medida()
         return {"modo": modo, "por_papel": self._by_role, "solo_atras": self._only_backward,
                 "enfoque": self._enfoque, "elegido": self._selected, "saltos": self._hops,
-                "raiz": self._rama_raiz, "medida": medida}
+                "raiz": self._rama_raiz, "modulos": self._por_modulos, "medida": medida}
 
     def rebuild(self, keep_view: bool = True) -> None:
         view = self._session.view
@@ -1134,7 +1152,7 @@ class GraphBridge(QObject):
     def _clave(self, view: ProjectView, estado: dict) -> tuple:
         vista = view.enfocada if estado["enfoque"] and view.enfocada is not None else view
         return (estado["modo"], estado["por_papel"], estado["solo_atras"], vista.name, estado["medida"],
-                estado["enfoque"], estado["raiz"] if estado["modo"] == "rama" else "")
+                estado["enfoque"], (estado["raiz"], estado["modulos"]) if estado["modo"] == "rama" else "")
 
     def _scene_for(self, view: ProjectView, *, exportar: bool = False, estado: dict | None = None):
         """La escena de la vista pedida, reutilizando la anterior si vale (el vecindario no se guarda).
@@ -1163,7 +1181,7 @@ class GraphBridge(QObject):
         if modo == "capas":
             scene = layers(view, scheme, estado["solo_atras"], size=medida)
         elif modo == "rama":
-            scene = self._rama(view, scheme, estado["raiz"])
+            scene = self._rama(view, scheme, estado["raiz"], estado["modulos"])
         elif modo in RESPONSIVE:
             scene = LAYOUTS[modo](view, scheme, size=medida)
         else:
@@ -1231,13 +1249,13 @@ class GraphBridge(QObject):
         if self._mode == "historia":
             self.rebuild(keep_view=False)
 
-    def _rama(self, view: ProjectView, scheme: ColorScheme, raiz: str | None):
-        """La rama de siempre (todos los archivos); por módulos cuando el proyecto es grande."""
+    def _rama(self, view: ProjectView, scheme: ColorScheme, raiz: str | None, por_modulos: bool):
+        """La rama de siempre (todos los archivos); por módulos sólo si se pide."""
         def clasica(vista: ProjectView):
             if vista is view:
                 return concept_map(view, scheme, vacias=self._vacias(view))
             return concept_map(vista, ColorScheme(vista, scheme.by_role))
-        return rama_de(view, scheme, raiz, clasica)
+        return rama_de(view, scheme, raiz, clasica, por_modulos)
 
     def _vacias(self, view: ProjectView) -> list[str]:
         """Las carpetas vacías del proyecto: en la rama salen como bloques donde soltar archivos.

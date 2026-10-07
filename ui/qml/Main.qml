@@ -242,6 +242,12 @@ ApplicationWindow {
     function openEditor(path) {
         ipc.send("code", { cmd: "openFile", project: app.projects.current, path: path, line: 0 });
     }
+    // Doble clic o Intro en el mapa: un módulo de la rama (carpeta/ o fuera:…) no se
+    // abre en CODE (es una carpeta y daba «Permission denied»): se entra en él.
+    function abrirOEntrar(path) {
+        if (path.endsWith("/") || path.indexOf("fuera:") === 0) app.graph.activate(path);
+        else window.openEditor(path);
+    }
 
     // El botón «casa»: al launcher, abriéndolo si hace falta.
     function returnToLauncher() {
@@ -383,9 +389,7 @@ ApplicationWindow {
     Shortcut { sequence: "Up";           enabled: window.teclasLibres; onActivated: window.navegar(0, -1) }
     Shortcut { sequence: "Down";         enabled: window.teclasLibres; onActivated: window.navegar(0, 1) }
     Shortcut { sequences: ["Return", "Enter"]; enabled: window.teclasLibres && window.selected !== ""
-               // Un módulo de la rama (carpeta/ o fuera:…) no se abre en CODE: se entra en él.
-               onActivated: window.selected.endsWith("/") || window.selected.indexOf("fuera:") === 0
-                            ? app.graph.activate(window.selected) : window.openEditor(window.selected) }
+               onActivated: window.abrirOEntrar(window.selected) }
     Shortcut { sequences: ["Menu", "Shift+F10"]; enabled: window.teclasLibres && window.selected !== ""
                                          onActivated: window.acciones(window.selected, inspector, 40, 0) }
     // Una tecla por vista en el orden de la barra; el `if` cubre que haya menos vistas que teclas.
@@ -639,7 +643,7 @@ ApplicationWindow {
                         }
                     }
                     onPicked: function(path) { app.graph.select(path); files.revealSelected(); }
-                    onActivated: function(path) { window.openEditor(path); }
+                    onActivated: function(path) { window.abrirOEntrar(path); }
                     onCleared: app.graph.clearSelection()
                     onFlash: function(message) { window.flash(message); }
                     onFullscreenToggled: window.graphFullscreen = !window.graphFullscreen

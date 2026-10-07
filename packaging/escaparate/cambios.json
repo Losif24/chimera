@@ -192,5 +192,8 @@
   ],
   "1.17.0": [
     "Mejora en rendimiento en Chimera CODE"
+  ],
+  "1.17.1": [
+    "Mejoras en Chimera Analysis"
   ]
 }

@@ -7,7 +7,7 @@ Rectangle {
 
     property string modo: ""
     property bool porPapel: false
-    //: La rama por módulos (proyecto grande): se lee de otra manera.
+    //: La rama por módulos (encendida a mano): se lee de otra manera.
     property bool modulos: false
     //: Hay flechas a trazos en el dibujo (deducidas, sin confirmar por el proyecto).
     property bool deducidas: false

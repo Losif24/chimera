@@ -69,19 +69,21 @@ class Modulos(ProyectoTemporal):
         self.assertIsNone(escena.node("app/src/main.py"))
         # Entrar en «sus archivos» es la rama de siempre con sólo esos.
         hoja = M.rama_de(self.vista, ColorScheme(self.vista), "app/src/*",
-                         lambda v: concept_map(v, ColorScheme(v)))
+                         lambda v: concept_map(v, ColorScheme(v)), por_modulos=True)
         self.assertEqual({n.path for n in hoja.nodes} | {hoja.hub.path},
                          {"app/src/__init__.py", "app/src/main.py"})
 
-    def test_la_rama_de_siempre_en_proyectos_normales_y_en_las_hojas(self):
+    def test_el_proyecto_entero_salvo_que_se_pidan_modulos(self):
         clasica = lambda v: concept_map(v, ColorScheme(v))
-        normal = M.rama_de(self.vista, ColorScheme(self.vista), None, clasica)
-        self.assertFalse(getattr(normal, "_modulos", False))
-        with mock.patch.object(M, "MODULOS_DESDE", 3), mock.patch.object(M, "HOJA_MAX", 2):
-            grande = M.rama_de(self.vista, ColorScheme(self.vista), None, clasica)
-            self.assertTrue(grande._modulos)
-            self.assertEqual(grande._raiz, "app/src")
-            hoja = M.rama_de(self.vista, ColorScheme(self.vista), "app/src/core", clasica)
+        with mock.patch.object(M, "HOJA_MAX", 2):
+            # Sea del tamaño que sea, sin pedirlo no se parte: todos los archivos de una vez.
+            entero = M.rama_de(self.vista, ColorScheme(self.vista), None, clasica)
+            self.assertFalse(getattr(entero, "_modulos", False))
+            self.assertEqual(len(entero.nodes) + 1, len(self.vista.files))
+            partido = M.rama_de(self.vista, ColorScheme(self.vista), None, clasica, por_modulos=True)
+            self.assertTrue(partido._modulos)
+            self.assertEqual(partido._raiz, "app/src")
+            hoja = M.rama_de(self.vista, ColorScheme(self.vista), "app/src/core", clasica, por_modulos=True)
         self.assertFalse(hoja._modulos)                         # sin subcarpetas: sus archivos
         self.assertEqual(hoja._raiz, "app/src/core")
 

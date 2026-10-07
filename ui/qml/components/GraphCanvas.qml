@@ -202,6 +202,15 @@ Item {
                     onToggled: app.graph.setByRole(!app.graph.byRole)
                 }
                 Pill {
+                    label: "por módulos"
+                    visible: app.graph.mode === "rama"
+                    checked: app.graph.porModulos
+                    tip: app.graph.porModulos
+                         ? "Ahora: carpeta a carpeta (doble clic para entrar). Apágalo para ver el proyecto entero."
+                         : "Ahora: el proyecto entero. Enciéndelo para verlo por módulos y entrar carpeta a carpeta."
+                    onToggled: app.graph.setPorModulos(!app.graph.porModulos)
+                }
+                Pill {
                     label: "sin pruebas ni ejemplos"
                     visible: app.graph.accesorios > 0
                     checked: app.graph.enfoque

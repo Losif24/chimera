@@ -1,5 +1,5 @@
 """
-modulos.py — la rama de un proyecto grande, por módulos, y entrar en ellos.
+modulos.py — la rama por módulos (cuando se pide), y entrar en ellos.
 
 Con diez mil archivos un dibujo de todos es una maraña, por mucho que se pinte fino. Aquí cada carpeta
 hija de la que se mira es un módulo (una tarjeta con su nombre, sus cifras y el reparto de papeles) y
@@ -7,8 +7,9 @@ las dependencias entre archivos se suman en hilos entre módulos. Se colocan por
 no depende de nadie de aquí, encima quien lo usa; lo que sube va en rojo, contra las capas. Lo de fuera
 que usa esta carpeta va arriba y lo de fuera que ella usa, abajo, en contorno discontinuo.
 
-Doble clic en un módulo entra en él; cuando lo que queda ya cabe en la vista, la rama de siempre con sus
-archivos. Sin Qt, como el resto de las maquetas.
+Sólo cuando se pide (el mando «por módulos»): por defecto la rama es el proyecto entero, sea del tamaño
+que sea. Doble clic en un módulo entra en él; cuando lo que queda ya cabe en la vista, la rama de siempre
+con sus archivos. Sin Qt, como el resto de las maquetas.
 """
 from __future__ import annotations
 
@@ -19,8 +20,6 @@ from ..core.analysis import ProjectView, RepoEnfocado
 from .scene import Link, Node, NodeShape, Scene
 from .theme import ROLE_COLORS, THEME
 
-#: Desde cuántos archivos la rama abre por módulos (los proyectos normales, como siempre).
-MODULOS_DESDE = 600
 #: Una carpeta con estos archivos o menos ya se enseña con los suyos, en la rama de siempre.
 HOJA_MAX = 150
 #: Al abrir se salta el envoltorio (`src/`, `django/`) que tiene casi todo.
@@ -358,22 +357,21 @@ def _lineas(n: int) -> str:
     return f"{n / 1000:.0f} k líneas" if n >= 10_000 else f"{_miles(n)} líneas"
 
 
-def rama_de(view: ProjectView, painter, raiz: str | None, clasica) -> Scene:
-    """La rama que toca: la de siempre en proyectos normales; por módulos en los grandes; y al llegar a una
+def rama_de(view: ProjectView, painter, raiz: str | None, clasica, por_modulos: bool = False) -> Scene:
+    """La rama que toca: el proyecto entero salvo que se pida por módulos; y por módulos, al llegar a una
     carpeta pequeña, la de siempre con sólo sus archivos. `clasica(vista)` hace la de siempre."""
-    if raiz is None and len(view.files) < MODULOS_DESDE:
+    if not por_modulos:
         return clasica(view)
     efectiva = raiz_efectiva(view, raiz)
     dentro = [f.path for f in view.files if _bajo(efectiva, f.path)]
     corte = len(efectiva) + 1 if efectiva else 0
     carpetas = {p[corte:].split("/", 1)[0] for p in dentro if "/" in p[corte:]}
+    if not efectiva and not carpetas:                # sin carpetas no hay módulos que enseñar
+        return clasica(view)
     # Pequeña, sin subcarpetas o «sus archivos sueltos»: la rama de siempre con ellos.
-    hoja = len(dentro) <= HOJA_MAX or not carpetas
-    if efectiva and hoja:
+    if efectiva and (len(dentro) <= HOJA_MAX or not carpetas):
         escena = clasica(subvista(view, efectiva))
         escena._raiz = efectiva
         escena._modulos = False
         return escena
-    if not efectiva and len(view.files) < MODULOS_DESDE:
-        return clasica(view)
     return modulos(view, painter, efectiva)
