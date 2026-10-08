@@ -112,7 +112,7 @@ def _lang_icon_url(lang: str) -> str:
 _DOC_LANGS = {".md": "Markdown", ".markdown": "Markdown", ".sh": "Shell", ".bash": "Shell",
               ".sql": "SQL"}
 _DOC_EXTS = frozenset(_DOC_LANGS)
-_DOC_ICONS = {"Markdown": "markdown"}
+_DOC_ICONS = {"Markdown": "markdown", "SQL": "sql"}
 
 #: Imágenes: CODE las enseña en el árbol y las abre en un visor, no como texto.
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico"})

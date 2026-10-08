@@ -203,5 +203,8 @@
     "Nuevo en los ajustes: «CODE listo al encender el equipo»",
     "Las apps se preparan de fondo según la memoria libre del equipo",
     "Launcher más compacto: tarjetas en filas y biblioteca por páginas"
+  ],
+  "1.18.1": [
+    "Mejora en la gui principal, mejora del rendimiento en CODE"
   ]
 }

@@ -20,12 +20,13 @@ ApplicationWindow {
     // está el ratón. `Screen.desktopAvailable*` suma todos los monitores y,
     // sin x/y, Windows lo dejaba arriba a la izquierda.
     readonly property var _area: pantallas.areaDelRaton()
-    width: Math.min(1280, _area.width - 40)
-    height: Math.min(760, _area.height - 40)
+    // Es un panel, no un espacio de trabajo: tamaño contenido.
+    width: Math.min(1040, _area.width - 40)
+    height: Math.min(640, _area.height - 40)
     x: _area.x + Math.round((_area.width - width) / 2)
     y: _area.y + Math.round((_area.height - height) / 2)
-    minimumWidth: 1040
-    minimumHeight: 640
+    minimumWidth: 900
+    minimumHeight: 560
     visible: true
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
     color: "#0A0907"
@@ -611,7 +612,7 @@ ApplicationWindow {
 
             // ── carril de apps ──────────────────────────────────────────────
             Rectangle {
-                Layout.preferredWidth: 248
+                Layout.preferredWidth: 210
                 Layout.fillHeight: true
                 color: "#0E0C0A"
 
@@ -644,7 +645,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.leftMargin: 10
                             Layout.rightMargin: 10
-                            Layout.preferredHeight: 74
+                            Layout.preferredHeight: 62
                             radius: 8
                             color: tile.selected ? "#1D1813" : (tileMouse.containsMouse ? "#16130F" : "transparent")
                             Behavior on color { ColorAnimation { duration: 120 } }
@@ -661,34 +662,42 @@ ApplicationWindow {
                                 source: tile.info.icon
                                 sourceSize.width: 96
                                 sourceSize.height: 96
-                                width: 44; height: 44
+                                width: 38; height: 38
                                 anchors.left: parent.left
-                                anchors.leftMargin: 16
+                                anchors.leftMargin: 14
                                 anchors.verticalCenter: parent.verticalCenter
                                 smooth: true
                                 mipmap: true
                             }
                             Column {
                                 anchors.left: tileIcon.right
-                                anchors.leftMargin: 14
+                                anchors.leftMargin: 12
+                                anchors.right: parent.right
+                                anchors.rightMargin: 8
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 4
                                 Text {
+                                    width: parent.width
+                                    elide: Text.ElideRight
                                     text: tile.info.name
                                     color: "#FFFFFF"
                                     font.family: win.display
-                                    font.pixelSize: 16
+                                    font.pixelSize: 15
                                     font.weight: Font.Bold
                                     font.letterSpacing: 1.5
                                 }
                                 Row {
+                                    width: parent.width
                                     spacing: 6
                                     Rectangle {
+                                        id: tileDot
                                         width: 7; height: 7; radius: 4
                                         anchors.verticalCenter: parent.verticalCenter
                                         color: tile.running ? "#2FBF71" : tile.launching ? tile.info.accent : "#3F3528"
                                     }
                                     Text {
+                                        width: parent.width - tileDot.width - parent.spacing
+                                        elide: Text.ElideRight
                                         text: tile.running ? "En ejecución" : tile.launching ? "Abriendo…" : "Listo para abrir"
                                         color: "#9A9080"
                                         font.family: theme.ui
@@ -773,7 +782,7 @@ ApplicationWindow {
                         Rectangle {
                             id: hero
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(330, Math.min(420, win.height - 300))
+                            Layout.preferredHeight: Math.max(280, Math.min(360, win.height - 290))
                             radius: 12
                             clip: true
                             color: "#110F0C"
@@ -804,13 +813,43 @@ ApplicationWindow {
                                     ctx.fillRect(0, 0, width, height);
                                 }
                             }
-                            // La portada animada: el grabado de Belerofonte y la
-                            // Quimera en un bucle de 8 s con alfa (color a la
-                            // izquierda, alfa a la derecha, ver shaders/alpha_video.frag).
-                            // Hasta el primer fotograma, o sin vídeo, la lámina fija.
+                            // ANÁLISIS, DB y R: cada una su grabado, quieto. Nacen las
+                            // tres a la vez (decodificadas en otro hilo) y cambiar de app
+                            // es sólo un fundido: ni carga ni parpadeo.
+                            Repeater {
+                                model: ["analysis", "db", "r"]
+                                delegate: Image {
+                                    required property string modelData
+                                    readonly property bool elegida: win.selectedApp === modelData
+                                    source: heroCovers[modelData] || ""
+                                    asynchronous: true
+                                    cache: true
+                                    smooth: true
+                                    mipmap: true
+                                    sourceSize.height: 704
+                                    height: hero.height * 1.08
+                                    width: implicitHeight > 0 ? height * implicitWidth / implicitHeight : 0
+                                    x: hero.width - width + hero.width * 0.02
+                                    y: (hero.height - height) / 2
+                                    opacity: elegida && status === Image.Ready ? 1 : 0
+                                    visible: opacity > 0
+                                    Behavior on opacity { NumberAnimation { duration: 260 } }
+                                }
+                            }
+                            // CODE: el grabado de Belerofonte y la Quimera en un bucle
+                            // de 8 s con alfa (color a la izquierda, alfa a la derecha,
+                            // ver shaders/alpha_video.frag). Sólo corre con CODE a la
+                            // vista; hasta el primer fotograma, la lámina fija.
+                            Item {
+                                id: portadaCode
+                                anchors.fill: parent
+                                opacity: win.selectedApp === "code" ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: 260 } }
                             Video {
                                 id: portada
                                 readonly property bool wanted: String(heroVideo).length > 0
+                                    && win.selectedApp === "code"
                                     && win.page === "home" && win.visible
                                     && win.visibility !== Window.Minimized
                                 property bool shown: false
@@ -825,7 +864,7 @@ ApplicationWindow {
                                 opacity: shown ? 1 : 0
                                 Behavior on opacity { NumberAnimation { duration: 450 } }
                                 // La capa al doble de ancho: cada mitad conserva su resolución.
-                                layer.enabled: shown || wanted
+                                layer.enabled: wanted || (shown && portadaCode.visible)
                                 layer.textureSize: Qt.size(width * 2 * Screen.devicePixelRatio,
                                                            height * Screen.devicePixelRatio)
                                 layer.smooth: true
@@ -841,6 +880,7 @@ ApplicationWindow {
                                 id: art
                                 visible: opacity > 0
                                 source: heroImage
+                                asynchronous: true
                                 x: portada.x
                                 y: portada.y
                                 width: portada.width
@@ -851,6 +891,7 @@ ApplicationWindow {
                                 mipmap: true
                                 // Cede el sitio al vídeo en el mismo fundido.
                                 opacity: 1 - portada.opacity
+                            }
                             }
                             // Oscurece la izquierda para que el texto se lea.
                             Rectangle {
@@ -873,10 +914,10 @@ ApplicationWindow {
                             ColumnLayout {
                                 id: heroText
                                 anchors.left: parent.left
-                                anchors.leftMargin: 36
+                                anchors.leftMargin: 30
                                 anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 30
-                                width: Math.min(520, hero.width * 0.55)
+                                anchors.bottomMargin: 24
+                                width: Math.min(480, hero.width * 0.6)
                                 spacing: 0
 
                                 NumberAnimation on opacity { id: heroFade; from: 0.25; to: 1; duration: 320; running: false }
@@ -887,8 +928,8 @@ ApplicationWindow {
                                         source: win.current.icon
                                         sourceSize.width: 128
                                         sourceSize.height: 128
-                                        Layout.preferredWidth: 46
-                                        Layout.preferredHeight: 46
+                                        Layout.preferredWidth: 40
+                                        Layout.preferredHeight: 40
                                         smooth: true
                                         mipmap: true
                                     }
@@ -906,7 +947,7 @@ ApplicationWindow {
                                             text: win.current.name
                                             color: "#FFFFFF"
                                             font.family: win.display
-                                            font.pixelSize: 46
+                                            font.pixelSize: 38
                                             font.weight: Font.Bold
                                             font.letterSpacing: 2
                                         }
@@ -914,10 +955,12 @@ ApplicationWindow {
                                 }
                                 Text {
                                     Layout.topMargin: 8
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
                                     text: win.current.tagline
                                     color: "#F3EDE2"
                                     font.family: theme.ui
-                                    font.pixelSize: 16
+                                    font.pixelSize: 15
                                     font.weight: Font.DemiBold
                                 }
                                 Text {
@@ -929,16 +972,22 @@ ApplicationWindow {
                                     font.pixelSize: 12
                                     lineHeight: 1.25
                                     wrapMode: Text.WordWrap
+                                    maximumLineCount: 3
+                                    elide: Text.ElideRight
                                 }
+                                // Una sola fila: la pastilla que no cabe se queda entera
+                                // en la segunda, recortada fuera de la vista.
                                 Flow {
-                                    Layout.topMargin: 12
+                                    Layout.topMargin: 10
                                     Layout.fillWidth: true
+                                    Layout.preferredHeight: 22
+                                    clip: true
                                     spacing: 8
                                     Repeater {
                                         model: win.current.features
                                         delegate: Rectangle {
                                             required property string modelData
-                                            width: featureText.implicitWidth + 18
+                                            width: Math.min(featureText.implicitWidth + 18, heroText.width)
                                             height: 22
                                             radius: 11
                                             color: "#6613100D"
@@ -947,6 +996,8 @@ ApplicationWindow {
                                             Text {
                                                 id: featureText
                                                 anchors.centerIn: parent
+                                                width: Math.min(implicitWidth, parent.width - 18)
+                                                elide: Text.ElideRight
                                                 text: modelData
                                                 color: "#E4DCCD"
                                                 font.family: theme.ui
@@ -956,8 +1007,8 @@ ApplicationWindow {
                                     }
                                 }
                                 RowLayout {
-                                    Layout.topMargin: 18
-                                    spacing: 14
+                                    Layout.topMargin: 14
+                                    spacing: 12
                                     ActionButton {
                                         primary: true
                                         busy: win.currentLaunching
@@ -1021,6 +1072,7 @@ ApplicationWindow {
                                     id: continueGrid
                                     readonly property int filas: 2
                                     readonly property int anchoMinimo: 150
+                                    readonly property int altoTarjeta: 54
                                     readonly property var lista: win.tarjetasDe(win.selectedApp)
                                     readonly property int columnasQueCaben: Math.max(1, Math.floor((width + spacing) / (anchoMinimo + spacing)))
                                     readonly property int cabe: columnasQueCaben * filas
@@ -1034,35 +1086,22 @@ ApplicationWindow {
                                         delegate: Rectangle {
                                             id: card
                                             required property var modelData
-                                            //: De qué app es la tarjeta: cambia su rótulo, sus textos y qué abre.
+                                            //: De qué app es la tarjeta: cambia sus textos y qué abre.
                                             readonly property string rol: win.selectedApp
-                                            //: Medida con la letra del rótulo; el espaciado entre letras se suma
-                                            //: aparte (FontMetrics no lo cuenta) para no quedarse corto.
-                                            FontMetrics {
-                                                id: medidaLenguajes
-                                                font.family: win.display
-                                                font.pixelSize: 7
-                                                font.weight: Font.Bold
-                                            }
-                                            function _ancho(texto) {
-                                                return medidaLenguajes.advanceWidth(texto) + texto.length * 1;
-                                            }
-                                            function lenguajesQueCaben(lista, ancho) {
-                                                if (!lista.length) return "PROYECTO";
-                                                var puestos = [];
-                                                for (var i = 0; i < lista.length; i++) {
-                                                    var quedan = lista.length - i - 1;
-                                                    var prueba = puestos.concat([lista[i]]).join(" · ").toUpperCase()
-                                                                 + (quedan > 0 ? "  +" + quedan : "");
-                                                    if (puestos.length > 0 && card._ancho(prueba) > ancho) break;
-                                                    puestos.push(lista[i]);
-                                                }
-                                                var fuera = lista.length - puestos.length;
-                                                return puestos.join(" · ").toUpperCase() + (fuera > 0 ? "  +" + fuera : "");
-                                            }
+                                            //: Los logos de sus lenguajes (o carpeta / base / script): los
+                                            //: nombres no cabían y pisaban la tarjeta de al lado.
+                                            readonly property var iconos: modelData.iconos || []
+                                            readonly property int lado: 14
+                                            readonly property int hueco: 4
+                                            //: Cuántos logos caben a lo ancho; si no caben todos, el último
+                                            //: sitio es para «+N».
+                                            readonly property int caben: Math.max(1, Math.floor((iconosFila.width + hueco) / (lado + hueco)))
+                                            readonly property int vistos: iconos.length <= caben ? iconos.length : Math.max(0, caben - 1)
                                             width: continueGrid.anchoTarjeta
-                                            height: 46
+                                            height: continueGrid.altoTarjeta
                                             radius: 6
+                                            // Nada se sale de la tarjeta, mida lo que mida.
+                                            clip: true
                                             color: cardMouse.containsMouse ? "#1B1712" : "#14110E"
                                             border.width: 1
                                             border.color: cardMouse.containsMouse ? Qt.darker(win.current.accent, 1.6) : "#221E18"
@@ -1071,25 +1110,46 @@ ApplicationWindow {
                                                 anchors.fill: parent
                                                 anchors.leftMargin: 9
                                                 anchors.rightMargin: 9
-                                                anchors.topMargin: 6
+                                                anchors.topMargin: 7
                                                 anchors.bottomMargin: 6
-                                                spacing: 1
-                                                // Los lenguajes que caben, del de más líneas al de menos, y el
-                                                // resto como «+N». Sin ancho ni recorte, «JAVASCRIPT/TYPESCRIPT ·
-                                                // PYTHON · QML» se salía de la tarjeta y pisaba la de al lado.
-                                                Text {
-                                                    id: lenguajesCard
+                                                spacing: 3
+                                                Row {
+                                                    id: iconosFila
                                                     width: parent.width
-                                                    elide: Text.ElideRight
-                                                    text: card.rol === "code" ? (card.modelData.kind === "project" ? "PROYECTO" : "CARPETA")
-                                                          : card.rol === "db" ? String(card.modelData.motorNombre || card.modelData.motor || "").toUpperCase()
-                                                          : card.rol === "r" ? (card.modelData.tipo === "carpeta" ? "CARPETA" : "SCRIPT")
-                                                          : card.lenguajesQueCaben(card.modelData.languages || [], width)
-                                                    color: win.current.accent
-                                                    font.family: win.display
-                                                    font.pixelSize: 7
-                                                    font.weight: Font.Bold
-                                                    font.letterSpacing: 1
+                                                    height: card.lado
+                                                    spacing: card.hueco
+                                                    Repeater {
+                                                        model: card.iconos.slice(0, card.vistos)
+                                                        delegate: Image {
+                                                            required property var modelData
+                                                            source: modelData.src
+                                                            width: card.lado
+                                                            height: card.lado
+                                                            sourceSize.width: card.lado * Screen.devicePixelRatio
+                                                            sourceSize.height: card.lado * Screen.devicePixelRatio
+                                                            fillMode: Image.PreserveAspectFit
+                                                            asynchronous: true
+                                                            cache: true
+                                                            smooth: true
+                                                            mipmap: true
+                                                        }
+                                                    }
+                                                    Rectangle {
+                                                        visible: card.iconos.length > card.vistos
+                                                        width: masTexto.implicitWidth + 8
+                                                        height: card.lado
+                                                        radius: 3
+                                                        color: "#221E18"
+                                                        Text {
+                                                            id: masTexto
+                                                            anchors.centerIn: parent
+                                                            text: "+" + (card.iconos.length - card.vistos)
+                                                            color: "#C2B8A6"
+                                                            font.family: win.display
+                                                            font.pixelSize: 9
+                                                            font.weight: Font.Bold
+                                                        }
+                                                    }
                                                 }
                                                 Text {
                                                     width: parent.width
@@ -1100,6 +1160,7 @@ ApplicationWindow {
                                                     font.pixelSize: 11
                                                     font.weight: Font.DemiBold
                                                     elide: Text.ElideRight
+                                                    maximumLineCount: 1
                                                 }
                                                 Text {
                                                     width: parent.width
@@ -1112,6 +1173,7 @@ ApplicationWindow {
                                                     font.family: theme.ui
                                                     font.pixelSize: 9
                                                     elide: Text.ElideMiddle
+                                                    maximumLineCount: 1
                                                 }
                                             }
                                             MouseArea {
@@ -1119,10 +1181,10 @@ ApplicationWindow {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 cursorShape: Qt.PointingHandCursor
-                                                //: Con «+N», los que no cupieron se leen al pasar por encima.
-                                                ToolTip.visible: containsMouse && card.rol === "analysis" && lenguajesCard.text.indexOf("+") >= 0
+                                                //: Los nombres de los logos se leen al pasar por encima.
+                                                ToolTip.visible: containsMouse && card.iconos.length > 0
                                                 ToolTip.delay: 500
-                                                ToolTip.text: (card.modelData.languages || []).join(" · ")
+                                                ToolTip.text: card.iconos.map(function(i) { return i.nombre; }).join(" · ")
                                                 onClicked: {
                                                     // Una conexión (a un servidor o del servidor de Chimera) se conecta; un archivo se abre.
                                                     if (card.rol === "db" && card.modelData.conexion) win.openApp("db", { cmd: "conectar", id: card.modelData.id });
@@ -1202,6 +1264,7 @@ ApplicationWindow {
                                         width: libraryList.width
                                         height: libraryList.altoFila
                                         radius: 8
+                                        clip: true
                                         color: rowMouse.containsMouse ? "#191510" : "#13100D"
                                         border.width: 1
                                         border.color: "#211C16"
@@ -1227,8 +1290,9 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 spacing: 2
                                                 RowLayout {
+                                                    Layout.fillWidth: true
                                                     spacing: 10
-                                                    Text { text: row.modelData.name; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                                    Text { Layout.fillWidth: true; Layout.maximumWidth: implicitWidth; elide: Text.ElideRight; text: row.modelData.name; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 13; font.weight: Font.DemiBold }
                                                     Text {
                                                         visible: !row.modelData.exists
                                                         text: "carpeta no encontrada"
@@ -1283,13 +1347,55 @@ ApplicationWindow {
                                                 font.pixelSize: 10
                                                 Layout.preferredWidth: 96
                                             }
-                                            Text {
-                                                text: (row.modelData.languages || []).slice(0, 4).join(" · ") + "\n" + row.modelData.when
-                                                color: "#8A806F"
-                                                font.family: theme.ui
-                                                font.pixelSize: 10
+                                            //: Los lenguajes como logos (los que caben, y «+N»); debajo, cuándo.
+                                            Column {
+                                                id: filaLenguajes
                                                 Layout.preferredWidth: 150
-                                                elide: Text.ElideRight
+                                                spacing: 4
+                                                readonly property var iconos: row.modelData.iconos || []
+                                                readonly property int caben: Math.floor((150 + 4) / (16 + 4))
+                                                readonly property int vistos: iconos.length <= caben ? iconos.length : caben - 1
+                                                Row {
+                                                    width: parent.width
+                                                    height: 16
+                                                    spacing: 4
+                                                    clip: true
+                                                    Repeater {
+                                                        model: filaLenguajes.iconos.slice(0, filaLenguajes.vistos)
+                                                        delegate: Image {
+                                                            required property var modelData
+                                                            source: modelData.src
+                                                            width: 16; height: 16
+                                                            sourceSize.width: 16 * Screen.devicePixelRatio
+                                                            sourceSize.height: 16 * Screen.devicePixelRatio
+                                                            fillMode: Image.PreserveAspectFit
+                                                            asynchronous: true
+                                                            smooth: true
+                                                            mipmap: true
+                                                            ToolTip.visible: lenguajeRaton.containsMouse
+                                                            ToolTip.delay: 400
+                                                            ToolTip.text: modelData.nombre
+                                                            MouseArea { id: lenguajeRaton; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                                                        }
+                                                    }
+                                                    Text {
+                                                        visible: filaLenguajes.iconos.length > filaLenguajes.vistos
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: "+" + (filaLenguajes.iconos.length - filaLenguajes.vistos)
+                                                        color: "#9A9080"
+                                                        font.family: win.display
+                                                        font.pixelSize: 10
+                                                        font.weight: Font.Bold
+                                                    }
+                                                }
+                                                Text {
+                                                    width: parent.width
+                                                    text: row.modelData.when
+                                                    color: "#8A806F"
+                                                    font.family: theme.ui
+                                                    font.pixelSize: 10
+                                                    elide: Text.ElideRight
+                                                }
                                             }
                                             ActionButton { label: "ANÁLISIS"; compact: true; visible: row.modelData.exists; onClicked: win.openApp("analysis", { cmd: "openProject", name: row.modelData.name }) }
                                             ActionButton { label: "CODE"; compact: true; visible: row.modelData.exists; onClicked: win.openApp("code", { cmd: "openProject", name: row.modelData.name }) }

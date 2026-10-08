@@ -80,7 +80,8 @@ datas = [
     (os.path.join(ROOT, "r", "sesion.R"), "chimera/r"),
 ]
 for name in [app.icono for app in APPS] + [app.imagen for app in APPS] + ["chimera-portada.mp4",
-                                                                        "chimera-portada.png"]:
+                                                                        "chimera-portada.png"] \
+        + [f"chimera-portada-{rol}.png" for rol in ("analysis", "db", "r")]:
     datas.append((os.path.join(ICON, name), "chimera/icon"))
 
 # Módulos de Qt que el programa no usa y PyInstaller arrastra igual al copiar

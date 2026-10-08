@@ -79,6 +79,8 @@ APP_IMAGES = {rol: ICON_DIR / POR_ROL[rol].imagen for rol in VENTANAS}
 #: (ver `ui/qml/shaders/alpha_video.frag`); y la lámina fija de reserva.
 HERO_VIDEO = ICON_DIR / "chimera-portada.mp4"
 HERO_IMAGE = ICON_DIR / "chimera-portada.png"
+#: Cada app su lámina fija (ver `packaging/identidad/portadas.py`); CODE, el bucle animado.
+HERO_COVERS = {rol: ICON_DIR / f"chimera-portada-{rol}.png" for rol in ("analysis", "db", "r")}
 
 
 #: La ventana raíz, el nombre y el icono de cada rol (ver `apps.py`).
@@ -449,6 +451,7 @@ def _contexto_comun(context, role: str, updater: Updater) -> None:
     context.setContextProperty("brandImage", _file_url(BRAND_IMAGE))
     context.setContextProperty("heroVideo", _file_url(HERO_VIDEO))
     context.setContextProperty("heroImage", _file_url(HERO_IMAGE))
+    context.setContextProperty("heroCovers", {r: _file_url(path) for r, path in HERO_COVERS.items()})
     context.setContextProperty("appIcons", {r: _file_url(path) for r, path in APP_IMAGES.items()})
     context.setContextProperty("pantallas", pantallas())
 

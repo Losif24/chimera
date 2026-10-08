@@ -33,7 +33,7 @@ LANG_ICONS: dict[str, str] = {
     "Python": "python", "C/C++": "cpp", "C#": "csharp",
     "JavaScript/TypeScript": "js_ts", "Java/Kotlin": "java", "Go": "go",
     "Rust": "rust", "Swift": "swift", "Dart": "dart", "PHP": "php",
-    "Ruby": "ruby",
+    "Ruby": "ruby", "QML": "qt", "R": "r",
 }
 
 #: Suelo y techo de un rótulo, en píxeles de pantalla / unidades de escena.

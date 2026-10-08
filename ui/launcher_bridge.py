@@ -26,7 +26,7 @@ from ..db import recientes as db_recientes
 from ..r import recientes as r_recientes
 from . import archivos_proyecto as archivos
 from . import inicio_windows, ipc, logs, reservas
-from .bridge import _load_launcher_prefs, _local_path, _save_launcher_prefs
+from .bridge import _lang_icon_url, _load_launcher_prefs, _local_path, _save_launcher_prefs
 
 #: Las apps que abre el launcher, en el orden de sus pestañas (ver `apps.py`).
 APPS = VENTANAS
@@ -51,6 +51,16 @@ RESERVA_REINTENTO_S = 45
 RESERVA_PERSISTENTE = {"cmd": "reserva", "persistente": True}
 #: Tras abrir una app, las reservas esperan: la recién abierta tiene el equipo para ella.
 RESERVA_TRAS_ABRIR_S = 30
+
+#: Lenguaje sin logo propio, carpeta y base: iconos vectoriales en el gris de las tarjetas.
+ICONO_SIN_LOGO = "image://icono/code/9A9080"
+ICONO_CARPETA = "image://icono/folder/9A9080"
+
+
+def _iconos(lenguajes) -> list:
+    """Los logos de los lenguajes de un proyecto, en su orden (de más líneas a menos).
+    Las tarjetas del launcher los pintan en vez de los nombres: el texto no cabía."""
+    return [{"src": _lang_icon_url(l) or ICONO_SIN_LOGO, "nombre": l} for l in lenguajes or []]
 
 
 class LauncherBridge(QObject):
@@ -202,7 +212,7 @@ class LauncherBridge(QObject):
         for p in registry.all_projects():
             out.append({
                 "name": p.name, "root": p.root, "files": p.files, "lines": p.lines,
-                "languages": list(p.languages or []), "when": p.when,
+                "languages": list(p.languages or []), "iconos": _iconos(p.languages), "when": p.when,
                 "exists": p.root_ok, "indexed": p.indexed_ok,
             })
         return out
@@ -210,24 +220,27 @@ class LauncherBridge(QObject):
     @Slot(result="QVariantList")
     def recentCode(self) -> list:
         """Lo último abierto en CODE, el más reciente primero (hasta 8)."""
-        names = {p.name for p in registry.all_projects()}
+        lenguajes = {p.name: p.languages for p in registry.all_projects()}
         out = []
         for entry in _load_launcher_prefs().get("recentCode", []):
             if not isinstance(entry, dict):
                 continue
             kind, value = entry.get("kind", ""), entry.get("value", "")
-            if kind == "project" and value in names:
-                out.append({"kind": kind, "value": value, "title": value, "subtitle": "Proyecto"})
+            if kind == "project" and value in lenguajes:
+                out.append({"kind": kind, "value": value, "title": value, "subtitle": "Proyecto",
+                            "iconos": _iconos(lenguajes[value])})
             elif kind == "folder" and value and Path(value).is_dir():
                 out.append({"kind": kind, "value": value, "title": Path(value).name or value,
-                            "subtitle": value})
+                            "subtitle": value, "iconos": [{"src": ICONO_CARPETA, "nombre": "Carpeta"}]})
         return out[:8]
 
     @Slot(result="QVariantList")
     def recentDb(self) -> list:
         """Las últimas bases abiertas en DB que siguen ahí (hasta 8): archivos que están en
         disco y conexiones que no se han borrado (ver `db/recientes.py`)."""
-        return [d for d in db_recientes.leer() if d["existe"]][:8]
+        sql = _lang_icon_url("SQL")
+        return [dict(d, iconos=[{"src": sql, "nombre": d.get("motorNombre") or d.get("motor", "")}])
+                for d in db_recientes.leer() if d["existe"]][:8]
 
     @Slot(result="QVariantList")
     def extensionesDb(self) -> list:
@@ -237,7 +250,10 @@ class LauncherBridge(QObject):
     @Slot(result="QVariantList")
     def recentR(self) -> list:
         """Los últimos scripts y carpetas de trabajo de Chimera R que siguen ahí (hasta 8)."""
-        return [d for d in r_recientes.leer() if d["existe"]][:8]
+        r = _lang_icon_url("R")
+        return [dict(d, iconos=[{"src": ICONO_CARPETA if d.get("tipo") == "carpeta" else r,
+                                 "nombre": "Carpeta" if d.get("tipo") == "carpeta" else "Script de R"}])
+                for d in r_recientes.leer() if d["existe"]][:8]
 
     @Slot()
     def reloadLibrary(self) -> None:
