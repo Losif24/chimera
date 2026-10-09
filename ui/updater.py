@@ -23,12 +23,15 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QProcess, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from .. import __version__
+from ..core.store import registry
 
 RELEASES_REPO = "Losif24/chimera-releases"
 API_LATEST = f"https://api.github.com/repos/{RELEASES_REPO}/releases/latest"
@@ -40,7 +43,16 @@ LIGERA_RE = re.compile(r"^ChimeraUpdate-(\d+(?:\.\d+)*)_R-([\w.-]+)\.exe$", re.I
 
 #: Argumentos de Inno Setup para actualizar sin preguntas; el instalador
 #: vuelve a abrir el launcher al terminar (ver `installer/chimera.iss`).
-SILENT_ARGS = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]
+#: `/FORCECLOSEAPPLICATIONS`: las apps ya se pidieron cerrar y se esperó a que lo hicieran
+#: (`startInstall` en LauncherApp.qml); un hijo suelto bloquearía `_internal` y dejaría la
+#: instalación a medias.
+SILENT_ARGS = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+               "/FORCECLOSEAPPLICATIONS"]
+#: Una instalación sana termina en menos de esto; pasado el plazo sin la versión nueva, salió mal.
+GRACIA_INSTALACION_S = 300
+#: Un `.part` más viejo que esto no es una descarga en marcha.
+PART_CADUCA_S = 24 * 3600
+_INSTALADOR_RE = re.compile(r"^Chimera(?:Setup|Update)-(\d+(?:\.\d+)*)(?:_R-[\w.-]+)?\.exe$", re.IGNORECASE)
 
 
 def parse_version(text: str) -> tuple[int, ...]:
@@ -151,6 +163,86 @@ def file_matches(path: Path, size: int, sha256: str) -> bool:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest() == sha256
+
+
+def log_instalador() -> Path:
+    """Lo que escribe Inno Setup (`/LOG`): si una actualización falla, aquí está el porqué."""
+    return registry.HOME / "logs" / "actualizacion.log"
+
+
+def marca_instalacion() -> Path:
+    return registry.HOME / "actualizacion.json"
+
+
+def argumentos_instalador(log: Path) -> str:
+    """La línea de órdenes del instalador, como texto nativo: Inno quiere `/LOG="ruta"` con las
+    comillas sólo alrededor de la ruta; con una lista, Qt entrecomillaría el argumento entero."""
+    return " ".join([*SILENT_ARGS, f'/LOG="{log}"'])
+
+
+def escribir_marca(destino: str, instalador: str, ahora: float | None = None) -> bool:
+    """Apunta qué se va a instalar, para comprobar en el arranque siguiente que llegó."""
+    datos = {"de": __version__, "a": destino, "instalador": instalador,
+             "cuando": time.time() if ahora is None else ahora, "registro": str(log_instalador())}
+    ruta = marca_instalacion()
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ruta.with_suffix(".tmp")
+        tmp.write_text(json.dumps(datos), encoding="utf-8")
+        os.replace(tmp, ruta)
+        return True
+    except OSError:
+        return False
+
+
+def leer_marca() -> dict:
+    try:
+        datos = json.loads(marca_instalacion().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return datos if isinstance(datos, dict) and datos.get("a") else {}
+
+
+def veredicto_instalacion(marca: dict, actual: str = __version__, ahora: float | None = None) -> str:
+    """"" (nada que contar) · "ok" · "curso" (aún puede estar instalándose) · "fallo" · "otra"
+    (quedó una versión que no es ni la de antes ni la pedida: no se juzga)."""
+    if not marca:
+        return ""
+    if compare(actual, str(marca.get("a", ""))) == 0:
+        return "ok"
+    if compare(actual, str(marca.get("de", ""))) != 0:
+        return "otra"
+    try:
+        edad = (time.time() if ahora is None else ahora) - float(marca.get("cuando") or 0)
+    except (TypeError, ValueError):
+        return "otra"
+    return "curso" if 0 <= edad < GRACIA_INSTALACION_S else "fallo"
+
+
+def instaladores_obsoletos(carpeta: Path, actual: str = __version__, ahora: float | None = None) -> list[Path]:
+    """Lo que sobra en la carpeta de descargas: instaladores de la versión instalada o anteriores
+    (se pueden volver a bajar desde NOVEDADES) y `.part` abandonados. Los de versiones más nuevas
+    se quedan: son la actualización lista, o la que hay que reintentar."""
+    ahora = time.time() if ahora is None else ahora
+    sobran = []
+    try:
+        archivos = list(carpeta.iterdir())
+    except OSError:
+        return sobran
+    for ruta in archivos:
+        try:
+            if not ruta.is_file():
+                continue
+            if ruta.suffix == ".part":
+                if ahora - ruta.stat().st_mtime > PART_CADUCA_S:
+                    sobran.append(ruta)
+                continue
+        except OSError:
+            continue
+        coincide = _INSTALADOR_RE.match(ruta.name)
+        if coincide and compare(coincide.group(1), actual) <= 0:
+            sobran.append(ruta)
+    return sobran
 
 
 def _sin_red() -> bool:
@@ -392,8 +484,67 @@ class Updater(QObject):
         """Lanza el instalador en silencio. Quien llama cierra la app después."""
         if self._state != "ready" or not Path(self._installer).is_file():
             return False
-        ok, _pid = QProcess.startDetached(self._installer, SILENT_ARGS)
+        try:
+            log_instalador().parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        escribir_marca(self._target, self._installer)
+        proceso = QProcess()
+        proceso.setProgram(self._installer)
+        proceso.setNativeArguments(argumentos_instalador(log_instalador()))
+        ok, _pid = proceso.startDetached()
+        if not ok:
+            marca_instalacion().unlink(missing_ok=True)
         return bool(ok)
+
+    # ── comprobar que la actualización llegó ────────────────────────────────
+    @Slot(result="QVariantMap")
+    def resultadoPrevio(self) -> dict:
+        """Cómo acabó la última actualización lanzada: "ok" · "fallo" · "" (nada que contar)."""
+        marca = leer_marca()
+        veredicto = veredicto_instalacion(marca)
+        if veredicto == "otra":
+            marca_instalacion().unlink(missing_ok=True)
+        if veredicto not in ("ok", "fallo"):
+            return {"estado": ""}
+        return {"estado": veredicto, "de": marca.get("de", ""), "a": marca.get("a", ""),
+                "registro": marca.get("registro", "")}
+
+    @Slot()
+    def reconocerResultado(self) -> None:
+        marca_instalacion().unlink(missing_ok=True)
+
+    @Slot(result=bool)
+    def reintentar(self) -> bool:
+        """Deja lista otra vez la instalación que no llegó, si su instalador sigue ahí."""
+        marca = leer_marca()
+        ruta = Path(str(marca.get("instalador", "")))
+        if not marca or self._state == "downloading" or not ruta.is_file():
+            return False
+        asset = self._asset if (self._asset and self._target == marca.get("a")) else None
+        if asset and not file_matches(ruta, asset.get("size", 0), asset.get("sha256", "")):
+            return False
+        self._target, self._installer, self._progress = str(marca["a"]), str(ruta), 1.0
+        self._set("ready")
+        return True
+
+    @Slot()
+    def abrirRegistro(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_instalador().parent)))
+
+    @Slot()
+    def limpiarDescargas(self) -> None:
+        """Quita instaladores viejos de la carpeta de descargas; nunca durante una descarga ni
+        con una instalación en curso."""
+        if self._state == "downloading" or veredicto_instalacion(leer_marca()) == "curso":
+            return
+        for ruta in instaladores_obsoletos(download_dir()):
+            if str(ruta) == self._installer:
+                continue
+            try:
+                ruta.unlink()
+            except OSError:
+                pass
 
     @Slot(result=str)
     def installerPath(self) -> str:

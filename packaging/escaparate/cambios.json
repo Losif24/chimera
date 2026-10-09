@@ -206,5 +206,8 @@
   ],
   "1.18.1": [
     "Mejora en la gui principal, mejora del rendimiento en CODE"
+  ],
+  "1.18.2": [
+    "Parche errores al actualizar"
   ]
 }

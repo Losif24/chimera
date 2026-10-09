@@ -84,6 +84,8 @@ class LauncherBridge(QObject):
         self._reserva_arrancada: dict[str, float] = {}
         self._ultima_reserva = -1e9
         self._ultima_apertura = -1e9
+        #: Hay una actualización en marcha: ni reservas nuevas ni nada que bloquee `_internal`.
+        self._actualizando = False
         self._poll = QTimer(self)
         self._poll.setInterval(1500)
         self._poll.timeout.connect(self.refreshRunning)
@@ -122,7 +124,7 @@ class LauncherBridge(QObject):
         """Con el launcher abierto, cada app cerrada que quepa en memoria queda
         preparada de fondo: abrirla pasa de segundos a enseñar una ventana.
         Arranca una cada vez y suelta las que sobren si la RAM se acaba."""
-        if os.environ.get("CHIMERA_SIN_RESERVA") or self.pref("codeAlInstante") != "true":
+        if os.environ.get("CHIMERA_SIN_RESERVA") or self._actualizando or self.pref("codeAlInstante") != "true":
             return
         ahora = time.monotonic()
         activas = {rol for rol in APPS if ipc.is_running(ipc.RESERVAS[rol])}
@@ -157,6 +159,9 @@ class LauncherBridge(QObject):
     def open(self, role: str, message: dict) -> bool:
         """Abre (o trae al frente) una app, con lo que tenga que abrir dentro."""
         if role not in APPS:
+            return False
+        if self._actualizando:
+            self.notice.emit("Se está preparando una actualización: espera a que termine.")
             return False
         message = dict(message) if message else {"cmd": "focus"}
         self._ultima_apertura = time.monotonic()
@@ -203,6 +208,24 @@ class LauncherBridge(QObject):
     @Slot(result=bool)
     def anyAppRunning(self) -> bool:
         return any(ipc.is_running(role) for role in APPS)
+
+    @Slot(result=bool)
+    def anyProcessRunning(self) -> bool:
+        """Apps abiertas Y reservas de fondo (ventana oculta, pero con `_internal` en uso):
+        el instalador sólo debe arrancar cuando no queda ninguna."""
+        return self.anyAppRunning() or any(ipc.is_running(r) for r in ipc.RESERVAS.values())
+
+    @Slot(bool)
+    def pausarReservas(self, pausa: bool) -> None:
+        """Mientras se prepara una actualización no se arranca ninguna reserva nueva."""
+        self._actualizando = bool(pausa)
+        if pausa:
+            self._soltar_reservas()
+
+    @Slot()
+    def soltarReservas(self) -> None:
+        # Una reserva a medio montar no escucha: se repite hasta que todas se van.
+        self._soltar_reservas()
 
     # ── biblioteca ──────────────────────────────────────────────────────────
     @Slot(result="QVariantList")

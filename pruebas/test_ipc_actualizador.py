@@ -264,5 +264,95 @@ class VolverAtras(unittest.TestCase):
         self.assertEqual((u.state, u.historyState), ("idle", "idle"))
 
 
+class ActualizacionSegura(unittest.TestCase):
+    """Que una actualización no deje a medias ni en silencio: registro, comprobación al volver
+    a abrir y limpieza de descargas. Nada de esto lanza un instalador de verdad."""
+
+    def setUp(self):
+        self._dir = Path(tempfile.mkdtemp(prefix="rq_seg_"))
+        self._patches = [mock.patch.object(updater, "download_dir", lambda: self._dir / "dl"),
+                         mock.patch.object(updater.registry, "HOME", self._dir)]
+        for p in self._patches:
+            p.start()
+        (self._dir / "dl").mkdir()
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def test_el_instalador_lleva_registro_y_cierra_lo_que_quede(self):
+        linea = updater.argumentos_instalador(Path(r"C:\Users\Mi Usuario\logs\actualizacion.log"))
+        self.assertIn("/VERYSILENT", linea)
+        self.assertIn("/FORCECLOSEAPPLICATIONS", linea)
+        self.assertTrue(linea.endswith(r'/LOG="C:\Users\Mi Usuario\logs\actualizacion.log"'))
+
+    def test_veredictos(self):
+        marca = {"de": "1.0.0", "a": "1.1.0", "cuando": 1000.0}
+        v = lambda actual, ahora: updater.veredicto_instalacion(marca, actual, ahora)
+        self.assertEqual(updater.veredicto_instalacion({}, "1.0.0", 5.0), "")
+        self.assertEqual(v("1.1.0", 1005.0), "ok")
+        self.assertEqual(v("1.0.0", 1010.0), "curso")
+        self.assertEqual(v("1.0.0", 1000.0 + updater.GRACIA_INSTALACION_S + 1), "fallo")
+        self.assertEqual(v("0.9.0", 9999.0), "otra")
+        self.assertEqual(updater.veredicto_instalacion({"de": "1", "a": "2", "cuando": "x"}, "1", 5.0), "otra")
+
+    def test_marca_ida_y_vuelta(self):
+        self.assertEqual(updater.leer_marca(), {})
+        self.assertTrue(updater.escribir_marca("9.9.9", "x.exe", ahora=5.0))
+        marca = updater.leer_marca()
+        self.assertEqual((marca["a"], marca["de"], marca["instalador"]), ("9.9.9", updater.__version__, "x.exe"))
+        updater.marca_instalacion().write_text("{roto", encoding="utf-8")
+        self.assertEqual(updater.leer_marca(), {})
+
+    def test_resultado_previo_cuenta_el_fallo_y_se_reconoce(self):
+        u = updater.Updater()
+        self.assertEqual(u.resultadoPrevio()["estado"], "")
+        updater.escribir_marca("99.0.0", "x.exe", ahora=time.time() - updater.GRACIA_INSTALACION_S - 5)
+        r = u.resultadoPrevio()
+        self.assertEqual((r["estado"], r["a"]), ("fallo", "99.0.0"))
+        u.reconocerResultado()
+        self.assertEqual(u.resultadoPrevio()["estado"], "")
+
+    def test_resultado_previo_ok_y_en_curso(self):
+        u = updater.Updater()
+        updater.escribir_marca(updater.__version__, "x.exe")
+        self.assertEqual(u.resultadoPrevio()["estado"], "ok")
+        updater.escribir_marca("99.0.0", "x.exe")
+        self.assertEqual(u.resultadoPrevio()["estado"], "")                # aún puede estar instalándose
+        self.assertTrue(updater.marca_instalacion().exists())
+
+    def test_reintentar_necesita_el_instalador(self):
+        u = updater.Updater()
+        self.assertFalse(u.reintentar())
+        instalador = self._dir / "dl" / "ChimeraSetup-99.0.0.exe"
+        updater.escribir_marca("99.0.0", str(instalador))
+        self.assertFalse(u.reintentar())
+        instalador.write_bytes(b"x")
+        self.assertTrue(u.reintentar())
+        self.assertEqual((u.state, u.targetVersion, u.installerPath()), ("ready", "99.0.0", str(instalador)))
+
+    def test_limpieza_deja_solo_lo_que_sirve(self):
+        dl = self._dir / "dl"
+        viejo, mismo, nuevo = "ChimeraSetup-1.0.0.exe", f"ChimeraUpdate-{updater.__version__}_R-4.6.1-1.exe", "ChimeraSetup-99.0.0.exe"
+        for nombre in (viejo, mismo, nuevo, "otra-cosa.txt", "ChimeraSetup-0.5.0.exe.part", "ChimeraSetup-99.1.0.exe.part"):
+            (dl / nombre).write_bytes(b"x")
+        antiguo = time.time() - updater.PART_CADUCA_S - 60
+        os.utime(dl / "ChimeraSetup-0.5.0.exe.part", (antiguo, antiguo))
+        sobran = {p.name for p in updater.instaladores_obsoletos(dl)}
+        self.assertEqual(sobran, {viejo, mismo, "ChimeraSetup-0.5.0.exe.part"})
+        updater.Updater().limpiarDescargas()
+        self.assertEqual({p.name for p in dl.iterdir()}, {nuevo, "otra-cosa.txt", "ChimeraSetup-99.1.0.exe.part"})
+
+    def test_no_se_limpia_con_una_instalacion_en_curso(self):
+        (self._dir / "dl" / "ChimeraSetup-1.0.0.exe").write_bytes(b"x")
+        updater.escribir_marca("99.0.0", "x.exe")
+        updater.Updater().limpiarDescargas()
+        self.assertEqual(len(list((self._dir / "dl").iterdir())), 1)
+
+    def test_carpeta_inexistente_no_rompe(self):
+        self.assertEqual(updater.instaladores_obsoletos(self._dir / "nada"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -86,13 +86,35 @@ Name: "menucontextual"; Description: "«Abrir con Chimera CODE», «Analizar con
 ; Una actualización no deja restos de la versión anterior (DLLs o QML que ya
 ; no existen): _internal se reemplaza entero.
 Type: filesandordirs; Name: "{app}\_internal"
+; Y los .exe: sin ellos, abrir Chimera mientras se copia _internal da «no encuentro el
+; programa» y no un error de Python con la carpeta a medias. Vuelven al final.
+Type: files; Name: "{app}\Chimera.exe"
+Type: files; Name: "{app}\ChimeraCode.exe"
+Type: files; Name: "{app}\ChimeraAnalisis.exe"
+Type: files; Name: "{app}\ChimeraDB.exe"
+Type: files; Name: "{app}\ChimeraR.exe"
+Type: files; Name: "{app}\ch.exe"
+Type: files; Name: "{app}\ch-code.exe"
+Type: files; Name: "{app}\ch-an.exe"
+Type: files; Name: "{app}\ch-db.exe"
+Type: files; Name: "{app}\ch-r.exe"
 #if ConR == "1"
 ; El R nuevo entero: sin restos del anterior (paquetes de otra versión no cargan).
 Type: filesandordirs; Name: "{app}\r"
 #endif
 
 [Files]
-Source: "dist\Chimera\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Los .exe van después de _internal (los instala el final de esta sección).
+Source: "dist\Chimera\*"; DestDir: "{app}"; Excludes: "\Chimera.exe,\ChimeraCode.exe,\ChimeraAnalisis.exe,\ChimeraDB.exe,\ChimeraR.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
+#if ConR == "1"
+; R para Chimera R, fuera de _internal: la actualización ligera no lo borra ni lo trae.
+Source: "build\r_runtime\R\*"; DestDir: "{app}\r"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
+Source: "dist\Chimera\ChimeraCode.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Chimera\ChimeraAnalisis.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Chimera\ChimeraDB.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Chimera\ChimeraR.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Chimera\Chimera.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Copias con otro nombre (3 MB cada una, comparten _internal): el nombre del
 ; .exe decide la ventana. Así `ch-code .` funciona en cualquier terminal.
 Source: "dist\Chimera\Chimera.exe"; DestDir: "{app}"; DestName: "ch.exe"; Flags: ignoreversion
@@ -100,10 +122,6 @@ Source: "dist\Chimera\ChimeraCode.exe"; DestDir: "{app}"; DestName: "ch-code.exe
 Source: "dist\Chimera\ChimeraAnalisis.exe"; DestDir: "{app}"; DestName: "ch-an.exe"; Flags: ignoreversion
 Source: "dist\Chimera\ChimeraDB.exe"; DestDir: "{app}"; DestName: "ch-db.exe"; Flags: ignoreversion
 Source: "dist\Chimera\ChimeraR.exe"; DestDir: "{app}"; DestName: "ch-r.exe"; Flags: ignoreversion
-#if ConR == "1"
-; R para Chimera R, fuera de _internal: la actualización ligera no lo borra ni lo trae.
-Source: "build\r_runtime\R\*"; DestDir: "{app}\r"; Flags: ignoreversion recursesubdirs createallsubdirs
-#endif
 
 [Icons]
 Name: "{autoprograms}\Chimera"; Filename: "{app}\Chimera.exe"; AppUserModelID: "Losif24.Chimera.Launcher"

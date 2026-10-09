@@ -278,6 +278,7 @@ ApplicationWindow {
     }
     Component.onCompleted: {
         updater.setIgnoredVersion(app.pref("ignoredVersion"));
+        Qt.callLater(win._revisarActualizacion);
         if (app.pref("autoUpdate") === "true") Qt.callLater(function() { win.checkUpdates(false); });
     }
     onPageChanged: if (page === "news") updater.loadHistory()
@@ -310,14 +311,31 @@ ApplicationWindow {
         win.checkUpdates(true);
     }
 
+    //: Al arrancar: ¿llegó la actualización pedida la vez anterior? Si no, se dice y se puede reintentar.
+    function _revisarActualizacion() {
+        var r = updater.resultadoPrevio();
+        if (r.estado === "ok") {
+            updater.reconocerResultado();
+            win.notify("Chimera se actualizó a la " + r.a + ".");
+        } else if (r.estado === "fallo") {
+            fallaDialog.destino = r.a;
+            fallaDialog.open();
+        }
+        updater.limpiarDescargas();
+    }
     function startInstall() {
         if (updater.state !== "ready") return;
+        app.pausarReservas(true);
         if (app.anyAppRunning()) installDialog.open();
-        else win._runInstaller();
+        else win._esperarYInstalar();
+    }
+    function _esperarYInstalar() {
+        installWait.ticks = 0;
+        installWait.start();
     }
     function _runInstaller() {
         if (updater.install()) Qt.quit();
-        else win.notify("No se pudo lanzar el instalador.");
+        else { app.pausarReservas(false); win.notify("No se pudo lanzar el instalador."); }
     }
     Timer {
         id: installWait
@@ -326,8 +344,13 @@ ApplicationWindow {
         property int ticks: 0
         onTriggered: {
             ticks++;
-            if (!app.anyAppRunning()) { stop(); win._runInstaller(); }
-            else if (ticks > 120) { stop(); win.notify("Guarda y cierra las apps abiertas para actualizar."); }
+            app.soltarReservas();
+            if (!app.anyProcessRunning()) { stop(); win._runInstaller(); }
+            else if (ticks > 120) {
+                stop();
+                app.pausarReservas(false);
+                win.notify("Guarda y cierra las apps abiertas para actualizar.");
+            }
         }
     }
 
@@ -2211,10 +2234,50 @@ ApplicationWindow {
         onAccepted: win.openApp("r", { cmd: "abrirScript", path: app.localPath(selectedFile.toString()) })
     }
 
+    // La actualización pedida no llegó (el instalador falló o no terminó): se dice, con el registro
+    // a mano, y se puede reintentar con el mismo instalador si sigue en la carpeta de descargas.
+    Popup {
+        id: fallaDialog
+        property string destino: ""
+        anchors.centerIn: parent
+        width: 460
+        modal: true
+        padding: 24
+        background: Rectangle { color: "#16130F"; radius: 12; border.width: 1; border.color: "#2F281F" }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text { text: "La actualización no se completó"; color: "#FFFFFF"; font.family: theme.ui; font.pixelSize: 18; font.weight: Font.DemiBold }
+            Text {
+                Layout.fillWidth: true
+                text: "Chimera sigue en la " + appVersion + " y no llegó a la " + fallaDialog.destino + ". Tus proyectos y ajustes no se tocaron. Puedes reintentar o abrir el registro del instalador."
+                color: "#C2B8A6"
+                wrapMode: Text.WordWrap
+                font.family: theme.ui
+                font.pixelSize: 13
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                ActionButton { label: "Ver registro"; onClicked: updater.abrirRegistro() }
+                ActionButton { label: "Cerrar"; onClicked: { updater.reconocerResultado(); fallaDialog.close(); } }
+                ActionButton {
+                    label: "Reintentar"
+                    tone: "#2FBF71"
+                    onClicked: {
+                        fallaDialog.close();
+                        if (updater.reintentar()) win.startInstall();
+                        else { updater.reconocerResultado(); win.notify("El instalador ya no está: se vuelve a buscar."); win.checkUpdates(true); }
+                    }
+                }
+            }
+        }
+    }
+
     // Antes de instalar: las apps se cierran (CODE pregunta si hay
     // cambios sin guardar) y el instalador sólo arranca cuando ya no corren.
     Popup {
         id: installDialog
+        onClosed: if (!installWait.running) app.pausarReservas(false)
         anchors.centerIn: parent
         width: 460
         modal: true
@@ -2234,15 +2297,13 @@ ApplicationWindow {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 10
-                ActionButton { label: "Más tarde"; onClicked: installDialog.close() }
-                ActionButton {
+                ActionButton { label: "Más tarde"; onClicked: installDialog.close() }                ActionButton {
                     label: "Cerrar y actualizar"
                     tone: "#2FBF71"
                     onClicked: {
-                        installDialog.close();
                         app.closeApps();
-                        installWait.ticks = 0;
-                        installWait.start();
+                        win._esperarYInstalar();
+                        installDialog.close();
                         win.notify("Esperando a que se cierren las apps abiertas…");
                     }
                 }
