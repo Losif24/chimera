@@ -643,8 +643,31 @@ def _move(p: QPainterPath) -> None:
     p.lineTo(12.5, 17)
 
 
+def _flujo(p: QPainterPath) -> None:
+    """Diagrama de flujo: una caja arriba, un rombo de decisión y otra caja abajo, enlazados."""
+    _rect(p, 7, 2.5, 10, 4.5, 1.2)
+    _line(p, 12, 7, 12, 8.5)
+    p.moveTo(12, 8.5)
+    p.lineTo(16, 12)
+    p.lineTo(12, 15.5)
+    p.lineTo(8, 12)
+    p.closeSubpath()
+    _line(p, 12, 15.5, 12, 17)
+    _rect(p, 7, 17, 10, 4.5, 1.2)
+
+
+def _arbol(p: QPainterPath) -> None:
+    """Árbol de carpetas desplegado: la raíz arriba y tres ramas que bajan a sus hijos."""
+    _rect(p, 9, 2.5, 6, 4.5, 1.2)
+    _line(p, 12, 7, 12, 11)
+    _line(p, 5, 11, 19, 11)
+    for x in (5.0, 12.0, 19.0):
+        _line(p, x, 11, x, 15)
+        _rect(p, x - 2.5, 15, 5, 5, 1.0)
+
+
 ICONS: dict[str, Draw] = {
-    "edit": _edit, "move": _move,
+    "edit": _edit, "move": _move, "flujo": _flujo, "arbol": _arbol,
     "search": _search, "refresh": _refresh, "folder": _folder, "file": _file,
     "zoom-in": _zoom_in, "zoom-out": _zoom_out, "minus": _minus,
     "plus": _plus, "trash": _trash, "back": _back, "forward": _forward,

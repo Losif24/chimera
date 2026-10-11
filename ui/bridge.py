@@ -30,7 +30,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import (Property, QObject, QThread, QTimer, QUrl,
+from PySide6.QtCore import (Property, QMimeData, QObject, Qt, QThread, QTimer, QUrl,
                             Signal, Slot)
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 
@@ -48,8 +48,9 @@ from ..render.charts import evolucion
 from ..render.layout import (LAYOUTS, RESPONSIVE, concept_map, layers, marcar_probables,
                              marcar_reglas, neighbourhood)
 from ..render.modulos import carpeta_de, es_modulo, rama_de
-from ..render.painter import (CLIPBOARD_BUDGET, CLIPBOARD_MAX_SIDE, FORMATOS_VECTOR, LANG_ICONS,
-                              _LANG_ICON_DIR, render_to_image, render_to_vector)
+from ..render.painter import (FORMATOS_VECTOR, LANG_ICONS, MAX_SCALE, PIXEL_BUDGET, PNG_MAX_SIDE,
+                              _LANG_ICON_DIR, imagen_para_pegar, rect_dibujado, render_to_vector,
+                              svg_para_pegar)
 from ..render.theme import ROLE_COLORS, SINTAXIS_CODE, THEME, with_alpha
 from ..report import as_markdown, as_text, reports
 from ..report.cuaderno import CuadernoRenderer
@@ -60,6 +61,7 @@ from . import arbol_cache
 from . import git_lineas, ipc, paleta, paleta_code, reemplazar, sesion_code, tareas
 from .vigia_carpeta import Vigia
 from .models import FileListModel, role_options
+from .turnos import cediendo
 
 #: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
 #: las parte en dos familias —las que dibujan CONEXIONES y las que dibujan
@@ -200,7 +202,62 @@ MODES = [
      "hint": "La arquitectura commit a commit: archivos, dependencias, grupos "
              "enredados y lo que va contra las capas. Cada commit se calcula "
              "una vez y queda guardado."},
+    {"id": "flujo", "label": "Diagrama de flujo", "icon": "flujo", "group": "flujo",
+     "hint": "Lo que pasa de verdad desde un punto de entrada: qué función "
+             "llama a cuál, en qué archivo y en qué línea. Sólo sale lo que "
+             "el código demuestra; lo demás queda aparte como «sin confirmar»."},
+    {"id": "estructura", "label": "Estructura", "icon": "arbol", "group": "flujo",
+     "hint": "Las carpetas y archivos del proyecto como un árbol. Elige otro "
+             "proyecto arriba para ver el suyo."},
 ]
+
+#: La profundidad del diagrama de flujo: cuántas llamadas se siguen desde la entrada.
+FLUJO_PROFUNDIDAD = (1, 12, 8)
+
+
+def _paso_qml(paso) -> dict:
+    """Un `Paso` del núcleo, para QML: los campos que haya, sin inventar los que falten."""
+    return {"id": str(getattr(paso, "id", "") or ""),
+            "simbolo": str(getattr(paso, "simbolo", "") or ""),
+            "archivo": str(getattr(paso, "archivo", "") or ""),
+            "linea": int(getattr(paso, "linea", 0) or 0),
+            "tipo": str(getattr(paso, "tipo", "") or ""),
+            "prueba": str(getattr(paso, "prueba", "") or "")}
+
+
+def _sin_confirmar_qml(cosa) -> dict:
+    """Una llamada pendiente de confirmar, sea cual sea su forma, en {texto, motivo, desde, archivo,
+    linea}. `motivo` es el de `Llamada.motivo` (vacío con un núcleo que aún no lo da)."""
+    if isinstance(cosa, str):
+        return {"texto": cosa, "motivo": "", "desde": "", "archivo": "", "linea": 0}
+    if isinstance(cosa, dict):
+        dato = cosa.get
+    elif isinstance(cosa, (tuple, list)):
+        return {"texto": " · ".join(str(x) for x in cosa if x not in (None, "")), "motivo": "",
+                "desde": "", "archivo": "", "linea": 0}
+    else:
+        dato = lambda k, d=None: getattr(cosa, k, d)  # noqa: E731
+    # Una `Llamada` del núcleo: lo escrito en el código (`literal`) o su destino «?obj.metodo».
+    nombre = (dato("literal") or str(dato("destino") or "").lstrip("?") or dato("simbolo")
+              or dato("nombre") or dato("texto") or "")
+    origen = str(dato("origen") or "")
+    return {"texto": str(nombre or cosa), "motivo": str(dato("motivo") or dato("razon") or ""),
+            "desde": origen.split("::", 1)[1] if "::" in origen else "",
+            "archivo": str(dato("archivo") or ""), "linea": int(dato("linea") or 0)}
+
+
+def _librerias_qml(flujo) -> list:
+    """Las llamadas a librerías de fuera, una fila por librería: cuántas y dónde está la primera."""
+    from ..render.flujo import externas, libreria_de
+
+    filas: dict[str, dict] = {}
+    for llamada in externas(flujo):
+        lib = libreria_de(llamada)
+        fila = filas.setdefault(lib, {"libreria": lib, "llamadas": 0,
+                                      "archivo": str(getattr(llamada, "archivo", "") or ""),
+                                      "linea": int(getattr(llamada, "linea", 0) or 0)})
+        fila["llamadas"] += 1
+    return sorted(filas.values(), key=lambda f: (-f["llamadas"], f["libreria"].lower()))
 
 #: Commits que muestrea la vista Historia (los guardados no se vuelven a indexar).
 HISTORIA_COMMITS = 10
@@ -282,6 +339,11 @@ OPEN_PROJECTS = 3
 #: Desde cuántos archivos las escenas se maquetan en otro hilo (y se precalientan las demás vistas):
 #: en Qt Creator una vista tardaba hasta 1,7 s y congelaba la ventana. Por debajo, al instante y sin hilos.
 ASINCRONO_DESDE = 1500
+#: Las vistas que se maquetan en otro hilo y se precalientan sea cual sea el tamaño del proyecto:
+#: el Flujo y la Estructura de un proyecto mediano ya paraban la ventana al cambiar de gráfica.
+VISTAS_PESADAS = frozenset({"flujo", "estructura"})
+#: Lo más que un hilo espera a que otro acabe la misma escena antes de hacerla él.
+MAQUETA_ESPERA_S = 30.0
 #: Entrar o salir de un módulo: lo que dura el acercamiento de la cámara antes de cambiar de escena.
 ENTRAR_MS = 150
 
@@ -678,6 +740,10 @@ class GraphBridge(QObject):
     historyChanged = Signal()
     statusChanged = Signal()
     construyendoChanged = Signal()
+    #: La entrada, la profundidad o el recorrido del diagrama de flujo cambiaron (panel de la derecha).
+    flujoChanged = Signal()
+    #: Entradas y recorrido leídos en su hilo: (lo que se pidió, lo leído).
+    _flujoLeido = Signal(object, object)
     #: Una escena hecha en otro hilo: (escena, generación, conservar encuadre).
     _escenaLista = Signal(object, int, bool)
     #: La historia, de su hilo: el progreso («3 de 10 · a1b2c3d4 …») y el resultado (fotos o error).
@@ -713,13 +779,28 @@ class GraphBridge(QObject):
         self._construyendo = False
         #: Cambia con el proyecto: el precalentamiento del anterior se para solo.
         self._proyecto_gen = 0
-        self._escenaLista.connect(self._al_estar_lista)
+        # Lo que llega de un hilo de fondo se atiende en el de la ventana, siempre en cola: con una
+        # conexión directa `set_scene` corría en el hilo, el fundido no arrancaba y la escena
+        # anterior se quedaba encima (Estructura en negro, Flujo enseñando la Estructura).
+        self._escenaLista.connect(self._al_estar_lista, Qt.QueuedConnection)
         #: La historia por proyecto (raíz → fotos, o el texto de por qué no hay), y la que se calcula.
         self._fotos: dict[str, object] = {}
         self._historia_en_marcha: set[str] = set()
         self._historia_texto = ""
-        self._historiaProgreso.connect(self._al_progresar_historia)
-        self._historiaLista.connect(self._al_estar_la_historia)
+        self._historiaProgreso.connect(self._al_progresar_historia, Qt.QueuedConnection)
+        self._historiaLista.connect(self._al_estar_la_historia, Qt.QueuedConnection)
+        #: El diagrama de flujo: la entrada pedida ("" = la primera que haya) y cuántas llamadas se siguen.
+        #: Los recorridos se guardan por (índice, entrada, profundidad): el panel y el dibujo leen el mismo.
+        self._flujo_entrada = ""
+        self._flujo_profundidad = FLUJO_PROFUNDIDAD[2]
+        self._flujos: dict[tuple, object] = {}
+        self._entradas_de: dict[int, list] = {}
+        self._flujo_en_marcha: set[tuple] = set()
+        self._flujo_cerrojo = threading.Lock()
+        self._flujoLeido.connect(self._al_leer_flujo, Qt.QueuedConnection)
+        #: Las escenas que algún hilo está maquetando ahora mismo (clave → aviso de que acabó).
+        self._maquetas: dict[tuple, threading.Event] = {}
+        self._maqueta_cerrojo = threading.Lock()
 
     # ── enganche con el lienzo ──────────────────────────────────────────────
     @Slot(QObject)
@@ -748,6 +829,10 @@ class GraphBridge(QObject):
         self.__dict__["_calentar"] = True
         self._rama_raiz = None
         self.__dict__.pop("_vacias_de", None)
+        # La vista se queda (Estructura sigue en Estructura); la entrada del flujo era del proyecto anterior.
+        self._flujo_entrada = ""
+        self._flujos.clear()
+        self._entradas_de.clear()
         self._selected = self._anchor = self._hovered = ""
         self._history.clear()
         self._position = -1
@@ -761,6 +846,7 @@ class GraphBridge(QObject):
         self.selectionChanged.emit("")
         self.anchorChanged.emit("")
         self.historyChanged.emit()
+        self.flujoChanged.emit()
 
     def refresh_after_reindex(self) -> None:
         """Como `reset()`, pero para cuando el índice se ha renovado SOLO,
@@ -773,10 +859,13 @@ class GraphBridge(QObject):
         if view is None or self._item is None:
             return
         self._cache.clear()
+        self._flujos.clear()
+        self._entradas_de.clear()
         self.__dict__.pop("_vacias_de", None)
         self._proyecto_gen += 1
         self.__dict__["_calentar"] = True
-        if self._selected and self._selected not in view.by_path:
+        # Un paso del flujo («archivo::símbolo») sigue elegido mientras su archivo exista.
+        if self._selected and self._selected.split("::", 1)[0] not in view.by_path:
             self._selected = ""
             self.selectionChanged.emit("")
         if self._anchor and self._anchor not in view.by_path:
@@ -785,6 +874,7 @@ class GraphBridge(QObject):
         self.rebuild(keep_view=True)
         self.modeChanged.emit()
         self.statusChanged.emit()
+        self.flujoChanged.emit()
         # El archivo recién creado, renombrado o movido desde aquí queda elegido en su ruta nueva.
         pendiente, self._pendiente = self._pendiente, ""
         if pendiente and pendiente in view.by_path:
@@ -866,6 +956,10 @@ class GraphBridge(QObject):
             return
         self._mode = mode
         self.modeChanged.emit()
+        # Un paso del flujo («archivo::símbolo») no existe en las demás vistas: queda elegido su archivo.
+        if mode != "flujo" and "::" in self._selected:
+            self._selected = self._selected.split("::", 1)[0]
+            self.selectionChanged.emit(self._selected)
         # Cambiar de vista SÍ recoloca el encuadre.  Conservarlo dejaba el
         # dibujo nuevo con el zoom del anterior, y como cada vista tiene un
         # tamaño distinto —el mapa es redondo, la de capas es una torre— el
@@ -976,6 +1070,7 @@ class GraphBridge(QObject):
         self.modeChanged.emit()
         self.rebuild(keep_view=False)
         self.statusChanged.emit()
+        self.flujoChanged.emit()                     # sin pruebas, algunas entradas desaparecen
 
     @Slot(int)
     def setHops(self, value: int) -> None:
@@ -985,6 +1080,231 @@ class GraphBridge(QObject):
         self._hops = value
         self.modeChanged.emit()
         self.rebuild()
+
+    # ── el diagrama de flujo ────────────────────────────────────────────────
+    def _vista_flujo(self) -> ProjectView | None:
+        """El mismo índice que dibuja el lienzo: con el enfoque puesto, el que no lleva pruebas."""
+        view = self._session.view
+        if view is not None and self._enfoque and view.enfocada is not None:
+            return view.enfocada
+        return view
+
+    def _entradas(self, view: ProjectView | None) -> list:
+        """Los puntos de entrada ya leídos de este índice ([] mientras se leen: ver `_pedir_flujo`)."""
+        return self._entradas_de.get(id(view), []) if view is not None else []
+
+    def _ids_entrada(self, entradas: list) -> str:
+        """De una lista de entradas, la que se dibuja: la pedida si está; si no, la primera que haya."""
+        ids = [str(getattr(p, "id", "")) for p in entradas]
+        if self._flujo_entrada in ids:
+            return self._flujo_entrada
+        return ids[0] if ids else ""
+
+    def _entrada_de(self, view: ProjectView | None) -> str:
+        return self._ids_entrada(self._entradas(view))
+
+    def _flujo_actual(self):
+        """El recorrido de la entrada y profundidad de ahora, si ya está leído (None si no)."""
+        view = self._vista_flujo()
+        if view is None:
+            return None
+        return self._flujos.get((id(view), self._entrada_de(view), self._flujo_profundidad))
+
+    def _pedir_flujo(self, callado: bool = False) -> None:
+        """Lee entradas y recorrido en otro hilo: la primera vez el núcleo lee todo el código (varios
+        segundos en un proyecto grande) y la ventana no puede quedarse congelada mientras tanto.
+        Un solo hilo a la vez (`_flujo_cerrojo`): dos lecturas del mismo índice no se pisan.
+
+        La lectura en frío va a un proceso aparte (`flujo_aparte`): el hilo sólo carga la caché.
+        `callado`: precalentar desde otra vista, sin aviso y sólo si la caché ya vale."""
+        view = self._vista_flujo()
+        if view is None or not hasattr(view, "flujo") or not hasattr(view, "entradas"):
+            return
+        vid, profundidad = id(view), self._flujo_profundidad
+        leidas = vid in self._entradas_de
+        entrada = self._entrada_de(view) if leidas else None
+        if leidas and (not entrada or (vid, entrada, profundidad) in self._flujos):
+            return
+        clave = (vid, entrada, profundidad)
+        if clave in self._flujo_en_marcha:
+            return
+        self._flujo_en_marcha.add(clave)
+        if not callado:
+            self._set_construyendo(True)
+            self.flujoChanged.emit()
+        enfocada = view is not self._session.view
+
+        def trabajo() -> None:
+            from ..core.analysis import flujo_aparte
+
+            entradas, elegida, flujo = [], entrada, None
+            with self._flujo_cerrojo, cediendo():
+                if callado and "grafo_flujo" not in view.__dict__ and not flujo_aparte.al_dia(view):
+                    self._flujoLeido.emit(clave, None)       # sin caché: se leerá cuando se pida
+                    return
+                try:
+                    flujo_aparte.preparar(view, enfocada)
+                    entradas = list(view.entradas or [])
+                    if elegida is None:
+                        elegida = self._ids_entrada(entradas)
+                    flujo = view.flujo(elegida, profundidad) if elegida else None
+                except Exception:  # noqa: BLE001 — un fallo del núcleo se dice en el panel, no tumba nada
+                    import traceback
+                    traceback.print_exc()
+            self._flujoLeido.emit(clave, (view, entradas, elegida, profundidad, flujo))
+
+        threading.Thread(target=trabajo, name="flujo", daemon=True).start()
+
+    @Slot(object, object)
+    def _al_leer_flujo(self, clave, datos) -> None:
+        self._flujo_en_marcha.discard(clave)
+        if datos is None:                            # precalentar callado sin caché: nada que guardar
+            if self._mode == "flujo":
+                self._pedir_flujo()                  # se entró en el Flujo mientras: ahora sí, en serio
+            return
+        view, entradas, entrada, profundidad, flujo = datos
+        self._entradas_de[id(view)] = entradas
+        if entrada:
+            self._flujos[(id(view), entrada, profundidad)] = flujo
+        if not self._flujo_en_marcha:
+            self._set_construyendo(False)
+        if view is not self._vista_flujo():
+            return                                   # llegó tarde: ya es otro proyecto (queda guardado)
+        self.flujoChanged.emit()
+        if self._mode == "flujo":
+            self.rebuild(keep_view=False)            # y si se pidió otra cosa mientras, se lee ahora
+        elif flujo is not None:
+            self._calentar_flujo()
+
+    def _get_flujo_cargando(self) -> bool:
+        return bool(self._flujo_en_marcha)
+
+    flujoCargando = Property(bool, _get_flujo_cargando, notify=flujoChanged)
+
+    def _get_flujo_recortado(self) -> bool:
+        """Si el núcleo cortó el recorrido por tamaño (`Flujo.recortado`)."""
+        return bool(getattr(self._flujo_actual(), "recortado", False))
+
+    flujoRecortado = Property(bool, _get_flujo_recortado, notify=flujoChanged)
+
+    def _pasos_en_orden(self, flujo) -> list:
+        """Los pasos en el orden del recorrido (`Flujo.orden`); los que no salgan en él, detrás."""
+        if flujo is None:
+            return []
+        pasos = getattr(flujo, "pasos", None) or []
+        por_id = dict(pasos) if isinstance(pasos, dict) else {str(getattr(p, "id", "")): p for p in pasos}
+        vistos, salida = set(), []
+        for cosa in list(getattr(flujo, "orden", None) or []) + list(por_id):
+            pid = cosa if isinstance(cosa, str) else str(getattr(cosa, "id", ""))
+            paso = por_id.get(pid, None if isinstance(cosa, str) else cosa)
+            if paso is not None and pid not in vistos:
+                vistos.add(pid)
+                salida.append(paso)
+        return salida
+
+    def _get_flujo_disponible(self) -> bool:
+        """Si este índice sabe recorrer el programa (el núcleo da `entradas` y `flujo`)."""
+        view = self._vista_flujo()
+        return view is not None and hasattr(view, "flujo") and hasattr(view, "entradas")
+
+    flujoDisponible = Property(bool, _get_flujo_disponible, notify=flujoChanged)
+
+    def _get_flujo_entradas(self) -> list:
+        return [{"id": str(getattr(p, "id", "")), "archivo": str(getattr(p, "archivo", "")),
+                 "simbolo": str(getattr(p, "simbolo", "")), "linea": int(getattr(p, "linea", 0) or 0),
+                 "etiqueta": f"{getattr(p, 'simbolo', '')}  ·  {getattr(p, 'archivo', '')}"}
+                for p in self._entradas(self._vista_flujo())]
+
+    flujoEntradas = Property("QVariantList", _get_flujo_entradas, notify=flujoChanged)
+
+    def _get_flujo_entrada(self) -> str:
+        return self._entrada_de(self._vista_flujo())
+
+    flujoEntrada = Property(str, _get_flujo_entrada, notify=flujoChanged)
+
+    def _get_flujo_profundidad(self) -> int:
+        return self._flujo_profundidad
+
+    flujoProfundidad = Property(int, _get_flujo_profundidad, notify=flujoChanged)
+    flujoProfundidadMin = Property(int, lambda self: FLUJO_PROFUNDIDAD[0], constant=True)
+    flujoProfundidadMax = Property(int, lambda self: FLUJO_PROFUNDIDAD[1], constant=True)
+
+    def _get_flujo_pasos(self) -> list:
+        return [_paso_qml(p) for p in self._pasos_en_orden(self._flujo_actual())]
+
+    flujoPasos = Property("QVariantList", _get_flujo_pasos, notify=flujoChanged)
+
+    def _get_flujo_archivos(self) -> list:
+        """Los archivos que toca el recorrido, en el orden en que aparecen, con cuántos pasos tiene cada uno."""
+        flujo = self._flujo_actual()
+        cuenta: dict[str, int] = {}
+        primera: dict[str, int] = {}
+        for paso in self._pasos_en_orden(flujo):
+            archivo = str(getattr(paso, "archivo", "") or "")
+            if not archivo:
+                continue
+            cuenta[archivo] = cuenta.get(archivo, 0) + 1
+            primera.setdefault(archivo, int(getattr(paso, "linea", 0) or 0))
+        # Los que el núcleo da como del recorrido sin ningún paso propio (`Flujo.archivos`), detrás.
+        for archivo in getattr(flujo, "archivos", None) or ():
+            if archivo and archivo not in cuenta:
+                cuenta[archivo], primera[archivo] = 0, 0
+        return [{"archivo": a, "pasos": n, "linea": primera[a]} for a, n in cuenta.items()]
+
+    flujoArchivos = Property("QVariantList", _get_flujo_archivos, notify=flujoChanged)
+
+    def _get_flujo_sin_confirmar(self) -> list:
+        """Lo que el diagrama no dibuja: las sin resolver y las no demostradas, sin las de fuera."""
+        from ..render.flujo import pendientes
+
+        flujo = self._flujo_actual()
+        return [_sin_confirmar_qml(c) for c in pendientes(flujo)] if flujo else []
+
+    flujoSinConfirmar = Property("QVariantList", _get_flujo_sin_confirmar, notify=flujoChanged)
+
+    def _get_flujo_externas(self) -> list:
+        flujo = self._flujo_actual()
+        return _librerias_qml(flujo) if flujo else []
+
+    #: [{libreria, llamadas, archivo, linea}]: lo de fuera, resumido (no son pasos del dibujo).
+    flujoExternas = Property("QVariantList", _get_flujo_externas, notify=flujoChanged)
+
+    @Slot(str)
+    def setFlujoEntrada(self, entrada: str) -> None:
+        if entrada == self._entrada_de(self._vista_flujo()):
+            return
+        self._flujo_entrada = entrada
+        self.flujoChanged.emit()
+        if self._mode == "flujo":
+            self.rebuild(keep_view=False)
+
+    @Slot(int)
+    def setFlujoProfundidad(self, value: int) -> None:
+        value = max(FLUJO_PROFUNDIDAD[0], min(FLUJO_PROFUNDIDAD[1], value))
+        if value == self._flujo_profundidad:
+            return
+        self._flujo_profundidad = value
+        self.flujoChanged.emit()
+        if self._mode == "flujo":
+            self.rebuild(keep_view=False)
+
+    @Slot(str, result="QVariantMap")
+    def ubicarNodo(self, path: str) -> dict:
+        """Dónde abrir un nodo en CODE: {path, line}. Un paso («archivo::símbolo») se separa y va a su línea."""
+        if "::" not in path:
+            return {"path": path, "line": 0}
+        archivo, simbolo = path.split("::", 1)
+        candidatos = self._pasos_en_orden(self._flujo_actual()) + self._entradas(self._vista_flujo())
+        for paso in candidatos:
+            if str(getattr(paso, "id", "")) == path:
+                return {"path": str(getattr(paso, "archivo", "") or archivo),
+                        "line": int(getattr(paso, "linea", 0) or 0)}
+        for paso in candidatos:
+            if getattr(paso, "archivo", "") == archivo and getattr(paso, "simbolo", "") == simbolo:
+                return {"path": archivo, "line": int(getattr(paso, "linea", 0) or 0)}
+        # Una llamada sin confirmar del dibujo es «archivo::?literal@línea»: la línea va en el nombre.
+        linea = simbolo.rsplit("@", 1)[-1] if simbolo.startswith("?") and "@" in simbolo else ""
+        return {"path": archivo, "line": int(linea) if linea.isdigit() else 0}
 
     # ── selección ───────────────────────────────────────────────────────────
     @Slot(str)
@@ -1083,25 +1403,31 @@ class GraphBridge(QObject):
     def _estado(self, *, exportar: bool = False, modo: str | None = None) -> dict:
         """Lo que decide la escena, copiado: así se puede maquetar en otro hilo sin leer esto a medias."""
         modo = modo or self._mode
-        medida = None if exportar or (modo not in RESPONSIVE and modo != "vecindario") else self._medida()
+        medida = (None if exportar or (modo not in RESPONSIVE and modo not in ("vecindario", "flujo"))
+                  else self._medida())
         return {"modo": modo, "por_papel": self._by_role, "solo_atras": self._only_backward,
                 "enfoque": self._enfoque, "elegido": self._selected, "saltos": self._hops,
-                "raiz": self._rama_raiz, "modulos": self._por_modulos, "medida": medida}
+                "raiz": self._rama_raiz, "modulos": self._por_modulos, "medida": medida,
+                "entrada": self._entrada_de(self._vista_flujo()) if modo == "flujo" else "",
+                "profundidad": self._flujo_profundidad}
 
     def rebuild(self, keep_view: bool = True) -> None:
         view = self._session.view
         if view is None or self._item is None:
             return
+        if self._mode == "flujo":
+            self._pedir_flujo()                      # mientras se lee, la escena es un aviso
         estado = self._estado()
         self._generacion += 1
-        if len(view.files) >= ASINCRONO_DESDE and self._clave(view, estado) not in self._cache:
-            # Proyecto grande y escena por hacer: se maqueta en otro hilo y la ventana sigue viva.
+        if self._en_hilo(view, estado):
+            # Escena grande por hacer: se maqueta en otro hilo y la ventana sigue viva.
             generacion = self._generacion
             self._set_construyendo(True)
 
             def trabajo() -> None:
                 try:
-                    escena = self._scene_for(view, estado=estado)
+                    with cediendo():
+                        escena = self._scene_for(view, estado=estado)
                 except Exception:  # noqa: BLE001 — un fallo de maquetación no tumba la ventana
                     import traceback
                     traceback.print_exc()
@@ -1111,7 +1437,21 @@ class GraphBridge(QObject):
             threading.Thread(target=trabajo, name="escena", daemon=True).start()
             return
         self._poner(self._scene_for(view, estado=estado), keep_view)
+        if self.__dict__.pop("_calentar", False):
+            self._precalentar()                      # proyecto pequeño: también se calienta lo pesado
 
+    def _en_hilo(self, view: ProjectView, estado: dict) -> bool:
+        """Si la escena pedida se maqueta en otro hilo: no está hecha y es de un proyecto grande o de
+        una vista pesada. El Flujo aún sin leer es un aviso al instante: ése no."""
+        if self._clave(view, estado) in self._cache:
+            return False
+        if estado["modo"] == "flujo":
+            vista = view.enfocada if estado["enfoque"] and view.enfocada is not None else view
+            if (id(vista), estado["entrada"], estado["profundidad"]) not in self._flujos:
+                return len(view.files) >= ASINCRONO_DESDE
+        return len(view.files) >= ASINCRONO_DESDE or estado["modo"] in VISTAS_PESADAS
+
+    @Slot(object, int, bool)
     def _al_estar_lista(self, escena, generacion: int, keep_view: bool) -> None:
         if generacion != self._generacion:
             return                                  # llegó tarde: ya se pidió otra (queda en la caché)
@@ -1154,31 +1494,59 @@ class GraphBridge(QObject):
             self.construyendoChanged.emit()
 
     def _precalentar(self) -> None:
-        """En un proyecto grande, las demás vistas se maquetan de fondo, una tras otra: cambiar de
-        vista pasa a ser instantáneo. Se para si cambia el proyecto."""
+        """Las demás vistas se maquetan de fondo, una tras otra: cambiar de vista pasa a ser
+        instantáneo. En un proyecto grande, todas; en los demás, las pesadas (Estructura). El Flujo
+        se lee callado si su caché ya vale y se maqueta al llegar. Se para si cambia el proyecto."""
         view = self._session.view
-        if view is None or len(view.files) < ASINCRONO_DESDE:
+        if view is None:
             return
+        grande = len(view.files) >= ASINCRONO_DESDE
         self._proyecto_gen += 1
         propia = self._proyecto_gen
         estados = [self._estado(modo=m["id"]) for m in MODES
-                   if m["id"] not in (self._mode, "vecindario", "historia")]
+                   if m["id"] not in (self._mode, "vecindario", "historia", "flujo")
+                   and (grande or m["id"] in VISTAS_PESADAS)]
+        if self._mode != "flujo" and self._get_flujo_disponible():
+            self._pedir_flujo(callado=True)
 
         def trabajo() -> None:
-            for estado in estados:
-                if propia != self._proyecto_gen:
-                    return
-                try:
-                    self._scene_for(view, estado=estado)
-                except Exception:  # noqa: BLE001
-                    return
+            with cediendo():
+                for estado in estados:
+                    if propia != self._proyecto_gen:
+                        return
+                    try:
+                        self._scene_for(view, estado=estado)
+                    except Exception:  # noqa: BLE001
+                        return
 
-        threading.Thread(target=trabajo, name="precalentar", daemon=True).start()
+        if estados:
+            threading.Thread(target=trabajo, name="precalentar", daemon=True).start()
+
+    def _calentar_flujo(self) -> None:
+        """El recorrido acaba de llegar sin estar en el Flujo: su escena se maqueta ya, de fondo."""
+        view = self._session.view
+        if view is None:
+            return
+        estado = self._estado(modo="flujo")
+        propia = self._proyecto_gen
+
+        def trabajo() -> None:
+            if propia != self._proyecto_gen:
+                return
+            try:
+                with cediendo():
+                    self._scene_for(view, estado=estado)
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=trabajo, name="calentar-flujo", daemon=True).start()
 
     def _clave(self, view: ProjectView, estado: dict) -> tuple:
         vista = view.enfocada if estado["enfoque"] and view.enfocada is not None else view
+        extra = ((estado["raiz"], estado["modulos"]) if estado["modo"] == "rama"
+                 else (estado["entrada"], estado["profundidad"]) if estado["modo"] == "flujo" else "")
         return (estado["modo"], estado["por_papel"], estado["solo_atras"], vista.name, estado["medida"],
-                estado["enfoque"], (estado["raiz"], estado["modulos"]) if estado["modo"] == "rama" else "")
+                estado["enfoque"], extra)
 
     def _scene_for(self, view: ProjectView, *, exportar: bool = False, estado: dict | None = None):
         """La escena de la vista pedida, reutilizando la anterior si vale (el vecindario no se guarda).
@@ -1199,28 +1567,101 @@ class GraphBridge(QObject):
             scene = self._historia(view, medida)
             scene._medida = medida
             return scene
+        if modo == "flujo" and (id(view), estado["entrada"], estado["profundidad"]) not in self._flujos:
+            # Aún sin leer (o sin entradas): un aviso que no se guarda; al llegar el recorrido se rehace.
+            scene = self._aviso_flujo(view, medida)
+            scene._medida = medida
+            return scene
 
         cached = self._cache.get(clave)
         if cached is not None:
             return cached
-        # `capas` lleva su interruptor; un modo desconocido cae en la rama antes que en blanco.
-        if modo == "capas":
-            scene = layers(view, scheme, estado["solo_atras"], size=medida)
-        elif modo == "rama":
-            scene = self._rama(view, scheme, estado["raiz"], estado["modulos"])
-        elif modo in RESPONSIVE:
-            scene = LAYOUTS[modo](view, scheme, size=medida)
-        else:
-            scene = LAYOUTS.get(modo, concept_map)(view, scheme)
-        marcar_reglas(marcar_probables(scene, view), view)
-        scene._medida = medida
-        scene.bounds()                    # medido aquí (quizá en el hilo de fondo) y no al encajar
-        if medida is not None:
-            # Una sola medida viva por vista: arrastrar el divisor no llena la caché.
-            for viejo in [k for k in list(self._cache) if k[0] == modo and k[4] not in (None, medida)]:
-                self._cache.pop(viejo, None)
-        self._cache[clave] = scene
+        # Si otro hilo ya la está maquetando (el precalentado), se espera a la suya en vez de repetirla.
+        propia = None
+        with self._maqueta_cerrojo:
+            en_marcha = self._maquetas.get(clave)
+            if en_marcha is None:
+                propia = self._maquetas[clave] = threading.Event()
+        if en_marcha is not None:
+            en_marcha.wait(MAQUETA_ESPERA_S)
+            cached = self._cache.get(clave)
+            if cached is not None:
+                return cached
+        try:
+            # `capas` lleva su interruptor; un modo desconocido cae en la rama antes que en blanco.
+            if modo == "flujo":
+                scene = self._diagrama_flujo(view, scheme, medida, estado["entrada"], estado["profundidad"])
+            elif modo == "capas":
+                scene = layers(view, scheme, estado["solo_atras"], size=medida)
+            elif modo == "rama":
+                scene = self._rama(view, scheme, estado["raiz"], estado["modulos"])
+            elif modo == "estructura" and modo not in LAYOUTS:
+                scene = self._estructura(view, scheme, medida)
+            elif modo in RESPONSIVE:
+                scene = LAYOUTS[modo](view, scheme, size=medida)
+            else:
+                scene = LAYOUTS.get(modo, concept_map)(view, scheme)
+            # El flujo trae su propia prueba por flecha: no se le marcan dependencias deducidas encima.
+            if modo != "flujo":
+                marcar_reglas(marcar_probables(scene, view), view)
+            scene._medida = medida
+            scene.bounds()                    # medido aquí (quizá en el hilo de fondo) y no al encajar
+            if medida is not None:
+                # Una sola medida viva por vista: arrastrar el divisor no llena la caché.
+                for viejo in [k for k in list(self._cache) if k[0] == modo and k[4] not in (None, medida)]:
+                    self._cache.pop(viejo, None)
+            scene.cajas_enlaces()             # también de fondo: el primer fotograma no las mide
+            self._cache[clave] = scene
+        finally:
+            if propia is not None:
+                with self._maqueta_cerrojo:
+                    self._maquetas.pop(clave, None)
+                propia.set()
         return scene
+
+    def _diagrama_flujo(self, view: ProjectView, scheme: ColorScheme, medida, entrada: str, profundidad: int):
+        """El recorrido real desde `entrada` (`render.flujo`), con el que ya se leyó en su hilo."""
+        flujo = self._flujos.get((id(view), entrada, profundidad))
+        if flujo is None:
+            return self._aviso_flujo(view, medida, "No se pudo sacar el recorrido desde esta entrada "
+                                                   "(el detalle está en la consola).")
+        try:
+            from ..render.flujo import diagrama_flujo
+            return diagrama_flujo(view, scheme, medida, entrada, profundidad, flujo=flujo)
+        except Exception:  # noqa: BLE001 — un fallo de dibujo no tumba la ventana
+            import traceback
+            traceback.print_exc()
+            return self._aviso_flujo(view, medida, "No se pudo dibujar este recorrido "
+                                                   "(el detalle está en la consola).")
+
+    def _aviso_flujo(self, view: ProjectView, medida, texto: str = ""):
+        """El lienzo del flujo cuando no hay recorrido que dibujar: por qué, dicho en el sitio del dibujo."""
+        if not texto:
+            if not hasattr(view, "flujo") or not hasattr(view, "entradas"):
+                texto = "El diagrama de flujo no está disponible para este proyecto."
+            elif self._flujo_en_marcha:
+                texto = "Leyendo el código para seguir el recorrido… La primera vez tarda unos segundos."
+            elif id(view) in self._entradas_de and not self._entradas_de[id(view)]:
+                texto = "No se ha encontrado ningún punto de entrada: no hay desde dónde empezar a recorrer."
+            else:
+                texto = "Preparando el recorrido…"
+        try:
+            from ..render.flujo import _aviso
+            from ..render.scene import Scene
+            return _aviso(Scene(mode="flujo"), texto)
+        except Exception:  # noqa: BLE001
+            return evolucion([], view.name, size=medida, aviso=texto)
+
+    def _estructura(self, view: ProjectView, scheme: ColorScheme, medida):
+        """El árbol del proyecto (`render.estructura`), por si su dibujo no está en `LAYOUTS`."""
+        try:
+            from ..render.estructura import estructura
+            return estructura(view, scheme, size=medida)
+        except Exception:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            return evolucion([], view.name, size=medida,
+                             aviso="No se pudo dibujar la estructura (el detalle está en la consola).")
 
     # ── la historia ─────────────────────────────────────────────────────────
     def _historia(self, view: ProjectView, medida):
@@ -1262,11 +1703,13 @@ class GraphBridge(QObject):
 
         threading.Thread(target=trabajo, name="historia", daemon=True).start()
 
+    @Slot(str)
     def _al_progresar_historia(self, texto: str) -> None:
         self._historia_texto = texto
         if self._mode == "historia":
             self.rebuild(keep_view=False)
 
+    @Slot(str, object)
     def _al_estar_la_historia(self, clave: str, fotos) -> None:
         self._historia_en_marcha.discard(clave)
         self._fotos[clave] = fotos
@@ -1307,7 +1750,9 @@ class GraphBridge(QObject):
         if scene is None or view is None or self._mode not in RESPONSIVE:
             return scene
         grande = self._scene_for(view, exportar=True)
-        grande.spotlight(self._anchor or self._selected or None)
+        # En Flujo y Estructura se copia para leerlo: sin el foco que apaga las demás tarjetas.
+        grande.spotlight(None if self._mode in ("flujo", "estructura")
+                         else self._anchor or self._selected or None)
         return grande
 
     # ── la barra de estado ──────────────────────────────────────────────────
@@ -1333,6 +1778,13 @@ class GraphBridge(QObject):
                     + (f" · {rotas} {'rompe' if rotas == 1 else 'rompen'} chimera.reglas" if rotas else "")
                     + f" · {ciclos} · arranque en {entry.name if entry else '—'}"
                     + (" · sin pruebas ni ejemplos" if enfocada else ""))
+        if "::" in path:
+            sitio = self.ubicarNodo(path)
+            linea = f":{sitio['line']}" if sitio["line"] else ""
+            nombre = path.split("::", 1)[1]
+            if nombre.startswith("?"):                # «?literal@línea»: una llamada que no se pudo demostrar
+                nombre = "sin confirmar: " + nombre[1:].rsplit("@", 1)[0]
+            return f"{nombre}   ·   {sitio['path']}{linea}   ·   doble clic para abrirlo en CODE"
         row = view.by_path.get(path)
         if row is None:
             if es_modulo(path):
@@ -1355,18 +1807,54 @@ class GraphBridge(QObject):
         return "   ·   ".join(pieces)
 
     # ── exportar ────────────────────────────────────────────────────────────
+    #: Tras copiar una vista entera que no se lee, volver a copiar en estos segundos da lo que se ve.
+    COPIA_OTRA_VEZ_S = 12.0
+
     @Slot(result=str)
     def copyImage(self) -> str:
-        """La vista entera al portapapeles, del tamaño que Windows sí pega; devuelve «ancho × alto px» o ""."""
-        scene = self._export_scene()
+        """La vista entera al portapapeles; si así no se lee, el aviso ofrece copiar sólo lo que se ve
+        y pulsar otra vez enseguida lo hace. Devuelve el texto del aviso o "" si no se pudo."""
+        anterior = self.__dict__.pop("_copia_ilegible", None)
+        if anterior is not None and time.monotonic() - anterior[0] < self.COPIA_OTRA_VEZ_S \
+                and self._item is not None and anterior[1] is self._item.scene:
+            return self.copiarImagen("visible")
+        return self.copiarImagen("entera")
+
+    @Slot(str, result=str)
+    def copiarImagen(self, parte: str) -> str:
+        """«entera»: la vista completa; «visible»: sólo lo que se ve en el lienzo. Va como PNG nítido,
+        recortado a lo dibujado y con márgenes limpios, y además como SVG si no es enorme."""
+        if parte == "visible":
+            scene = self._item.scene if self._item is not None else None
+            if scene is None or self._item.width() < 1:
+                return ""
+            x0, y0 = self._item.to_scene(0.0, 0.0)
+            x1, y1 = self._item.to_scene(self._item.width(), self._item.height())
+            rect = (x0, y0, x1, y1)
+        else:
+            scene, rect = self._export_scene(), None
         if scene is None:
             return ""
-        image = render_to_image(scene, alpha=False, budget=CLIPBOARD_BUDGET, max_side=CLIPBOARD_MAX_SIDE)
-        if image.isNull():
+        copia = imagen_para_pegar(scene, rect)
+        if copia.imagen.isNull():
             return ""
-        image.setDevicePixelRatio(1.0)
-        QGuiApplication.clipboard().setImage(image)
-        return f"{image.width()} × {image.height()} px"
+        datos = QMimeData()
+        datos.setImageData(copia.imagen)
+        svg = svg_para_pegar(scene, copia.rect, titulo=f"{self._session.name} · {self._mode}")
+        if svg:
+            datos.setData("image/svg+xml", svg)
+        QGuiApplication.clipboard().setMimeData(datos)
+        medida = f"{copia.imagen.width()} × {copia.imagen.height()} px"
+        if parte == "visible":
+            return f"lo que se ve · {medida}" + ("" if copia.legible else " · acerca el zoom para leerlo mejor")
+        if copia.legible:
+            return medida
+        if self._item is not None:
+            self._copia_ilegible = (time.monotonic(), self._item.scene)
+        para_ia = (" · para una IA, guárdalo en «Hojas para una IA»"
+                   if self._mode in ("flujo", "estructura") else "")
+        return (f"{medida} · entera se lee pequeña: copia otra vez (Ctrl+Shift+C) "
+                f"para llevarte sólo lo que se ve{para_ia}")
 
     @Slot(str, result=str)
     def savePng(self, folder: str) -> str:
@@ -1374,7 +1862,10 @@ class GraphBridge(QObject):
 
     @Slot(str, str, result=str)
     def exportar(self, formato: str, folder: str) -> str:
-        """La vista entera a `folder` en PNG, SVG o PDF; devuelve la ruta escrita o ""."""
+        """La vista entera a `folder` en PNG, SVG o PDF («ia»: en hojas legibles); devuelve la ruta
+        escrita o ""."""
+        if formato == "ia":
+            return self._exportar_hojas(folder)
         scene = self._export_scene()
         if scene is None or formato not in ("png", *FORMATOS_VECTOR):
             return ""
@@ -1384,10 +1875,51 @@ class GraphBridge(QObject):
         if target.is_dir():
             target = target / f"{self._session.name}_{self._mode}.{formato}"
         if formato == "png":
-            image = render_to_image(scene)
+            # Como la copia: recortada a lo dibujado y con márgenes limpios, pero con el tope de un archivo.
+            image = imagen_para_pegar(scene, escala=MAX_SCALE, budget=PIXEL_BUDGET, max_side=PNG_MAX_SIDE).imagen
             return str(target) if image.save(str(target)) else ""
         titulo = f"{self._session.name} · {self._mode}"
-        return str(target) if render_to_vector(scene, target, formato, titulo=titulo) else ""
+        hecho = render_to_vector(scene, target, formato, titulo=titulo, rect=rect_dibujado(scene))
+        return str(target) if hecho else ""
+
+    def _exportar_hojas(self, folder: str) -> str:
+        """El Diagrama de flujo o la Estructura en hojas PNG que una IA lee sin reducirlas
+        (`render.hojas`), en su propia carpeta dentro de `folder`; devuelve «carpeta · n hojas» o ""."""
+        from ..core.analysis.hierarchy import build_tree
+        from ..render.hojas import hojas_estructura, hojas_flujo
+
+        destino = _local_path(folder)
+        view = self._vista_flujo()
+        if destino is None or not destino.is_dir() or view is None:
+            return ""
+        if self._mode == "flujo":
+            flujo = self._flujo_actual()
+            hojas = hojas_flujo(flujo, self._session.name, self._flujo_profundidad) if flujo else []
+        elif self._mode == "estructura":
+            raiz = getattr(view, "tree", None) or build_tree(view.files)
+            hojas = hojas_estructura(raiz, view.by_path, self._session.name)
+        else:
+            return ""
+        if not hojas:
+            return ""
+        carpeta = destino / f"{self._session.name}_{self._mode}_para_IA"
+        carpeta.mkdir(exist_ok=True)
+        # Una tanda anterior más larga no deja hojas sueltas que ya no son de este dibujo.
+        for vieja in carpeta.glob("hoja_*.png"):
+            vieja.unlink()
+        for n, imagen in enumerate(hojas, start=1):
+            if not imagen.save(str(carpeta / f"hoja_{n:02d}.png")):
+                return ""
+        return f"{carpeta} · {len(hojas)} hoja{'s' if len(hojas) != 1 else ''}"
+
+    @Slot(result=bool)
+    def copiarRecorrido(self) -> bool:
+        """El Diagrama de flujo como texto (pasos, llamadas y librerías de fuera), sin lo pendiente."""
+        flujo = self._flujo_actual()
+        if flujo is None or not getattr(flujo, "pasos", None):
+            return False
+        QGuiApplication.clipboard().setText(as_text(reports.recorrido_report(flujo, self._session.name)))
+        return True
 
 
 # ── los informes ────────────────────────────────────────────────────────────
@@ -1615,6 +2147,9 @@ class ReportsBridge(QObject):
             path = view.entry.path
         if not path:
             return False
+        # En el Diagrama de flujo, «copiar el flujo» es su recorrido (sólo lo demostrado).
+        if self._graph.mode == "flujo" and self._graph.copiarRecorrido():
+            return True
         QGuiApplication.clipboard().setText(
             as_text(reports.flow_report(view, path)))
         return True
@@ -1906,7 +2441,7 @@ class Bridge(QObject):
         self._vigia = Vigia(self)
         self._vigia.cambio.connect(self._releer_arbol)
         self._vigia.tocados.connect(lambda rutas: self.archivosTocados.emit([r.replace("\\", "/") for r in rutas]))
-        self._arbolLeido.connect(self._al_leer_arbol)
+        self._arbolLeido.connect(self._al_leer_arbol, Qt.QueuedConnection)    # de su hilo, en cola
         self._clave_arbol = ""
         self._firma_arbol: dict[str, int] = {}
         self._releyendo = False
@@ -2378,6 +2913,7 @@ class Bridge(QObject):
                 pass                                    # la ventana ya se cerró
         threading.Thread(target=leer, name="arbol-code", daemon=True).start()
 
+    @Slot(str, "QVariantList", bool)
     def _al_leer_arbol(self, clave: str, filas: list, ok: bool) -> None:
         self._releyendo = False
         if ok and clave == self._clave_arbol and _firma_arbol(filas) != self._firma_arbol.get(clave):
@@ -3135,7 +3671,13 @@ class Bridge(QObject):
 
     @Slot(str, result="QVariantMap")
     def fileInfo(self, path: str) -> dict:
-        """La ficha corta de un archivo, para la tarjeta flotante."""
+        """La ficha corta de un archivo, para la tarjeta flotante (de un paso del flujo: la de su archivo)."""
+        if "::" in path:
+            sitio = self._graph.ubicarNodo(path)
+            ficha = self.fileInfo(sitio["path"])
+            if ficha:
+                ficha.update(simbolo=path.split("::", 1)[1], linea=sitio["line"], nodo=path)
+            return ficha
         view = self.session.view
         row = view.by_path.get(path) if view else None
         if row is None:

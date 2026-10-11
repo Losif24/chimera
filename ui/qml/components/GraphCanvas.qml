@@ -27,6 +27,8 @@ Item {
     readonly property string carrying: canvas.carrying
 
     function fit() { canvas.encajar(); }
+    //: Abre el buscador del dibujo (lupa o Ctrl+F con el lienzo enfocado).
+    function buscar() { buscador.abrir(); }
     function vecino(path, dx, dy) { return canvas.vecino(path, dx, dy); }
     function asegurarVisible(path) { canvas.asegurarVisible(path); }
     function centreOn(path) { canvas.centre_on(path); }
@@ -87,6 +89,20 @@ Item {
         onNodeMenuRequested: function(path, x, y) { root.menuRequested(path, x, y); }
         onZoneMenuRequested: function(folder, x, y) { root.zoneMenuRequested(folder, x, y); }
         onNodeDropped: function(path, folder) { root.dropped(path, folder); }
+
+        // Ctrl+F es de la lista de archivos para la ventana; con el lienzo enfocado busca en el dibujo.
+        // Esc, con el buscador abierto, lo cierra y vuelve a donde se estaba.
+        function _esBuscar(event) {
+            return event.key === Qt.Key_F
+                && (event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier)) === Qt.ControlModifier;
+        }
+        Keys.onShortcutOverride: function(event) {
+            if (canvas._esBuscar(event) || (event.key === Qt.Key_Escape && buscador.abierto)) event.accepted = true;
+        }
+        Keys.onPressed: function(event) {
+            if (canvas._esBuscar(event)) { buscador.abrir(); event.accepted = true; }
+            else if (event.key === Qt.Key_Escape && buscador.abierto) { buscador.cerrar(true); event.accepted = true; }
+        }
 
         Component.onCompleted: app.graph.attach(canvas)
     }
@@ -313,6 +329,19 @@ Item {
         onCerrar: root.alternarLeyenda()
     }
 
+    // ── buscar en el dibujo: flota arriba a la derecha, sobre el lienzo ─────
+    BuscarDiagrama {
+        id: buscador
+        z: 6
+        lienzo: canvas
+        anchors.top: migas.visible ? migas.bottom : cabecera.bottom
+        anchors.right: parent.right
+        anchors.topMargin: theme.space_2
+        anchors.rightMargin: theme.space_3
+        width: Math.min(480, Math.max(260, root.width - 2 * theme.space_3 - 60))
+        onFijado: function(path) { root.picked(path); }
+    }
+
     // ── zoom y exportación ──────────────────────────────────────────────────
     Column {
         id: tools
@@ -322,6 +351,12 @@ Item {
         anchors.bottomMargin: theme.space_3
         spacing: 5
 
+        IconButton {
+            iconName: "search"
+            active: buscador.abierto
+            tip: "Buscar en el diagrama  (Ctrl+F)"
+            onClicked: buscador.abierto ? buscador.cerrar(true) : buscador.abrir()
+        }
         IconButton {
             iconName: root.fullscreen ? "compress" : "expand"
             active: root.fullscreen
@@ -354,19 +389,23 @@ Item {
         IconButton {
             id: saveButton
             iconName: "save"
-            tip: "Guardar el grafo: PNG, SVG o PDF  (Ctrl+S)"
+            tip: (root.hayHojas ? "Guardar el grafo: PNG, SVG, PDF u hojas para una IA"
+                                : "Guardar el grafo: PNG, SVG o PDF") + "  (Ctrl+S)"
             onClicked: root.askForPng()
         }
     }
 
     // PNG para pegar; SVG y PDF, vectoriales, para documentos e imprenta (sin límite de tamaño).
+    // En Flujo y Estructura, además, en hojas que una IA lee sin reducirlas.
+    readonly property bool hayHojas: app.graph.mode === "flujo" || app.graph.mode === "estructura"
     ThemedMenu {
         id: exportMenu
         menuWidth: 250
         Repeater {
             model: [{f: "png", t: "Imagen PNG", h: "para pegar o compartir"},
                     {f: "svg", t: "Vectorial SVG", h: "web, Figma, presentaciones"},
-                    {f: "pdf", t: "Documento PDF", h: "informes e impresión"}]
+                    {f: "pdf", t: "Documento PDF", h: "informes e impresión"}].concat(
+                       root.hayHojas ? [{f: "ia", t: "Hojas para una IA", h: "PNG legibles al pegarlas en un chat"}] : [])
             delegate: ThemedMenuItem {
                 required property var modelData
                 checkColumn: false
@@ -380,10 +419,12 @@ Item {
     FolderDialog {
         id: pngDialog
         property string formato: "png"
-        title: "¿Dónde se guarda el " + formato.toUpperCase() + "?"
+        title: formato === "ia" ? "¿Dónde se guardan las hojas?" : "¿Dónde se guarda el " + formato.toUpperCase() + "?"
         onAccepted: {
             var written = app.graph.exportar(formato, selectedFolder);
-            root.flash(written ? "Guardado en " + written : "No se ha podido guardar");
+            root.flash(written ? "Guardado en " + written
+                       : formato === "ia" && !root.hayHojas ? "Las hojas para una IA son del Diagrama de flujo y de la Estructura"
+                       : "No se ha podido guardar");
         }
     }
 }

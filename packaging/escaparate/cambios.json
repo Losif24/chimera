@@ -209,5 +209,8 @@
   ],
   "1.18.2": [
     "Parche errores al actualizar"
+  ],
+  "1.19.0": [
+    "Integracion de Diagrama de flujos y Estructura visual del proyecto en Analisis"
   ]
 }

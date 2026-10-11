@@ -64,6 +64,14 @@ class Node:
     rank: float = -1.0
     #: Un módulo: qué parte de sus archivos es de cada papel, ((color, fracción), …), para su barra.
     reparto: tuple = ()
+    #: Segundo renglón, tenue, dentro de la tarjeta (el «archivo:línea» de un paso del flujo).
+    pie: str = ""
+    #: Ruta del nodo que lo tapa ("" = ninguno): una carpeta de paso compactada en la Estructura
+    #: («core» dentro de «core/analysis»). Existe para buscarla y volar a su caja; no se pinta ni se toca.
+    fantasma: str = ""
+    #: De lejos, cuando su tarjeta ya no se lee, su nombre sale encima a tamaño de pantalla
+    #: (las carpetas de la Estructura; `rank` = cuántos archivos guarda, decide quién gana sitio).
+    titulo_lejos: bool = False
 
     @property
     def left(self) -> float:
@@ -108,6 +116,10 @@ class Link:
     alfa: float = 0.0
     #: Deducida por parecido, no confirmada por el proyecto (`Edge.seguro`): va a trazos.
     probable: bool = False
+    #: Trazo propio en grosores (raya, hueco, …) para distinguir clases de flecha; `probable` manda.
+    patron: tuple = ()
+    #: Rama que se afina y aclara al alejarse (la Estructura): de lejos son cientos y tapan el dibujo.
+    adelgaza: bool = False
 
 
 @dataclass(slots=True)
@@ -165,6 +177,9 @@ class Scene:
     hub: Node | None = None
     #: Dónde se puede soltar un archivo para moverlo: (carpeta relativa, x0, y0, x1, y1).
     zones: list[tuple[str, float, float, float, float]] = field(default_factory=list)
+    #: El nombre que no cabe en su tarjeta sale fuera, en una etiqueta; la Estructura lo apaga (son
+    #: miles de archivos) y sólo saca el del que se mira.
+    nombres_fuera: bool = True
 
     _by_path: dict[str, Node] = field(default_factory=dict, repr=False)
     _grid: dict[tuple[int, int], list[Node]] = field(default_factory=dict, repr=False)
@@ -184,16 +199,25 @@ class Scene:
 
     def index(self) -> Scene:
         """Cuadrícula y adyacencia, una vez al terminar de construir."""
-        self.__dict__.pop("_bounds", None)
+        for cache in ("_bounds", "_luz", "_cajas", "_indices", "_boceto"):
+            self.__dict__.pop(cache, None)
         self._grid.clear()
         for node in self.nodes:
+            if node.fantasma:
+                continue        # lo toca el que lo tapa
             reach = node.hit_radius()
             for cell in _cells(node.x, node.y, reach):
                 self._grid.setdefault(cell, []).append(node)
         self._links_by_node.clear()
-        for link in self.links:
+        # Lo mismo por posición: lo que enciende `spotlight` se pinta sin recorrer la escena entera.
+        enlaces_de: dict[str, list[int]] = {}
+        for i, link in enumerate(self.links):
             self._links_by_node.setdefault(link.src, []).append(link)
             self._links_by_node.setdefault(link.dst, []).append(link)
+            enlaces_de.setdefault(link.src, []).append(i)
+            enlaces_de.setdefault(link.dst, []).append(i)
+        self.__dict__["_enlaces_de"] = enlaces_de
+        self.__dict__["_pos"] = {id(node): i for i, node in enumerate(self.nodes)}
         return self
 
     # ── consulta ────────────────────────────────────────────────────────────
@@ -272,16 +296,79 @@ class Scene:
         top, bottom = min(ys), max(ys)
         return (left, top, max(1.0, right - left), max(1.0, bottom - top))
 
+    def cajas_enlaces(self) -> list[tuple[float, float, float, float]]:
+        """La caja de cada enlace por sus puntos de control, en el orden de `links` (medida una vez)."""
+        cajas = self.__dict__.get("_cajas")
+        if cajas is None or len(cajas) != len(self.links):
+            cajas = self.__dict__["_cajas"] = [
+                (min(p[0], p[2], p[4], p[6]), min(p[1], p[3], p[5], p[7]),
+                 max(p[0], p[2], p[4], p[6]), max(p[1], p[3], p[5], p[7]))
+                for p in (link.points for link in self.links)]
+        return cajas
+
+    def en_ventana(self, ventana: tuple[float, float, float, float]) -> tuple[list[int] | None, list[int] | None]:
+        """(nodos, enlaces) que pueden tocar `ventana`, por índice y en orden; None = recorrer todos.
+
+        Con la ventana sobre casi todo el dibujo (encajado) no se construye nada."""
+        x, y, w, h = self.bounds()
+        limites = (x, y, x + w, y + h)
+        from .indice_espacial import IndiceEspacial, cubre_casi_todo
+        if cubre_casi_todo(ventana, limites):
+            return None, None
+        firma = (len(self.nodes), len(self.links))
+        indices = self.__dict__.get("_indices")
+        if indices is None or indices[0] != firma:
+            nodos = IndiceEspacial([(n.left, n.top, n.left + n.width, n.top + n.height) for n in self.nodes],
+                                   limites)
+            indices = self.__dict__["_indices"] = (firma, nodos, IndiceEspacial(self.cajas_enlaces(), limites))
+        return indices[1].en(ventana), indices[2].en(ventana)
+
     # ── énfasis ─────────────────────────────────────────────────────────────
+    @property
+    def luz_gen(self) -> int:
+        """Sube cada vez que cambia lo encendido: quien pinta en otro hilo sabe si le cambiaron la escena."""
+        return self.__dict__.get("_luz_gen", 0)
+
+    def _recordar_luz(self, foco: str, enlaces: list[int], nodos: list[int]) -> None:
+        self.__dict__["_luz"] = ((len(self.nodes), len(self.links)), foco, enlaces, nodos)
+        self.__dict__["_luz_gen"] = self.luz_gen + 1
+
+    def luz(self) -> tuple[str, list[int], list[int]] | None:
+        """(foco, enlaces encendidos, nodos encendidos o anclados), por índice y en orden, tal como los
+        dejó `spotlight`; None si no se sabe (nadie la iluminó o la escena cambió después)."""
+        luz = self.__dict__.get("_luz")
+        if luz is None or luz[0] != (len(self.nodes), len(self.links)):
+            return None
+        nodos = luz[3]
+        anclados = [i for i in self.__dict__.get("_anclados", ())
+                    if i < len(self.nodes) and self.nodes[i].anchored and i not in nodos]
+        return luz[1], luz[2], sorted(nodos + anclados) if anclados else nodos
+
+    def anclar(self, path: str) -> None:
+        """Marca el nodo anclado (va siempre encendido) y lo recuerda para la capa viva."""
+        anclados = []
+        for i, node in enumerate(self.nodes):
+            node.anchored = bool(path) and node.path == path
+            if node.anchored:
+                anclados.append(i)
+        self.__dict__["_anclados"] = anclados
+        self.__dict__["_luz_gen"] = self.luz_gen + 1
+
     def clear_emphasis(self) -> None:
         for node in self.nodes:
             node.emphasis = Emphasis.NORMAL
         for link in self.links:
             link.emphasis = Emphasis.BACKWARD if link.backward else Emphasis.NORMAL
+        self._recordar_luz("", [], [])
 
     def spotlight(self, path: str | None) -> None:
         """Enciende las conexiones de un archivo y apaga el resto (sólo recorre las suyas)."""
         if not path or path not in self._by_path:
+            self.clear_emphasis()
+            return
+        # Una carpeta de paso no se pinta: se enciende la que la tapa.
+        path = self._by_path[path].fantasma or path
+        if path not in self._by_path:
             self.clear_emphasis()
             return
         for node in self.nodes:
@@ -291,6 +378,7 @@ class Scene:
 
         centre = self._by_path[path]
         centre.emphasis = Emphasis.FOCUS
+        encendidos = [centre]
         for link in self._links_by_node.get(path, ()):
             other_path = link.dst if link.src == path else link.src
             outgoing = link.src == path
@@ -298,6 +386,15 @@ class Scene:
             other = self._by_path.get(other_path)
             if other is not None and other.emphasis is Emphasis.MUTED:
                 other.emphasis = Emphasis.DOWNSTREAM if outgoing else Emphasis.UPSTREAM
+                encendidos.append(other)
+        pos = self.__dict__.get("_pos")
+        if pos is None or len(pos) != len(self.nodes):
+            # Piezas añadidas después de `index()`: las posiciones no valen, el pintor recorre todo.
+            self.__dict__.pop("_luz", None)
+            self.__dict__["_luz_gen"] = self.luz_gen + 1
+            return
+        self._recordar_luz(path, sorted(set(self.__dict__.get("_enlaces_de", {}).get(path, ()))),
+                           sorted(pos[id(n)] for n in encendidos if id(n) in pos))
 
 
 def _cells(x: float, y: float, reach: float):

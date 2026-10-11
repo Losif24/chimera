@@ -114,7 +114,8 @@ class Graficas(ProyectoTemporal):
         forma de llegar a ella.  Es el mismo fallo mudo que ya tuvo la barra
         cuando las siete no cabían en una fila.
         """
-        familias = {"grafo", "grafica"}
+        # «flujo»: el diagrama de flujo y la estructura, tras su raya en la misma barra.
+        familias = {"grafo", "grafica", "flujo"}
         for modo in MODES:
             self.assertIn("group", modo, f"«{modo['id']}» no dice su familia")
             self.assertIn(modo["group"], familias,

@@ -858,6 +858,9 @@ def _worst(total: float, row: list[tuple[object, float]], side: float) -> float:
 
 # Abajo y no arriba: `charts` sólo pide `ColorScheme` para anotar tipos, así no hay círculo.
 from .charts import historia_guardada, hotspot_map, size_histogram, zone_bars  # noqa: E402
+# Igual que las gráficas: el flujo y la estructura piden `_title` y `ColorScheme` de aquí.
+from .estructura import estructura  # noqa: E402
+from .flujo import diagrama_flujo  # noqa: E402
 
 #: Todas las vistas por nombre: la consultan la ventana y la línea de órdenes.
 def marcar_probables(scene: Scene, view: ProjectView) -> Scene:
@@ -896,7 +899,10 @@ LAYOUTS = {
     "reparto": zone_bars,
     "lineas": size_histogram,
     "historia": historia_guardada,
+    "flujo": diagrama_flujo,
+    "estructura": estructura,
 }
 
 #: Las que se maquetan a la medida del lienzo (reciben `size=(ancho, alto)` en píxeles).
-RESPONSIVE = frozenset({"capas", "vecindario", "peso", "calor", "reparto", "lineas", "historia"})
+RESPONSIVE = frozenset({"capas", "vecindario", "peso", "calor", "reparto", "lineas", "historia",
+                        "flujo", "estructura"})

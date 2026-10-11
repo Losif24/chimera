@@ -17,6 +17,7 @@ ORDENES = (
     ("exportar-png", "Guardar el dibujo como PNG", ""),
     ("exportar-svg", "Guardar el dibujo como SVG (vectorial)", ""),
     ("exportar-pdf", "Guardar el dibujo como PDF (vectorial)", ""),
+    ("exportar-ia", "Guardar el flujo o la estructura en hojas para una IA", ""),
     ("copiar-imagen", "Copiar el dibujo como imagen", "Ctrl+Shift+C"),
     ("copiar-enlace", "Copiar el enlace a esta vista", ""),
     ("abrir-enlace", "Abrir el enlace del portapapeles", ""),

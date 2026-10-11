@@ -156,6 +156,21 @@ Rectangle {
             }
         }
 
+        // ── un paso del diagrama de flujo: la función y su línea, encima de la ficha de su archivo ─
+        Text {
+            Layout.fillWidth: true
+            Layout.maximumWidth: 350
+            visible: card.hasInfo && card.info.simbolo !== undefined
+            text: card.hasInfo && card.info.simbolo !== undefined
+                  ? card.info.simbolo + (card.info.linea > 0 ? "   ·   línea " + card.info.linea : "")
+                    + "   ·   doble clic para abrirlo en CODE"
+                  : ""
+            color: theme.ink_dim
+            font.pixelSize: theme.small
+            font.family: theme.mono
+            elide: Text.ElideRight
+        }
+
         // ── renglón 2: carpeta y las tres cifras en línea ────────────────────
         RowLayout {
             Layout.fillWidth: true

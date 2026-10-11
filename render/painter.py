@@ -11,10 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QPainter, QPainterPath,
-                           QPen, QPixmap)
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath,
+                           QPen)
 
-from .scene import Emphasis, Frame, Label, Link, Node, NodeShape, Scene
+from .scene import Emphasis, Frame, Label, Link, Node, NodeShape, Scene, files_text
 from .theme import THEME
 
 MUTED_ALPHA = 0.13
@@ -43,6 +43,9 @@ MAX_LABEL_PX = 26.0
 #: Letra dentro de la tarjeta, en píxeles de pantalla: de 11 a 14 sea cual sea el zoom.
 CARD_TEXT_MIN_PX = 11
 CARD_TEXT_MAX_PX = 14
+#: El pie de una tarjeta (`Node.pie`): su letra y el alto en pantalla desde el que cabe con el nombre.
+PIE_PX = 11
+PIE_MIN_H = 32.0
 #: Tarjeta más pequeña que esto en pantalla: su nombre sale fuera, en una etiqueta.
 CARD_TEXT_MIN_H = 12.0
 CARD_TEXT_MIN_W = 40.0
@@ -77,6 +80,17 @@ DOT_MIN_PX = 3.0
 
 #: Debajo de esto la punta de flecha es una mancha de tres píxeles.
 ARROW_MIN_ZOOM = 0.35
+#: Un tramo apagado más pequeño que esto en pantalla (de ancho y de alto, en píxeles) no se pinta.
+LINK_MIN_PX = 0.6
+
+#: Una carpeta (`NodeShape.MODULE`) dice nombre y cifras desde este tamaño en pantalla; por debajo, sólo el nombre.
+MODULO_LEE_W = 90.0
+MODULO_LEE_H = 26.0
+#: El título de lejos de una carpeta (`Node.titulo_lejos`): de 11 px a este techo según cuántos archivos guarda.
+CARPETA_MAX_PX = 20
+#: Una rama que adelgaza (`Link.adelgaza`): a este zoom ya va entera; de lejos, hasta esta fracción.
+ADELGAZA_ZOOM = 0.45
+ADELGAZA_MIN = 0.4
 
 #: Lo que el foco ilumina: la capa que se repinta en cada fotograma.
 _LIVE = frozenset({Emphasis.FOCUS, Emphasis.UPSTREAM, Emphasis.DOWNSTREAM})
@@ -120,15 +134,18 @@ class ScenePainter:
     def __init__(self, vectorial: bool = False):
         #: Pinta en SVG/PDF: lo que en pantalla es un truco de píxeles, ahí va como geometría.
         self.vectorial = vectorial
+        #: Los iconos de lenguaje de las tarjetas (en un SVG, cada uno va incrustado como PNG).
+        self.iconos = True
         self._colors: dict[tuple[str, int], QColor] = {}
         self._fonts: dict[tuple[int, bool], QFont] = {}
         self._metrics: dict[tuple[int, bool], QFontMetricsF] = {}
-        self._icons: dict[str, QPixmap | None] = {}
+        self._icons: dict[str, QImage | None] = {}
         self._pens: dict[tuple, QPen] = {}
         self._elided: dict[tuple, str] = {}
         self._widths: dict[tuple, float] = {}
         self._damp = 1.0
         self._ext = ""
+        self._zoom = 1.0
 
     # ── cachés ──────────────────────────────────────────────────────────────
     def color(self, value: str, alpha: float = 1.0) -> QColor:
@@ -140,21 +157,25 @@ class ScenePainter:
             self._colors[key] = cached
         return cached
 
-    def lang_icon(self, lang: str) -> QPixmap | None:
-        """El icono del lenguaje, o None; el None también se guarda para no reintentar."""
+    def lang_icon(self, lang: str) -> QImage | None:
+        """El icono del lenguaje, o None; el None también se guarda para no reintentar.
+
+        QImage y no QPixmap: se pinta también en el hilo de render y en el del rasterizador."""
         if lang not in self._icons:
             name = LANG_ICONS.get(lang)
             pixmap = None
             if name:
-                loaded = QPixmap(str(_LANG_ICON_DIR / f"{name}.png"))
+                loaded = QImage(str(_LANG_ICON_DIR / f"{name}.png"))
                 if not loaded.isNull():
                     pixmap = loaded
             self._icons[lang] = pixmap
         return self._icons[lang]
 
     def pen(self, colour: str, alpha: float, width: float,
-            cosmetic: bool = True, cap=Qt.RoundCap, trazos: bool = False) -> QPen:
-        """Una pluma reutilizada por (color, opacidad, grosor): nadie la modifica después."""
+            cosmetic: bool = True, cap=Qt.RoundCap, trazos: bool | tuple = False) -> QPen:
+        """Una pluma reutilizada por (color, opacidad, grosor): nadie la modifica después.
+
+        `trazos`: True = los de lo probable; una tupla = un trazo propio (las clases de flecha del flujo)."""
         key = (colour, round(alpha * 255), width, cosmetic, cap, trazos)
         cached = self._pens.get(key)
         if cached is None:
@@ -162,7 +183,7 @@ class ScenePainter:
             cached.setCosmetic(cosmetic)
             cached.setCapStyle(Qt.FlatCap if trazos else cap)
             if trazos:
-                cached.setDashPattern(TRAZOS)
+                cached.setDashPattern(list(trazos) if isinstance(trazos, tuple) else TRAZOS)
             self._pens[key] = cached
         return cached
 
@@ -245,9 +266,23 @@ class ScenePainter:
         painter.setRenderHint(QPainter.TextAntialiasing, True)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         zoom = max(zoom, 1e-4)
+        self._zoom = zoom
         self._ext = self._ext_de(scene)
-        vivas = 0 if force is not None else sum(1 for link in scene.links if link.emphasis in _LIVE)
+        # Lo encendido ya lo apuntó `spotlight`: contarlo o pintar sólo eso no recorre la escena entera.
+        luz = scene.luz() if force is None else None
+        if force is not None:
+            vivas = 0
+        elif luz is not None:
+            vivas = len(luz[1])
+        else:
+            vivas = sum(1 for link in scene.links if link.emphasis in _LIVE)
         self._damp = 1.0 if vivas <= LIVE_MANY else max(LIVE_DAMP_MIN, math.sqrt(LIVE_MANY / vivas))
+        if only_live and luz is not None:
+            idx_nodos, idx_enlaces = luz[2], luz[1]
+        elif clip is not None:
+            idx_nodos, idx_enlaces = scene.en_ventana(clip)
+        else:
+            idx_nodos = idx_enlaces = None
 
         # El recorte también en Qt: una arista que cruza la ventana se descarta antes de rasterizarla.
         if clip is not None:
@@ -267,16 +302,18 @@ class ScenePainter:
         if below:
             lit: list[tuple[Link, Emphasis]] = []
             dull: list[tuple[Link, Emphasis]] = []
-            for link in scene.links:
+            links, cajas = scene.links, scene.cajas_enlaces()
+            for i in range(len(links)) if idx_enlaces is None else idx_enlaces:
+                link = links[i]
                 emphasis = link.emphasis if force is None else force
                 live = emphasis in _LIVE
                 if (only_live or link.oculta) and not live:
                     continue
-                points = link.points
-                if _outside(min(points[0], points[2], points[4], points[6]),
-                            min(points[1], points[3], points[5], points[7]),
-                            max(points[0], points[2], points[4], points[6]),
-                            max(points[1], points[3], points[5], points[7]), clip):
+                x0, y0, x1, y1 = cajas[i]
+                if _outside(x0, y0, x1, y1, clip):
+                    continue
+                # Un tramo apagado de menos de medio píxel no se ve: el Flujo encajado eran miles así.
+                if not live and (x1 - x0) * zoom < LINK_MIN_PX and (y1 - y0) * zoom < LINK_MIN_PX:
                     continue
                 if live and not only_live:
                     lit.append((link, emphasis))
@@ -295,7 +332,10 @@ class ScenePainter:
         lit_nodes: list[tuple[Node, Emphasis]] = []
         # Las teselas apagadas van en lote, un `drawRects` por color: en Qt Creator eran 31.000 llamadas.
         teselas: dict[tuple[str, float], list[QRectF]] = {}
-        for node in scene.nodes:
+        nodes = scene.nodes
+        for node in nodes if idx_nodos is None else (nodes[i] for i in idx_nodos):
+            if node.fantasma:
+                continue        # la tapa otra, que es la que se pinta
             emphasis = node.emphasis if force is None else force
             live = emphasis in _LIVE or node.anchored
             if only_live and not live:
@@ -333,6 +373,33 @@ class ScenePainter:
         if clip is not None:
             painter.restore()
 
+    def boceto(self, painter: QPainter, scene: Scene) -> None:
+        """El dibujo de urgencia mientras el de verdad se pinta en otro hilo: marcos y tarjetas como
+        rectángulos macizos de su color, sin aristas ni letra. Un `drawRects` por color, guardado."""
+        lotes = scene.__dict__.get("_boceto")
+        if lotes is None:
+            marcos: dict[str, list[QRectF]] = {}
+            for frame in scene.frames:
+                marcos.setdefault(frame.color, []).append(QRectF(frame.x, frame.y, frame.width, frame.height))
+            tarjetas: dict[str, list[QRectF]] = {}
+            for node in scene.nodes:
+                if node.fantasma:
+                    continue
+                if node.shape in (NodeShape.CARD, NodeShape.MODULE):
+                    caja = QRectF(node.left, node.top, node.width, node.height)
+                else:
+                    caja = QRectF(node.x - node.radius, node.y - node.radius, 2 * node.radius, 2 * node.radius)
+                tarjetas.setdefault(node.color, []).append(caja)
+            lotes = scene.__dict__["_boceto"] = (list(marcos.items()), list(tarjetas.items()))
+        painter.setPen(Qt.NoPen)
+        for (colour, rects), alpha in [(lote, 0.06) for lote in lotes[0]] + [(lote, TILE_ALPHA[Emphasis.NORMAL])
+                                                                           for lote in lotes[1]]:
+            painter.setBrush(self.color(colour, alpha))
+            painter.drawRects(rects)
+        if scene.hub is not None:
+            painter.setBrush(self.color(THEME.palette.accent, 0.3))
+            painter.drawEllipse(QPointF(scene.hub.x, scene.hub.y), scene.hub.radius, scene.hub.radius)
+
     # ── piezas ──────────────────────────────────────────────────────────────
     def _frame(self, painter: QPainter, frame: Frame) -> None:
         rect = QRectF(frame.x, frame.y, frame.width, frame.height)
@@ -349,9 +416,13 @@ class ScenePainter:
 
     def _link_style(self, link: Link, emphasis: Emphasis) -> tuple:
         """(color, opacidad, grosor, a trazos) de una arista; lo piden la suelta y la agrupada."""
-        trazos = link.probable
+        trazos = True if link.probable else (link.patron or False)
         if link.decorative:
             return (link.color, BRANCH_ALPHA, link.width, False)
+        if link.adelgaza and emphasis is Emphasis.NORMAL:
+            # Por escalones de una décima: la pluma va en caché y el zoom cambia en cada fotograma.
+            fino = min(1.0, max(ADELGAZA_MIN, round(self._zoom / ADELGAZA_ZOOM, 1)))
+            return (link.color, (link.alfa or NORMAL_ALPHA) * (0.4 + 0.6 * fino), link.width * fino, trazos)
         if link.alfa and emphasis is Emphasis.NORMAL:
             return (link.color, link.alfa, link.width, trazos)
         style = _STYLES[emphasis]
@@ -370,12 +441,15 @@ class ScenePainter:
         strokes: dict[tuple, QPainterPath] = {}
         heads: dict[tuple, list[tuple]] = {}
         for link, emphasis in links:
-            key = self._link_style(link, emphasis)
+            x0, y0, cx1, cy1, cx2, cy2, x1, y1 = link.points
+            # Los tramos rectos en horizontal o vertical (Flujo, Estructura) van sin suavizar: salen
+            # igual de limpios y el Flujo encajado se pinta en la mitad de tiempo.
+            recto = not self.vectorial and (x0 == cx1 == cx2 == x1 or y0 == cy1 == cy2 == y1)
+            key = (*self._link_style(link, emphasis), recto)
             stroke = strokes.get(key)
             if stroke is None:
                 stroke = strokes[key] = QPainterPath()
                 order.append(key)
-            x0, y0, cx1, cy1, cx2, cy2, x1, y1 = link.points
             stroke.moveTo(x0, y0)
             stroke.cubicTo(cx1, cy1, cx2, cy2, x1, y1)
             if link.arrow and arrows and not link.decorative and emphasis is not Emphasis.MUTED:
@@ -385,7 +459,9 @@ class ScenePainter:
         for key in order:
             painter.setPen(self.pen(key[0], key[1], key[2], trazos=key[3]))
             painter.setBrush(Qt.NoBrush)
+            painter.setRenderHint(QPainter.Antialiasing, not key[4])
             painter.drawPath(strokes[key])
+            painter.setRenderHint(QPainter.Antialiasing, True)
             # Puntas una a una: treinta sobre la misma tarjeta suman opacidad y dicen «de aquí depende medio proyecto».
             puntas = heads.get(key)
             if puntas:
@@ -470,18 +546,38 @@ class ScenePainter:
             return          # no cabe: su nombre sale fuera, en `_rotulos`
         size, renglones, pad, available = dentro
         bold = emphasis is Emphasis.FOCUS
+        # Con pie («archivo:línea») y sitio para dos renglones: el nombre en uno y el pie debajo, tenue.
+        pie = node.pie if node.pie and node.height * zoom >= PIE_MIN_H else ""
+        if pie:
+            size = min(size, CARD_TEXT_MAX_PX - 1)
+            renglones = [self.elided("".join(renglones), size, bold, available, Qt.ElideRight)]
         # En píxeles de pantalla: la letra sale entera y nítida a cualquier zoom, no escalada.
         painter.save()
         painter.scale(1.0 / zoom, 1.0 / zoom)
         painter.setFont(self.font(size, bold))
         painter.setPen(self.color(style.ink, 1.0 if live else 0.5))
         paso = size * 1.2
-        arriba = rect.center().y() * zoom - paso * len(renglones) / 2
+        alto_pie = PIE_PX * 1.25 if pie else 0.0
+        arriba = rect.center().y() * zoom - (paso * len(renglones) + alto_pie) / 2
         for i, renglon in enumerate(renglones):
             if bold and len(renglones) == 1:
                 renglon = self.elided(renglon, size, True, available)
             painter.drawText(QRectF(rect.left() * zoom + pad, arriba + i * paso, available, paso),
                              Qt.AlignVCenter | Qt.AlignLeft | Qt.TextDontClip, renglon)
+        if pie:
+            painter.setFont(self.font(PIE_PX))
+            painter.setPen(self.color(THEME.palette.ink_faint, 1.0 if live else 0.5))
+            painter.drawText(QRectF(rect.left() * zoom + pad, arriba + paso * len(renglones), available, alto_pie),
+                             Qt.AlignVCenter | Qt.AlignLeft, self.elided_path(pie, PIE_PX, False, available))
+        # El icono del lenguaje al final de la tarjeta, sólo si el nombre le deja sitio (la estructura).
+        icono = self.lang_icon(node.lang) if node.lang and self.iconos else None
+        lado = min(16.0, node.height * zoom - 10.0)
+        if icono is not None and lado >= 10.0:
+            ocupado = pad + max(self.width(r, size, bold) for r in renglones)
+            derecha = (rect.right() * zoom) - lado - 6.0
+            if rect.left() * zoom + ocupado + 6.0 <= derecha:
+                painter.drawImage(QRectF(derecha, rect.center().y() * zoom - lado / 2, lado, lado),
+                                  icono, QRectF(icono.rect()))
         painter.restore()
 
     def _dentro_de(self, node: Node, zoom: float):
@@ -576,7 +672,9 @@ class ScenePainter:
         ancho_px, alto_px = node.width * zoom, node.height * zoom
         if ancho_px < 34 or alto_px < 14:
             return
-        estrecha = ancho_px < 90 or alto_px < 26        # sólo el nombre: las cifras no caben
+        estrecha = ancho_px < MODULO_LEE_W or alto_px < MODULO_LEE_H     # sólo el nombre: las cifras no caben
+        if estrecha and node.titulo_lejos:
+            return          # su nombre ya va encima, más grande, en `_rotulos`
         tinta = THEME.palette.ink_inverse if foco else (THEME.palette.ink_dim if fuera else THEME.palette.ink)
         segunda = "#5C5C5C" if foco else THEME.palette.ink_faint
         painter.save()
@@ -608,8 +706,8 @@ class ScenePainter:
         detalle = ("fuera · " + node.detail) if fuera else node.detail
         painter.drawText(QRectF(izquierda, centro + 1.0, disponible, chica * 1.4),
                          Qt.AlignLeft | Qt.AlignVCenter, self.elided_path(detalle, chica, False, disponible))
-        if not fuera and node.path.endswith("/"):
-            # Se puede entrar: una flecha discreta a la derecha.
+        if not fuera and node.path.endswith("/") and node.role != "carpeta":
+            # Se puede entrar: una flecha discreta a la derecha (las carpetas de ESTRUCTURA no entran).
             painter.setFont(self.font(grande))
             painter.setPen(self.color(segunda, 0.45 if apagado else 0.9))
             painter.drawText(QRectF(rect.right() * zoom - 17.0, rect.top() * zoom, 12.0, alto_px),
@@ -667,8 +765,8 @@ class ScenePainter:
             painter.setClipPath(clip, Qt.IntersectClip)
             painter.setOpacity(0.5)
             side = radius * 1.7
-            painter.drawPixmap(QRectF(hub.x - side / 2, hub.y - side / 2, side, side),
-                               icon, QRectF(icon.rect()))
+            painter.drawImage(QRectF(hub.x - side / 2, hub.y - side / 2, side, side),
+                              icon, QRectF(icon.rect()))
             painter.restore()
 
         if not self._hub_cabe(hub, zoom):
@@ -773,7 +871,8 @@ class ScenePainter:
         """Qué título y qué nombre caben sin pisarse: el arranque, los títulos, el foco, lo encendido y el resto.
 
         No depende de la ventana, sólo del zoom y del foco: al arrastrar no aparecen ni se van nombres."""
-        foco = next((n.path for n in scene.nodes if n.emphasis is Emphasis.FOCUS), "")
+        luz = scene.luz()
+        foco = luz[0] if luz is not None else next((n.path for n in scene.nodes if n.emphasis is Emphasis.FOCUS), "")
         clave = (round(zoom, 5), vivos, foco)
         cache = scene.__dict__.setdefault("_rotulos", {})
         hecho = cache.get(clave)
@@ -783,9 +882,15 @@ class ScenePainter:
             cache.clear()
         fijos, fondo, ocupadas, dentro, dibujo = self._fijo(scene, zoom)
         colocados = list(fijos)
-        candidatos = [n for n in scene.nodes
-                      if n.shape is NodeShape.CARD and n.path not in dentro
-                      and n.emphasis is not Emphasis.MUTED and (not vivos or n.emphasis in _LIVE)]
+        if scene.nombres_fuera:
+            candidatos = [n for n in scene.nodes
+                          if n.shape is NodeShape.CARD and n.path not in dentro and not n.fantasma
+                          and n.emphasis is not Emphasis.MUTED and (not vivos or n.emphasis in _LIVE)]
+        else:
+            # Miles de archivos: de lejos son teselas y de cerca llevan el nombre dentro; fuera, sólo el que se mira.
+            candidatos = [n for n in scene.nodes
+                          if n.shape is NodeShape.CARD and n.emphasis is Emphasis.FOCUS
+                          and not n.fantasma and not self._cabe_dentro(n, zoom)]
         if candidatos:
             rejilla = _Rejilla(fondo)
             grados = self._grados(scene)
@@ -856,6 +961,7 @@ class ScenePainter:
             if rejilla.libre(caja):
                 rejilla.poner(caja)
                 colocados.append(("titulo", label, caja, texto, size))
+        self._titulos_lejos(scene, zoom, rejilla, colocados, izquierda, derecha)
 
         # Lo que ya se lee (el nudo, las tarjetas con nombre dentro, los rótulos) no se tapa.
         if hub is not None:
@@ -864,8 +970,9 @@ class ScenePainter:
         # Fuera del centro, una etiqueta sólo va sobre el vacío: encima de otra tarjeta la nombraría a ella.
         ocupadas = _Rejilla()
         dentro: set[str] = set()
-        for n in scene.nodes:
-            if n.shape not in (NodeShape.CARD, NodeShape.MODULE):
+        # Sin nombres fuera (la Estructura) nadie consulta estas rejillas: miles de tarjetas medidas en balde.
+        for n in scene.nodes if scene.nombres_fuera else ():
+            if n.shape not in (NodeShape.CARD, NodeShape.MODULE) or n.fantasma:
                 continue
             caja = (n.left * zoom, n.top * zoom, (n.left + n.width) * zoom, (n.top + n.height) * zoom)
             ocupadas.poner(caja)
@@ -879,6 +986,34 @@ class ScenePainter:
                 ocupadas.poner(caja)
         hecho = cache[clave] = (colocados, rejilla, ocupadas, dentro, tuple(v * zoom for v in limites))
         return hecho
+
+    def _titulos_lejos(self, scene: Scene, zoom: float, rejilla: "_Rejilla", colocados: list,
+                       izquierda: float, derecha: float) -> None:
+        """Las carpetas cuya cabecera ya no se lee: nombre y archivos encima, a tamaño de pantalla, de la
+        más grande a la más pequeña y sin pisarse; cuanto más guarda, más grande la letra."""
+        orden = scene.__dict__.get("_titulos_lejos")
+        if orden is None:
+            orden = scene.__dict__["_titulos_lejos"] = sorted(
+                (n for n in scene.nodes if n.titulo_lejos and not n.fantasma), key=lambda n: -n.rank)
+        for node in orden:
+            if node.width * zoom >= MODULO_LEE_W and node.height * zoom >= MODULO_LEE_H:
+                continue
+            size = int(min(CARPETA_MAX_PX, TITLE_MIN_PX + round(2.2 * math.log2(1.0 + max(0.0, node.rank) / 20.0))))
+            texto = f"{node.label} · {files_text(int(node.rank))}" if node.rank >= 0 else node.label
+            permitido = max(TITLE_MIN_W, node.width * zoom) - MARCA_W
+            if self.width(texto, size, True) > permitido:
+                texto = self.elided_path(texto, size, True, permitido)
+            ancho = self.width(texto, size, True) + MARCA_W
+            x0 = node.x * zoom - ancho / 2
+            if ancho <= derecha - izquierda:
+                x0 = min(max(x0, izquierda), derecha - ancho)
+            alto = size * 1.3
+            caja = (x0, node.y * zoom - alto / 2, x0 + ancho, node.y * zoom + alto / 2)
+            if rejilla.libre(caja):
+                rejilla.poner(caja)
+                titulo = Label(text=texto, x=node.x, y=node.y, color=THEME.palette.ink, size=size,
+                               bold=True, align="center", marca=node.color)
+                colocados.append(("titulo", titulo, caja, texto, size))
 
     def _caja_rotulo(self, label: Label, zoom: float) -> tuple:
         """Dónde cae en pantalla un rótulo normal, con la misma letra y el mismo ancho que `_label`."""
@@ -923,7 +1058,10 @@ class ScenePainter:
                  clip: tuple[float, float, float, float] | None,
                  force: Emphasis | None, only_live: bool) -> None:
         """Los colocados, en píxeles de pantalla: el fondo apagado lleva los títulos; la capa viva, los nombres."""
-        colocados = self._colocar(scene, zoom, only_live or force is Emphasis.MUTED)
+        # El fondo apagado no lleva nombres: sólo lo fijo, que no depende del foco (y se puede pintar
+        # en otro hilo mientras el ratón cambia lo encendido sin dejar una colocación a medias).
+        colocados = (self._fijo(scene, zoom)[0] if force is Emphasis.MUTED and not only_live
+                     else self._colocar(scene, zoom, only_live))
         if not colocados:
             return
         vista = None if clip is None else (clip[0] * zoom, clip[1] * zoom, clip[2] * zoom, clip[3] * zoom)
@@ -1053,12 +1191,13 @@ class _Rejilla:
 #: a ese zoom (teselas y nombres que no se pisan) en vez de hacer una imagen que nadie abre.
 MAX_SCALE = 4.0
 MIN_SCALE = 2.0
-#: Un PNG que abre cualquier visor (Qt no lee más de 256 MB): ~56 millones de píxeles, 16 384 de lado.
+#: Un PNG que abre cualquier visor (Qt no lee más de 256 MB): ~56 millones de píxeles. De lado, menos
+#: de 8000: los chats de IA rechazan las imágenes más largas (el Flujo salía de 15 744 px de alto).
 PIXEL_BUDGET = 56_000_000
-PNG_MAX_SIDE = 16_384
+PNG_MAX_SIDE = 7_900
 #: Windows pasa la imagen copiada como mapa de bits entero: con cientos de MB se pega vacía.
 CLIPBOARD_BUDGET = 24_000_000
-CLIPBOARD_MAX_SIDE = 8_192
+CLIPBOARD_MAX_SIDE = 7_900
 
 
 def best_scale(width: float, height: float, margin: float = 40.0,
@@ -1105,22 +1244,31 @@ def render_to_image(scene: Scene, *, scale: float | None = None,
 #: Un PDF no admite páginas de más de 200 pulgadas por lado (14 400 puntos).
 PDF_MAX_PT = 14_000.0
 FORMATOS_VECTOR = ("svg", "pdf")
+#: Con más tarjetas con icono de lenguaje que esto, el SVG o el PDF van sin iconos (~14 KB cada uno).
+VECTOR_MAX_ICONOS = 150
 
 
-def render_to_vector(scene: Scene, path: str | Path, formato: str, *, titulo: str = "",
-                     margin: float = 40.0) -> bool:
+def render_to_vector(scene: Scene, path, formato: str, *, titulo: str = "",
+                     margin: float = 40.0, rect: tuple | None = None) -> bool:
     """La escena entera en SVG o PDF con el MISMO pintor, a zoom 1: cada tarjeta con su nombre dentro y
     nítida a cualquier ampliación, para un documento, una presentación o la imprenta. Sin presupuesto de
     píxeles: el PNG de Qt Creator se quedaba en un cuarto de su tamaño; el vector no."""
     from PySide6.QtCore import QMarginsF, QSize, QSizeF
 
-    x, y, width, height = scene.bounds()
+    # `rect` (x0, y0, x1, y1): sólo ese trozo, recortado (lo dibujado o lo que se ve); `path` puede
+    # ser un QBuffer abierto para dejar el SVG en memoria (el portapapeles).
+    x, y, width, height = scene.bounds() if rect is None else (rect[0], rect[1], rect[2] - rect[0],
+                                                                rect[3] - rect[1])
     ancho, alto = width + margin * 2, height + margin * 2
+    en_memoria = hasattr(path, "write")
     if formato == "svg":
         from PySide6.QtSvg import QSvgGenerator
 
         destino = QSvgGenerator()
-        destino.setFileName(str(path))
+        if en_memoria:
+            destino.setOutputDevice(path)
+        else:
+            destino.setFileName(str(path))
         destino.setSize(QSize(math.ceil(ancho), math.ceil(alto)))
         destino.setViewBox(QRectF(0, 0, ancho, alto))
         destino.setTitle(titulo)
@@ -1147,7 +1295,176 @@ def render_to_vector(scene: Scene, path: str | Path, formato: str, *, titulo: st
         painter.fillRect(QRectF(0, 0, ancho * escala, alto * escala), QColor(THEME.palette.canvas))
         painter.scale(escala, escala)
         painter.translate(margin - x, margin - y)
-        ScenePainter(vectorial=True).paint(painter, scene, 1.0)
+        pintor = ScenePainter(vectorial=True)
+        # Cada icono va incrustado: con cientos de tarjetas el SVG pesaba 14 MB y tardaba en abrirse.
+        pintor.iconos = sum(1 for n in scene.nodes if n.lang) <= VECTOR_MAX_ICONOS
+        pintor.paint(painter, scene, 1.0, clip=rect)
     finally:
         painter.end()
-    return Path(path).is_file()
+    return True if en_memoria else Path(path).is_file()
+
+
+# ── copiar para pegar en un documento o un chat ──────────────────────────────
+#: La letra al doble de su tamaño de pantalla: nítida al pegar en Word, Docs, Notion o un chat aunque
+#: se amplíe. Hasta 0,75× las tarjetas siguen con su nombre (11 px) y casi entero; por debajo se
+#: recorta o desaparece, y la copia ofrece llevarse sólo lo que se ve.
+PEGAR_ESCALA = 2.0
+PEGAR_LEGIBLE = 0.75
+#: Aire alrededor de lo dibujado, en píxeles de la imagen e igual por los cuatro lados.
+PEGAR_MARGEN = 32
+#: Lo dibujado se mide en una pasada barata de este lado, con esta holgura (unidades de escena).
+_MEDIDA_LADO = 1600
+_MEDIDA_HOLGURA = 10.0
+#: Lo que cuesta el SVG del portapapeles, en piezas: cada icono de lenguaje va incrustado y pesa
+#: como treinta. Por encima del tope (Estructura de TradingTuff: 11 MB y 5 s) sólo va el PNG.
+SVG_MAX_PIEZAS = 6_000
+SVG_PIEZAS_ICONO = 30
+#: Si ni con la caja de `bounds()` se llega a esta escala, medir lo dibujado no salva la letra:
+#: se pinta una vez y el recorte fino lo hacen los píxeles (el flujo de chimera: 563 pasos).
+_MEDIR_DESDE = 0.5
+
+
+@dataclass
+class Copia:
+    """Una imagen lista para pegar: a qué escala salió, si se lee y qué trozo de escena lleva."""
+    imagen: object
+    escala: float
+    legible: bool
+    rect: tuple
+
+
+def _escala_que_cabe(ancho: float, alto: float, margen: float, budget: float, max_side: float) -> float:
+    """La mayor escala a la que (ancho, alto), más el margen en píxeles, cabe en el presupuesto."""
+    escala = min(math.sqrt(budget / max(1.0, ancho * alto)),
+                 (max_side - 2 * margen) / max(1.0, ancho, alto))
+    while escala > 1e-3 and (ancho * escala + 2 * margen) * (alto * escala + 2 * margen) > budget:
+        escala *= 0.98
+    return max(1e-3, escala)
+
+
+def _caja_no_fondo(image, fondo: int | None) -> tuple[int, int, int, int] | None:
+    """(x0, y0, x1, y1) de los píxeles que no son el fondo (sin fondo, los no transparentes).
+    Sin numpy o sin nada pintado devuelve None y la imagen se queda como está."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    ancho, alto = image.width(), image.height()
+    filas = np.frombuffer(image.constBits(), dtype=np.uint32,
+                          count=image.bytesPerLine() // 4 * alto).reshape(alto, -1)[:, :ancho]
+    marcado = (filas >> 24) != 0 if fondo is None else filas != np.uint32(fondo)
+    ys = np.flatnonzero(marcado.any(axis=1))
+    if not len(ys):
+        return None
+    xs = np.flatnonzero(marcado[ys[0]:ys[-1] + 1].any(axis=0))
+    return int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1
+
+
+def rect_dibujado(scene: Scene, rect: tuple | None = None, zoom: float = 1.0) -> tuple:
+    """(x0, y0, x1, y1) de lo que de verdad se pinta a ese zoom, dentro de `rect` si llega.
+
+    `bounds()` reserva el ancho máximo de cada rótulo; esto lo pinta en pequeño y mide los píxeles,
+    así la copia no arrastra franjas vacías. Sin numpy o sin nada pintado, se queda con `bounds()`."""
+    from PySide6.QtGui import QImage
+
+    x, y, w, h = scene.bounds()
+    x0, y0, x1, y1 = x, y, x + w, y + h
+    if rect is not None:
+        x0, y0, x1, y1 = max(x0, rect[0]), max(y0, rect[1]), min(x1, rect[2]), min(y1, rect[3])
+        if x1 <= x0 or y1 <= y0:
+            return tuple(rect)
+    s = _MEDIDA_LADO / max(1.0, x1 - x0, y1 - y0)
+    image = QImage(max(1, math.ceil((x1 - x0) * s)), max(1, math.ceil((y1 - y0) * s)),
+                   QImage.Format_ARGB32_Premultiplied)
+    if image.isNull():
+        return (x0, y0, x1, y1)
+    image.fill(Qt.transparent)
+    painter = QPainter(image)
+    try:
+        painter.scale(s, s)
+        painter.translate(-x0, -y0)
+        ScenePainter().paint(painter, scene, zoom, clip=(x0, y0, x1, y1))
+    finally:
+        painter.end()
+    caja = _caja_no_fondo(image, None)
+    if caja is None:
+        return (x0, y0, x1, y1)
+    a = _MEDIDA_HOLGURA + 1.0 / s
+    return (max(x0, x0 + caja[0] / s - a), max(y0, y0 + caja[1] / s - a),
+            min(x1, x0 + caja[2] / s + a), min(y1, y0 + caja[3] / s + a))
+
+
+def imagen_para_pegar(scene: Scene, rect: tuple | None = None, *, escala: float = PEGAR_ESCALA,
+                      budget: float = CLIPBOARD_BUDGET, max_side: float = CLIPBOARD_MAX_SIDE,
+                      margen: int = PEGAR_MARGEN, background: str | None = None) -> Copia:
+    """Lo dibujado (o el trozo `rect`) a `escala` si cabe en el presupuesto, recortado a lo pintado y
+    con el mismo aire por los cuatro lados. Lleva sus puntos por pulgada: quien los respeta la pone
+    a su tamaño de pantalla y nítida; quien no, la encaja igual."""
+    from PySide6.QtGui import QImage
+
+    x, y, w, h = scene.bounds()
+    caja = (x, y, x + w, y + h)
+    if rect is not None:
+        caja = (max(x, rect[0]), max(y, rect[1]), min(x + w, rect[2]), min(y + h, rect[3]))
+        if caja[2] <= caja[0] or caja[3] <= caja[1]:
+            caja = tuple(rect)
+    k = min(escala, _escala_que_cabe(caja[2] - caja[0], caja[3] - caja[1], margen, budget, max_side))
+    if k >= _MEDIR_DESDE:
+        # Lo dibujado a zoom 1 (sin el ancho reservado de los rótulos) deja ampliar más; si aun así no
+        # llega a 1×, el pintor dibujará como a ese zoom y vale la caja de `bounds()`.
+        dibujado = rect_dibujado(scene, rect)
+        k1 = min(escala, _escala_que_cabe(dibujado[2] - dibujado[0], dibujado[3] - dibujado[1],
+                                          margen, budget, max_side))
+        if k1 >= PEGAR_LEGIBLE:
+            caja, k = dibujado, k1
+    ancho, alto = caja[2] - caja[0], caja[3] - caja[1]
+    zoom = min(1.0, k)
+    fondo = QColor(background or THEME.palette.canvas)
+    lienzo = QImage(max(1, math.ceil(ancho * k) + 2 * margen), max(1, math.ceil(alto * k) + 2 * margen),
+                    QImage.Format_RGB32)
+    if lienzo.isNull():
+        return Copia(lienzo, k, False, caja)
+    lienzo.setDevicePixelRatio(k / zoom)
+    lienzo.fill(fondo)
+    painter = QPainter(lienzo)
+    try:
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.setRenderHint(QPainter.LosslessImageRendering, True)
+        painter.scale(zoom, zoom)
+        painter.translate(margen / k - caja[0], margen / k - caja[1])
+        ScenePainter().paint(painter, scene, zoom, clip=caja)
+    finally:
+        painter.end()
+    lienzo.setDevicePixelRatio(1.0)
+
+    # Recorte fino a lo pintado y el margen limpio otra vez: la medida barata deja algo de holgura.
+    imagen = lienzo
+    pintado = _caja_no_fondo(lienzo, fondo.rgb() & 0xFFFFFFFF)
+    if pintado is not None and pintado != (margen, margen, lienzo.width() - margen, lienzo.height() - margen):
+        px0, py0, px1, py1 = pintado
+        imagen = QImage(px1 - px0 + 2 * margen, py1 - py0 + 2 * margen, QImage.Format_RGB32)
+        imagen.fill(fondo)
+        copia = QPainter(imagen)
+        copia.drawImage(margen, margen, lienzo, px0, py0, px1 - px0, py1 - py0)
+        copia.end()
+    puntos = round(96.0 * k / 0.0254)
+    imagen.setDotsPerMeterX(puntos)
+    imagen.setDotsPerMeterY(puntos)
+    return Copia(imagen, k, k >= PEGAR_LEGIBLE, caja)
+
+
+def svg_para_pegar(scene: Scene, rect: tuple | None = None, *, titulo: str = "") -> bytes:
+    """La misma copia en SVG (letra y líneas nítidas a cualquier tamaño), o b"" si sería enorme."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+
+    piezas = len(scene.nodes) + len(scene.links) + len(scene.labels)
+    piezas += SVG_PIEZAS_ICONO * sum(1 for n in scene.nodes if n.lang)
+    if piezas > SVG_MAX_PIEZAS:
+        return b""
+    datos = QByteArray()
+    buffer = QBuffer(datos)
+    buffer.open(QIODevice.WriteOnly)
+    hecho = render_to_vector(scene, buffer, "svg", titulo=titulo, margin=PEGAR_MARGEN / PEGAR_ESCALA,
+                             rect=rect if rect is not None else rect_dibujado(scene))
+    buffer.close()
+    return bytes(datos.data()) if hecho else b""

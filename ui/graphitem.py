@@ -5,23 +5,27 @@ arrastrar es copiar el pixmap y cambiar de nodo es repintar decenas de curvas, n
 """
 from __future__ import annotations
 
+import math
 import time
 
-from PySide6.QtCore import (Property, QPointF, QRectF, QSizeF, Qt, QTimer,
+from PySide6.QtCore import (Property, QAbstractAnimation, QPointF, QRectF, QSizeF, Qt, QThread, QTimer,
                             Signal, Slot, QEasingCurve, QVariantAnimation)
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtQml import QmlElement
 from PySide6.QtQuick import QQuickPaintedItem
 
 from ..render.painter import ScenePainter
-from ..render.scene import Emphasis, Scene
+from ..render.scene import RECTANGULARES, Scene
 from ..render.theme import THEME
+from .paleta_code import plano
+from .rasterizador import Fondo, Pedido, Rasterizador, pintar_fondos, pintar_rejilla
 
 QML_IMPORT_NAME = "chimera"
 QML_IMPORT_MAJOR_VERSION = 1
 
-#: El mínimo deja que hasta un proyecto de miles de archivos quepa entero al encajar.
-MIN_ZOOM, MAX_ZOOM = 0.02, 6.0
+#: El mínimo deja que hasta un proyecto de miles de archivos quepa entero al encajar (y un Diagrama
+#: de flujo de cientos de pasos: el de chimera pide 0,014).
+MIN_ZOOM, MAX_ZOOM = 0.004, 6.0
 WHEEL_STEP = 1.16
 #: El encuadre automático no amplía más que esto: un vecindario de dos archivos no llena la pantalla.
 FIT_MAX_ZOOM = 1.5
@@ -34,9 +38,11 @@ BASE_PIXEL_BUDGET = 24_000_000
 BASE_PIXMAPS = 4
 
 #: Con la mano en movimiento se rasteriza como mucho un tercio del tiempo, según lo que cuesta cada vista.
+#: El tope deja que una vista pesada (medio segundo por imagen) se estire entre tanto en vez de
+#: rasterizar cada 200 ms y dejar la rueda y el arrastre sin respuesta.
 REBUILD_DUTY = 3.0
 MIN_REBUILD_GAP_MS = 16.0
-MAX_REBUILD_GAP_MS = 200.0
+MAX_REBUILD_GAP_MS = 1500.0
 
 #: Tras la última rueda o arrastre, cuánto se espera para dejarlo nítido.
 SETTLE_MS = 120
@@ -54,9 +60,24 @@ HOLD_TO_CARRY_MS = 420
 FUNDIDO_MS = 200
 LUZ_MS = 110
 
-#: La rejilla de puntos del lienzo: paso en píxeles de pantalla y opacidad de cada punto.
-REJILLA_PX = 24
-REJILLA_ALFA = 38
+#: Desde este tamaño de escena, o si su último fondo costó esto, se pinta en el hilo del rasterizador
+#: y el lienzo enseña entretanto la imagen anterior estirada o un boceto: nunca se congela.
+FONDO_HILO_PIEZAS = 1500
+FONDO_HILO_MS = 35.0
+#: Lo que se ve de la pareja sin apagar mientras llega la apagada (al pasar por encima de un archivo).
+OPACIDAD_ESPERA = 0.4
+
+#: El buscador: cuántas filas devuelve y cuánto dura el vuelo hasta lo encontrado (según lo lejos).
+BUSCAR_TOPE = 50
+VUELO_MIN_MS, VUELO_MAX_MS = 650, 900
+#: Curvatura del vuelo: cuanto más alta, más se aleja la cámara para cruzar distancias largas.
+VUELO_RHO = math.sqrt(2.0)
+#: Al llegar, la tarjeta con este aire alrededor (en veces su tamaño) es lo que se encaja.
+VUELO_AIRE = 2.2
+#: Si ya se estaba más cerca que el encaje pero sin pasar de esto, el vuelo conserva el zoom.
+VUELO_ZOOM_LEER = 2.5
+#: Los aros que laten alrededor de lo encontrado al llegar: cuántos y en cuánto tiempo.
+HALO_PULSOS, HALO_MS = 3, 1500
 
 
 @QmlElement
@@ -77,6 +98,14 @@ class GraphItem(QQuickPaintedItem):
     #: Botón derecho sobre el fondo de una carpeta (Rama, Mapa de peso): (carpeta, x, y).
     zoneMenuRequested = Signal(str, float, float)
     carryChanged = Signal()
+    #: Llegó otra escena (otra vista, otro proyecto): el buscador abierto vuelve a buscar en ella.
+    escenaCambiada = Signal()
+    #: Una escena puesta desde otro hilo, reenviada al de la ventana: (escena, conservar encuadre).
+    _escenaDeOtroHilo = Signal(object, bool)
+    #: Desde `paint` (hilo de render): que el de la ventana arranque el temporizador de afilar.
+    _afilarPedido = Signal()
+    #: Del hilo del rasterizador: un fondo pintado (`Fondo`), atendido en el de la ventana.
+    _fondoListo = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -111,8 +140,10 @@ class GraphItem(QQuickPaintedItem):
         self._pending_click = ""
 
         # Dos imágenes de fondo para que una arista encendida salga por DETRÁS de las fichas apagadas.
-        self._base_below: QPixmap | None = None
-        self._base_above: QPixmap | None = None
+        # QImage y no QPixmap: `paint` corre en el hilo de render de Qt Quick, y un QPixmap no se
+        # puede usar fuera del de la ventana.
+        self._base_below: QImage | None = None
+        self._base_above: QImage | None = None
         self._base_zoom = 0.0
         self._base_dimmed = False
         self._base_revision = -1
@@ -128,6 +159,7 @@ class GraphItem(QQuickPaintedItem):
         self._settle_timer.setSingleShot(True)
         self._settle_timer.setInterval(SETTLE_MS)
         self._settle_timer.timeout.connect(self._settle)
+        self._afilarPedido.connect(self._afilar_luego, Qt.QueuedConnection)
 
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
@@ -145,15 +177,35 @@ class GraphItem(QQuickPaintedItem):
         self._drop: tuple | None = None
 
         #: El último fotograma de la escena anterior, que se desvanece encima de la nueva.
-        self._fantasma: QPixmap | None = None
+        self._fantasma: QImage | None = None
         self._fantasma_alfa = 0.0
         self._fundido = self._animacion(FUNDIDO_MS, self._al_fundir)
         #: De 0 a 1 al cambiar lo encendido: el fondo apagado y las aristas vivas entran a la vez.
         self._luz = 1.0
         self._encendido = self._animacion(LUZ_MS, self._al_encender)
 
+        # El buscador: el vuelo en curso, el nodo que late al llegar y la vista a la que vuelve Esc.
+        self._vuelo: QVariantAnimation | None = None
+        self._halo_path = ""
+        self._halo_t = 1.0
+        self._halo = self._animacion(HALO_MS, self._al_latir)
+        self._halo.setEasingCurve(QEasingCurve.Linear)
+        self._vista_guardada: tuple | None = None
+        self._escenaDeOtroHilo.connect(self._poner_de_otro_hilo, Qt.QueuedConnection)
+
+        # Los fondos de las escenas grandes, en otro hilo: el último que llegó y el que se espera.
+        self._rasterizador = Rasterizador(self._fondoListo.emit)
+        self._fondoListo.connect(self._al_llegar_fondo, Qt.QueuedConnection)
+        self._listo: Fondo | None = None
+        self._pendiente: tuple | None = None
+
     # ── la escena ───────────────────────────────────────────────────────────
     def set_scene(self, scene: Scene | None, *, keep_view: bool = False) -> None:
+        # Sólo en el hilo de la ventana: desde otro, los temporizadores no arrancan (el fundido
+        # tampoco) y la escena anterior se quedaba encima. Se reenvía y se pone allí.
+        if QThread.currentThread() is not self.thread():
+            self._escenaDeOtroHilo.emit(scene, keep_view)
+            return
         self._soltar_sin_mover()
         if self._animation is not None:
             self._animation.stop()                   # el acercamiento de entrar en un módulo acaba aquí
@@ -161,15 +213,30 @@ class GraphItem(QQuickPaintedItem):
             self._fantasma = self._instantanea()
             self._fantasma_alfa = 1.0
             self._fundido.stop()
-            self._fundido.start()
+            if self._fantasma is not None:
+                self._fundido.start()
         self._scene = scene
+        # Lo pintado o pedido era de la anterior: fuera, para que mientras llega el fondo nuevo no se
+        # enseñe estirada otra escena.
+        self._rasterizador.cancelar()
+        self._pendiente = self._listo = None
+        self._base_below = self._base_above = None
         if scene is not None:
             scene.spotlight(self._anchor or self._selected or None)
+        # Lo del buscador era de la escena anterior: ni late ni hay vista a la que volver.
+        self._halo.stop()
+        self._halo_path = ""
+        self._vista_guardada = None
         self._invalidate()
         # Conservar el encuadre sólo si lo puso el usuario: el automático se rehace con la escena nueva.
         if not keep_view or not self._user_view:
             self.fit()
         self.update()
+        self.escenaCambiada.emit()
+
+    @Slot(object, bool)
+    def _poner_de_otro_hilo(self, scene, keep_view: bool) -> None:
+        self.set_scene(scene, keep_view=keep_view)
 
     @property
     def scene(self) -> Scene | None:
@@ -190,6 +257,12 @@ class GraphItem(QQuickPaintedItem):
 
         dimmed = self._focus() != ""
         if not self._ensure_base(dimmed):
+            if self._pendiente is not None:
+                # El fondo se está pintando en otro hilo: lo que haya de antes, o un boceto.
+                self._pintar_mientras(painter, scene, dimmed)
+                self._pintar_fantasma(painter)
+                self._pintar_halo(painter)
+                return
             # Sin imagen utilizable: la escena entera, a pelo.
             painter.save()
             painter.translate(self._pan)
@@ -197,6 +270,7 @@ class GraphItem(QQuickPaintedItem):
             self._painter.paint(painter, scene, self._zoom, clip=self._visible())
             painter.restore()
             self._pintar_arrastre(painter)
+            self._pintar_halo(painter)
             return
 
         fundiendo = self._luz < 1.0
@@ -216,9 +290,18 @@ class GraphItem(QQuickPaintedItem):
         self._live(painter, "arriba", dimmed)
         painter.setOpacity(1.0)
         self._pintar_arrastre(painter)
-        if self._fantasma is not None:
+        self._pintar_fantasma(painter)
+        self._pintar_halo(painter)
+
+    def _pintar_fantasma(self, painter: QPainter) -> None:
+        """La escena anterior desvaneciéndose encima de la nueva."""
+        # El fantasma sólo existe mientras se funde: si el fundido no corre, se suelta y no tapa nada.
+        if self._fantasma is not None and self._fundido.state() != QAbstractAnimation.Running:
+            self._fantasma = None
+        fantasma = self._fantasma
+        if fantasma is not None:
             painter.setOpacity(self._fantasma_alfa)
-            painter.drawPixmap(QPointF(0, 0), self._fantasma)
+            painter.drawImage(QPointF(0, 0), fantasma)
             painter.setOpacity(1.0)
 
     def _live(self, painter: QPainter, part: str, dimmed: bool) -> None:
@@ -262,6 +345,7 @@ class GraphItem(QQuickPaintedItem):
 
     def _ensure_base(self, dimmed: bool) -> bool:
         """Deja listas las dos imágenes; `False` si ninguna sirve ni estirada."""
+        self._adoptar()
         if self._base_dimmed != dimmed:
             self._take_spare(dimmed)
         usable = (self._base_below is not None and self._base_dimmed == dimmed
@@ -271,97 +355,151 @@ class GraphItem(QQuickPaintedItem):
             return True
 
         # Con la mano en movimiento se rehace de tanto en tanto; sólo se frena si hay algo que estirar.
+        # Si la de ahora ya no se puede estirar, se rehace YA: pintar la escena entera a pelo cuesta
+        # lo mismo y se repetía en cada fotograma (el Flujo de 563 pasos: 0,7 s por paso de rueda).
+        stretch = self._zoom / self._base_zoom if usable and self._base_zoom else 0.0
+        estirable = 1 / MAX_STRETCH <= stretch <= MAX_STRETCH
         busy = usable and (self._dragging or self._settle_timer.isActive())
         elapsed = (time.perf_counter() - self._last_build) * 1000
         gap = min(MAX_REBUILD_GAP_MS, max(MIN_REBUILD_GAP_MS, self._build_ms * REBUILD_DUTY))
-        if not busy or elapsed >= gap:
-            if self._build_base(dimmed):
+        if not busy or elapsed >= gap or not estirable:
+            pedido = self._pedido(dimmed)
+            if pedido is not None and self._en_hilo():
+                self._pedir_fondo(pedido)
+                # Mientras llega, la de ahora estirada aunque se note: mejor borrosa que congelada.
+                return usable
+            if pedido is not None and self._build_base(pedido):
                 self._exact = True
                 return True
+        # Esto corre en el hilo de render: el temporizador se arranca en el de la ventana, en cola
+        # (arrancarlo aquí daba «Timers cannot be started from another thread» y nunca afilaba).
+        self._afilarPedido.emit()
+        return estirable
+
+    @Slot()
+    def _afilar_luego(self) -> None:
         self._settle_timer.start()
 
-        if not usable or not self._base_zoom:
-            return False
-        stretch = self._zoom / self._base_zoom
-        return 1 / MAX_STRETCH <= stretch <= MAX_STRETCH
-
-    def _blit(self, painter: QPainter, pixmap: QPixmap | None) -> None:
-        """Copia una de las dos imágenes en su sitio, estirada si el zoom va a medias."""
-        if pixmap is None:
+    def _blit(self, painter: QPainter, imagen: QImage | None, exacto: bool | None = None,
+              zoom: float | None = None, rect: tuple | None = None) -> None:
+        """Copia una imagen de fondo en su sitio, estirada si el zoom va a medias (por omisión, la pareja activa)."""
+        if imagen is None:
             return
-        x0, y0, x1, y1 = self._base_rect
+        x0, y0, x1, y1 = self._base_rect if rect is None else rect
+        if zoom is not None:
+            exacto = zoom == self._zoom
         origin = QPointF(self._pan.x() + x0 * self._zoom, self._pan.y() + y0 * self._zoom)
-        if self._exact:
-            painter.drawPixmap(origin, pixmap)
+        if self._exact if exacto is None else exacto:
+            painter.drawImage(origin, imagen)
             return
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        painter.drawPixmap(QRectF(origin, QSizeF((x1 - x0) * self._zoom, (y1 - y0) * self._zoom)),
-                           pixmap, QRectF(pixmap.rect()))
+        painter.drawImage(QRectF(origin, QSizeF((x1 - x0) * self._zoom, (y1 - y0) * self._zoom)),
+                          imagen, QRectF(imagen.rect()))
 
     def _covers(self, box: tuple[float, float, float, float]) -> bool:
         x0, y0, x1, y1 = self._base_rect
         return box[0] >= x0 and box[1] >= y0 and box[2] <= x1 and box[3] <= y1
 
-    def _build_base(self, dimmed: bool) -> bool:
-        """Rasteriza la ventana más el margen en las dos imágenes."""
-        started = time.perf_counter()
+    def _pedido(self, dimmed: bool) -> Pedido | None:
+        """Qué hay que rasterizar para la vista de ahora: la ventana más el margen."""
         width, height = self.width(), self.height()
         if self._scene is None or width < 1 or height < 1 or self._zoom <= 0:
-            return False
-
-        # La pareja del otro énfasis se aparta como repuesto en vez de pintarle encima.
-        if self._base_below is not None and self._base_dimmed != dimmed:
-            self._spare = (self._base_dimmed, self._base_below, self._base_above,
-                           self._base_zoom, self._base_rect, self._base_revision)
-            self._base_below = None
-            self._base_above = None
-
+            return None
         ratio = self.window().devicePixelRatio() if self.window() else 1.0
         margin = BASE_MARGIN_PX
         while margin > 0 and ((width + margin * 2) * (height + margin * 2)
                               * ratio * ratio * BASE_PIXMAPS) > BASE_PIXEL_BUDGET:
             margin = 0.0 if margin < 16 else margin / 2
-
         target = (max(1, round((width + margin * 2) * ratio)),
                   max(1, round((height + margin * 2) * ratio)))
-        if (self._base_below is None
-                or (self._base_below.width(), self._base_below.height()) != target):
-            self._base_below = QPixmap(*target)
-            self._base_above = QPixmap(*target)
-            self._base_below.setDevicePixelRatio(ratio)
-            self._base_above.setDevicePixelRatio(ratio)
-
         x0, y0 = self.to_scene(-margin, -margin)
         x1, y1 = self.to_scene(width + margin, height + margin)
-        force = Emphasis.MUTED if dimmed else None
+        return Pedido(self._scene, self._zoom, (x0, y0, x1, y1), target, ratio, dimmed, self._revision,
+                      (width + margin * 2, height + margin * 2, self._pan.x() + margin, self._pan.y() + margin))
 
-        # Abajo lleva el lienzo; arriba va transparente para que se vean las aristas.
-        self._base_below.fill(QColor(THEME.palette.canvas))
-        self._base_above.fill(Qt.transparent)
-        rejilla = QPainter(self._base_below)
-        try:
-            self._rejilla(rejilla, width + margin * 2, height + margin * 2,
-                          self._pan.x() + margin, self._pan.y() + margin)
-        finally:
-            rejilla.end()
-        for pixmap, part in ((self._base_below, "abajo"), (self._base_above, "arriba")):
-            painter = QPainter(pixmap)
-            try:
-                painter.translate(-x0 * self._zoom, -y0 * self._zoom)
-                painter.scale(self._zoom, self._zoom)
-                self._painter.paint(painter, self._scene, self._zoom,
-                                    clip=(x0, y0, x1, y1), force=force, part=part)
-            finally:
-                painter.end()
+    def _poner_par(self, dimmed: bool, below: QImage, above: QImage, zoom: float, rect: tuple) -> None:
+        """Deja una pareja como la activa; la del otro énfasis se aparta como repuesto."""
+        if self._base_below is not None and self._base_dimmed != dimmed:
+            self._spare = (self._base_dimmed, self._base_below, self._base_above,
+                           self._base_zoom, self._base_rect, self._base_revision)
+        self._base_below, self._base_above = below, above
+        self._base_zoom, self._base_rect = zoom, rect
+        self._base_dimmed, self._base_revision = dimmed, self._revision
 
-        self._base_rect = (x0, y0, x1, y1)
-        self._base_zoom = self._zoom
-        self._base_dimmed = dimmed
-        self._base_revision = self._revision
+    def _build_base(self, pedido: Pedido) -> bool:
+        """Rasteriza aquí mismo (escenas pequeñas), reutilizando las imágenes si tienen la medida."""
+        started = time.perf_counter()
+        reusar = (self._base_below is not None and self._base_dimmed == pedido.apagado
+                  and (self._base_below.width(), self._base_below.height()) == pedido.pixeles)
+        below, above = pintar_fondos(self._painter, pedido,
+                                     *((self._base_below, self._base_above) if reusar else ()))
+        self._poner_par(pedido.apagado, below, above, pedido.zoom, pedido.rect)
         ahora = time.perf_counter()
         self._build_ms = (ahora - started) * 1000
         self._last_build = ahora
+        pedido.escena.__dict__["_coste_fondo_ms"] = self._build_ms
         return True
+
+    # ── el rasterizador de fondo ────────────────────────────────────────────
+    def _en_hilo(self) -> bool:
+        """Si el fondo de esta escena se pinta en otro hilo: grande, o cara la última vez."""
+        escena = self._scene
+        if len(escena.nodes) + len(escena.links) + len(escena.labels) >= FONDO_HILO_PIEZAS:
+            return True
+        return escena.__dict__.get("_coste_fondo_ms", 0.0) >= FONDO_HILO_MS
+
+    def _pedir_fondo(self, pedido: Pedido) -> None:
+        clave = pedido.clave
+        if clave == self._pendiente:
+            return
+        self._pendiente = clave
+        self._last_build = time.perf_counter()
+        self._rasterizador.pedir(pedido)
+
+    @Slot(object)
+    def _al_llegar_fondo(self, fondo: Fondo) -> None:
+        """En el hilo de la ventana: se guarda y lo adopta el próximo `paint` (que es quien usa los fondos)."""
+        if fondo.pedido.clave == self._pendiente:
+            self._pendiente = None
+        if fondo.abajo is not None:
+            self._build_ms = fondo.ms
+            fondo.pedido.escena.__dict__["_coste_fondo_ms"] = fondo.ms
+            self._listo = fondo
+        self.update()
+
+    def _adoptar(self) -> None:
+        """El fondo que llegó pasa a ser la pareja activa si sigue siendo de esta escena y de este estado."""
+        fondo, self._listo = self._listo, None
+        if fondo is None or fondo.abajo is None:
+            return
+        pedido = fondo.pedido
+        if pedido.escena is not self._scene or pedido.revision != self._revision:
+            return
+        self._poner_par(pedido.apagado, fondo.abajo, fondo.arriba, pedido.zoom, pedido.rect)
+
+    def _pintar_mientras(self, painter: QPainter, scene: Scene, dimmed: bool) -> None:
+        """Mientras llega el fondo: la pareja que haya (la del otro énfasis, más tenue si ahora toca
+        apagar, con lo encendido encima); sin ninguna, un boceto de rectángulos."""
+        par = None
+        if self._base_below is not None:
+            par = (self._base_below, self._base_above, self._base_zoom, self._base_rect, self._base_dimmed)
+        elif self._spare is not None and self._spare[1] is not None:
+            par = (self._spare[1], self._spare[2], self._spare[3], self._spare[4], self._spare[0])
+        if par is None:
+            painter.save()
+            painter.translate(self._pan)
+            painter.scale(self._zoom, self._zoom)
+            self._painter.boceto(painter, scene)
+            painter.restore()
+            return
+        below, above, zoom, rect, apagada = par
+        painter.setOpacity(OPACIDAD_ESPERA if dimmed and not apagada else 1.0)
+        self._blit(painter, below, zoom=zoom, rect=rect)
+        self._blit(painter, above, zoom=zoom, rect=rect)
+        painter.setOpacity(1.0)
+        self._live(painter, "abajo", dimmed)
+        self._live(painter, "arriba", dimmed)
+        self._pintar_arrastre(painter)
 
     def _settle(self) -> None:
         """La mano ha parado: toca dejarlo nítido."""
@@ -387,17 +525,29 @@ class GraphItem(QQuickPaintedItem):
         self._luz = t
         self.update()
 
-    def _instantanea(self) -> QPixmap:
-        """Lo que se ve ahora, en una imagen: el fantasma que se desvanece al cambiar de escena."""
+    def _al_latir(self, t: float) -> None:
+        self._halo_t = t
+        if t >= 1.0:
+            self._halo_path = ""
+        self.update()
+
+    def _instantanea(self) -> QImage | None:
+        """Lo que se ve ahora, en una imagen: el fantasma que se desvanece al cambiar de escena.
+
+        Sólo con los fondos ya hechos (None si no valen): llamar aquí a `paint` los rehacía en el
+        hilo de la ventana mientras el de render los pintaba, y salía negro."""
+        if self._base_below is None or self._base_revision != self._revision:
+            return None
         ratio = self.window().devicePixelRatio() if self.window() else 1.0
-        imagen = QPixmap(max(1, round(self.width() * ratio)), max(1, round(self.height() * ratio)))
+        imagen = QImage(max(1, round(self.width() * ratio)), max(1, round(self.height() * ratio)),
+                        QImage.Format_ARGB32_Premultiplied)
         imagen.setDevicePixelRatio(ratio)
         imagen.fill(QColor(THEME.palette.canvas))
         pintor = QPainter(imagen)
         try:
-            fantasma, self._fantasma = self._fantasma, None      # sin fantasmas dentro del fantasma
-            self.paint(pintor)
-            self._fantasma = fantasma
+            exacto = self._base_zoom == self._zoom
+            self._blit(pintor, self._base_below, exacto)
+            self._blit(pintor, self._base_above, exacto)
         finally:
             pintor.end()
         return imagen
@@ -413,20 +563,8 @@ class GraphItem(QQuickPaintedItem):
         return below, above
 
     def _rejilla(self, painter: QPainter, ancho: float, alto: float, ox: float, oy: float) -> None:
-        """Puntos tenues cada `REJILLA_PX`, pegados al dibujo (se mueven al arrastrar): el vacío se
-        lee como lienzo de trabajo y no como un negro plano. Sólo en pantalla; el PNG sale limpio."""
-        tesela = self.__dict__.get("_tesela")
-        if tesela is None:
-            tesela = QPixmap(REJILLA_PX, REJILLA_PX)
-            tesela.fill(Qt.transparent)
-            punto = QPainter(tesela)
-            punto.fillRect(QRectF(0, 0, 1, 1), QColor(255, 255, 255, REJILLA_ALFA))
-            punto.end()
-            self.__dict__["_tesela"] = tesela
-        painter.save()
-        painter.setBrushOrigin(QPointF(ox % REJILLA_PX, oy % REJILLA_PX))
-        painter.fillRect(QRectF(0, 0, ancho, alto), QBrush(tesela))
-        painter.restore()
+        """Puntos tenues pegados al dibujo: el vacío se lee como lienzo de trabajo (`pintar_rejilla`)."""
+        pintar_rejilla(painter, ancho, alto, ox, oy)
 
     # ── coordenadas ─────────────────────────────────────────────────────────
     def to_scene(self, x: float, y: float) -> tuple[float, float]:
@@ -545,12 +683,14 @@ class GraphItem(QQuickPaintedItem):
         if self._scene is None or not self._scene.nodes:
             return ""
         origen = self._scene.node(path) if path else None
+        # Las carpetas de paso de la Estructura comparten caja con la que las tapa: no son destino.
+        nodos = [n for n in self._scene.nodes if not getattr(n, "fantasma", "")] or self._scene.nodes
         if origen is None:
             centro = self._usable_rect().center()
             cx, cy = self.to_scene(centro.x(), centro.y())
-            return min(self._scene.nodes, key=lambda n: (n.x - cx) ** 2 + (n.y - cy) ** 2).path
+            return min(nodos, key=lambda n: (n.x - cx) ** 2 + (n.y - cy) ** 2).path
         mejor, nota_mejor = "", float("inf")
-        for nodo in self._scene.nodes:
+        for nodo in nodos:
             vx, vy = nodo.x - origen.x, nodo.y - origen.y
             avance = vx * dx + vy * dy
             if nodo is origen or avance <= 1.0:
@@ -624,6 +764,157 @@ class GraphItem(QQuickPaintedItem):
         animation.start()
         self._animation = animation
 
+    # ── buscar y volar ──────────────────────────────────────────────────────
+    def _nodo(self, path: str):
+        """El nodo de esa ruta; el centro (hub) también cuenta aunque no esté en la lista de nodos."""
+        if self._scene is None or not path:
+            return None
+        hub = self._scene.hub
+        return self._scene.node(path) or (hub if hub is not None and hub.path == path else None)
+
+    @staticmethod
+    def _caja(nodo) -> QRectF:
+        """Lo que ocupa un nodo en la escena: la tarjeta entera o el cuadrado que envuelve su círculo."""
+        if nodo.shape in RECTANGULARES:
+            return QRectF(nodo.left, nodo.top, nodo.width, nodo.height)
+        return QRectF(nodo.x - nodo.radius, nodo.y - nodo.radius, 2 * nodo.radius, 2 * nodo.radius)
+
+    @Slot(str, result="QVariant")
+    def buscar(self, texto: str) -> dict:
+        """Los nodos de la escena que casan con `texto`, sin tildes ni mayúsculas y mejor nota primero.
+        Devuelve {filas, total}: como mucho `BUSCAR_TOPE` filas {path, label, ruta, color, marcas}
+        (marcas = posiciones del nombre que casan, para resaltarlas) y cuántas casaban en total."""
+        consulta = plano(" ".join(texto.split()))
+        if self._scene is None or not consulta:
+            return {"filas": [], "total": 0}
+        nodos = list(self._scene.nodes)
+        if self._scene.hub is not None:
+            nodos.append(self._scene.hub)
+        notas, vistos = [], set()
+        for nodo in nodos:
+            if not nodo.path or nodo.path in vistos:
+                continue
+            vistos.add(nodo.path)
+            nota = nota_busqueda(consulta, nodo)
+            if nota is not None:
+                notas.append((nota, len(nodo.label), nodo.path, nodo))
+        # Una carpeta de paso («core/» dentro de «core/analysis/») sobra si ya sale la que la tapa.
+        casan = {fila[2] for fila in notas}
+        notas = [fila for fila in notas if getattr(fila[3], "fantasma", "") not in casan]
+        notas.sort(key=lambda fila: fila[:3])
+        filas = []
+        for *_, nodo in notas[:BUSCAR_TOPE]:
+            inicio = plano(nodo.label).find(consulta)
+            filas.append({"path": nodo.path, "label": nodo.label or nodo.path,
+                          "ruta": nodo.pie or nodo.path, "color": nodo.color,
+                          "marcas": list(range(inicio, inicio + len(consulta))) if inicio >= 0 else []})
+        return {"filas": filas, "total": len(notas)}
+
+    @Slot(str)
+    def volarA(self, path: str) -> None:
+        """Lleva la cámara hasta un nodo: si queda lejos se aleja, cruza y vuelve a acercarse hasta que
+        su tarjeta se lee bien; al llegar lo elige y lo hace latir. Arrastrar o la rueda cortan el vuelo."""
+        nodo = self._nodo(path)
+        if nodo is None or self.width() <= 1 or self.height() <= 1:
+            return
+        caja = self._caja(nodo)
+        ancho, alto = max(caja.width(), 120.0) * VUELO_AIRE, max(caja.height(), 60.0) * VUELO_AIRE
+        zoom, _ = self._fit_for((caja.center().x() - ancho / 2, caja.center().y() - alto / 2, ancho, alto))
+        if zoom <= self._zoom <= VUELO_ZOOM_LEER:
+            zoom = self._zoom
+        self._volar(caja.center().x(), caja.center().y(), zoom, lambda: self._al_llegar(path))
+
+    def _volar(self, x: float, y: float, zoom: float, al_llegar=None) -> None:
+        """Vuela hasta dejar el punto (x, y) de la escena en el centro del hueco útil con ese zoom."""
+        self._cortar_vuelo()
+        if self._animation is not None:
+            self._animation.stop()
+        self._halo.stop()
+        self._halo_path = ""
+        self._user_view = True
+        area = self._usable_rect()
+        origen = self.to_scene(area.center().x(), area.center().y())
+        punto, largo = camino_de_vuelo(origen, area.width() / self._zoom, (x, y), area.width() / zoom)
+        if largo < 0.02 and math.dist(origen, (x, y)) * zoom < 2.0:
+            if al_llegar is not None:
+                al_llegar()                           # ya estaba ahí: sólo el latido
+            return
+
+        def paso(t: float) -> None:
+            cx, cy, visible = punto(t)
+            actual = max(MIN_ZOOM, min(MAX_ZOOM, self._usable_rect().width() / visible))
+            centro = self._usable_rect().center()
+            self._apply_view(actual, QPointF(centro.x() - cx * actual, centro.y() - cy * actual))
+
+        vuelo = QVariantAnimation(self)
+        vuelo.setDuration(int(max(VUELO_MIN_MS, min(VUELO_MAX_MS, 520 + 110 * largo))))
+        vuelo.setStartValue(0.0)
+        vuelo.setEndValue(1.0)
+        vuelo.setEasingCurve(QEasingCurve.InOutCubic)
+        vuelo.valueChanged.connect(paso)
+        if al_llegar is not None:
+            # `finished` sólo llega si el vuelo acaba solo: cortado por la mano no elige nada.
+            vuelo.finished.connect(al_llegar)
+        vuelo.start()
+        self._animation = self._vuelo = vuelo
+
+    def _al_llegar(self, path: str) -> None:
+        if self._nodo(path) is None:
+            return
+        self.select(path)
+        self._halo_path = path
+        self._halo.stop()
+        self._halo.start()
+
+    def _cortar_vuelo(self) -> None:
+        """La mano manda: si hay un vuelo en marcha se queda donde esté."""
+        if self._vuelo is not None:
+            self._vuelo.stop()
+            self._vuelo = None
+
+    @Slot()
+    def guardarVista(self) -> None:
+        """Al abrir el buscador: la cámara y lo elegido, para que Esc vuelva justo aquí."""
+        self._vista_guardada = (*self.camara(), self._selected, self._user_view)
+
+    @Slot()
+    def volverAVista(self) -> None:
+        """Esc en el buscador: vuelve volando a donde se estaba y a lo que estaba elegido."""
+        guardada, self._vista_guardada = self._vista_guardada, None
+        if guardada is None or self._scene is None:
+            return
+        zoom, x, y, elegido, del_usuario = guardada
+        self.select(elegido)
+        self._volar(x, y, zoom)
+        self._user_view = del_usuario
+
+    def _pintar_halo(self, painter: QPainter) -> None:
+        """Aros que crecen y se apagan alrededor de lo encontrado, encima de todo (sólo en pantalla)."""
+        nodo = self._nodo(self._halo_path) if self._halo_path else None
+        if nodo is None:
+            return
+        caja = self._caja(nodo)
+        rect = QRectF(self._pan.x() + caja.left() * self._zoom, self._pan.y() + caja.top() * self._zoom,
+                      caja.width() * self._zoom, caja.height() * self._zoom)
+        redondo = nodo.shape not in RECTANGULARES
+        esquina = nodo.radius * self._zoom
+        color = QColor(THEME.palette.accent)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setBrush(Qt.NoBrush)
+        fase = (self._halo_t * HALO_PULSOS) % 1.0
+        crece = 4.0 + 20.0 * (1.0 - (1.0 - fase) ** 3)
+        for aro, alfa, grosor in ((crece, 0.85 * (1.0 - fase), 2.0),
+                                  (3.0, min(1.0, (1.0 - self._halo_t) / 0.3), 1.6)):
+            color.setAlphaF(max(0.0, min(1.0, alfa)))
+            painter.setPen(QPen(color, grosor))
+            borde = rect.adjusted(-aro, -aro, aro, aro)
+            if redondo:
+                painter.drawEllipse(borde)
+            else:
+                painter.drawRoundedRect(borde, esquina + aro, esquina + aro)
+        painter.restore()
+
     # ── énfasis ─────────────────────────────────────────────────────────────
     def _refresh_spotlight(self) -> None:
         if self._scene is None:
@@ -637,8 +928,7 @@ class GraphItem(QQuickPaintedItem):
             self._encendido.stop()
             self._encendido.start()
         self._scene.spotlight(foco or None)
-        for node in self._scene.nodes:
-            node.anchored = bool(self._anchor) and node.path == self._anchor
+        self._scene.anclar(self._anchor)
         self.update()
 
     @Slot(str)
@@ -768,6 +1058,10 @@ class GraphItem(QQuickPaintedItem):
 
     def mousePressEvent(self, event) -> None:
         position = event.position()
+        # Pulsar el lienzo lo enfoca (Ctrl+F busca en él) y corta un vuelo del buscador en marcha.
+        self._cortar_vuelo()
+        if not self.hasActiveFocus():
+            self.forceActiveFocus(Qt.MouseFocusReason)
         if event.button() == Qt.RightButton:
             self._soltar_sin_mover()
             path = self._node_at(position.x(), position.y())
@@ -839,7 +1133,8 @@ class GraphItem(QQuickPaintedItem):
             self._pending_click = ""
 
     def wheelEvent(self, event) -> None:
-        step = WHEEL_STEP if event.angleDelta().y() > 0 else 1 / WHEEL_STEP
+        self._cortar_vuelo()
+        step =WHEEL_STEP if event.angleDelta().y() > 0 else 1 / WHEEL_STEP
         self._zoom_at(step, QPointF(event.position()))
         event.accept()
 
@@ -870,3 +1165,58 @@ class GraphItem(QQuickPaintedItem):
                       node.width * self._zoom, node.height * self._zoom)
 
     hoveredBox = Property(QRectF, _get_hovered_box, notify=nodeHovered)
+
+
+# ── el buscador, sin Qt (lo prueban `pruebas/test_buscar_diagrama.py`) ─────
+def nota_busqueda(consulta: str, nodo) -> int | None:
+    """Cuánto se parece un nodo a `consulta` (ya en `plano`): 0 nombre exacto, 1 empieza así,
+    2 una palabra del nombre empieza así, 3 trozo del nombre, 4 de la ruta, 5 del detalle o del pie,
+    6 cada palabra suelta en algún sitio; `None` si no casa."""
+    nombre = plano(nodo.label or "")
+    ruta = plano(nodo.path or "")
+    base = ruta.rsplit("/", 1)[-1]
+    if consulta in (nombre, base):
+        return 0
+    if nombre.startswith(consulta) or base.startswith(consulta):
+        return 1
+    inicio = nombre.find(consulta)
+    if inicio > 0:
+        return 2 if not nombre[inicio - 1].isalnum() else 3
+    if consulta in ruta:
+        return 4
+    resto = plano(f"{nodo.detail} {nodo.pie}")
+    if consulta in resto:
+        return 5
+    palabras = consulta.split()
+    todo = f"{nombre} {ruta} {resto}"
+    if len(palabras) > 1 and all(p in todo for p in palabras):
+        return 6
+    return None
+
+
+def camino_de_vuelo(origen: tuple[float, float], ancho0: float, destino: tuple[float, float],
+                    ancho1: float, rho: float = VUELO_RHO):
+    """El vuelo de van Wijk y Nuij («Smooth and efficient zooming and panning», 2003): para cada t de
+    0 a 1, el centro y el ancho de escena que se ve. Lejos sube lo justo para ver ambos extremos y
+    vuelve a bajar; cerca es casi un deslizamiento. Devuelve (función, largo del vuelo)."""
+    (x0, y0), (x1, y1) = origen, destino
+    dx, dy = x1 - x0, y1 - y0
+    d2 = dx * dx + dy * dy
+    rho2 = rho * rho
+    if d2 < 1e-6:
+        largo = math.log(ancho1 / ancho0) / rho
+        return (lambda t: (x0 + t * dx, y0 + t * dy, ancho0 * math.exp(rho * t * largo))), abs(largo)
+    d1 = math.sqrt(d2)
+    b0 = (ancho1 * ancho1 - ancho0 * ancho0 + rho2 * rho2 * d2) / (2 * ancho0 * rho2 * d1)
+    b1 = (ancho1 * ancho1 - ancho0 * ancho0 - rho2 * rho2 * d2) / (2 * ancho1 * rho2 * d1)
+    # log(√(b²+1) − b) = −asinh(b): la forma estable con distancias enormes.
+    r0, r1 = -math.asinh(b0), -math.asinh(b1)
+    largo = (r1 - r0) / rho
+    cosh0, sinh0 = math.cosh(r0), math.sinh(r0)
+
+    def punto(t: float) -> tuple[float, float, float]:
+        s = rho * t * largo + r0
+        u = ancho0 / (rho2 * d1) * (cosh0 * math.tanh(s) - sinh0)
+        return x0 + u * dx, y0 + u * dy, ancho0 * cosh0 / math.cosh(s)
+
+    return punto, largo

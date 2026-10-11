@@ -385,6 +385,56 @@ def flow_report(view: ProjectView, path: str) -> Document:
     return doc
 
 
+def recorrido_report(flujo, proyecto: str = "") -> Document:
+    """El Diagrama de flujo en texto, para pegarlo: los pasos en orden, cómo se llega de uno a otro
+    y las librerías de fuera. Sólo lo demostrado: lo pendiente de confirmar se cuenta, no se lista."""
+    from ..render.flujo import _confirmadas, _orden, _pasos, _sitio, librerias, pendientes
+
+    pasos = _pasos(flujo)
+    if not pasos:
+        return Document(title="Diagrama de flujo",
+                        subtitle="No hay recorrido: elige por dónde entra el programa.")
+    orden = _orden(flujo, pasos)
+    archivos = list(dict.fromkeys(str(pasos[p].archivo) for p in orden))
+    entrada = pasos[orden[0]]
+    doc = Document(title=f"Recorrido desde {getattr(entrada, 'simbolo', '') or orden[0]}",
+                   subtitle=(f"{proyecto} · " if proyecto else "")
+                   + f"{num(len(orden))} pasos en {num(len(archivos))} archivos"
+                   + (" · recortado: el recorrido sigue más allá"
+                      if getattr(flujo, "recortado", False) else ""))
+
+    numero = {clave: i for i, clave in enumerate(orden, start=1)}
+    doc.section(f"Paso a paso  ({len(orden)})").add(Table(
+        headers=["#", "Paso", "Dónde", "Qué es"], align=["right"],
+        rows=[[str(numero[c]), str(getattr(pasos[c], "simbolo", "") or c),
+               _sitio(pasos[c].archivo, getattr(pasos[c], "linea", None)),
+               str(getattr(pasos[c], "tipo", "") or "")] for c in orden]))
+
+    flechas = sorted(_confirmadas(flujo, pasos), key=lambda f: (numero[f[0]], numero[f[1]]))
+    doc.section(f"Cómo se llega de un paso a otro  ({len(flechas)})").add(Table(
+        headers=["Desde", "A", "Cómo"], align=["right", "right"],
+        rows=[[f"#{numero[a]}", f"#{numero[b]}", clase] for a, b, clase in flechas],
+        empty="(ninguna llamada demostrada entre pasos)"))
+
+    cuenta = {a: 0 for a in archivos}
+    for clave in orden:
+        cuenta[str(pasos[clave].archivo)] += 1
+    doc.section(f"Archivos  ({len(archivos)})").add(Bullets(
+        [f"{a}   ({cuenta[a]} paso{'s' if cuenta[a] != 1 else ''})" for a in archivos]))
+
+    libs = librerias(flujo)
+    if libs:
+        doc.section(f"Librerías de fuera  ({len(libs)})").add(Bullets(
+            [f"{lib}   ({n} llamada{'s' if n != 1 else ''})" for lib, n in libs], limit=30))
+    resto = len(pendientes(flujo))
+    if resto:
+        doc.section("Aviso").add(Note(
+            f"Sólo sale lo que el código demuestra. {num(resto)} llamada"
+            f"{'s' if resto != 1 else ''} pendiente{'s' if resto != 1 else ''} de confirmar "
+            "quedan fuera; se ven en el panel del Diagrama de flujo.", tone="info"))
+    return doc
+
+
 # ── 6 · crear y borrar ──────────────────────────────────────────────────────
 def new_report(view: ProjectView, layer: str, ext: str, q_object: bool,
                name: str = "MiArchivo") -> Document:

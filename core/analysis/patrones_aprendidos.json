@@ -1,0 +1,4112 @@
+{
+ "version": 1,
+ "generado": "2026-10-11 01:54",
+ "proyectos": [
+  "AsistenciaQR",
+  "CONSISTENT",
+  "CRYPTOBOT",
+  "Cartas",
+  "ChessLab",
+  "Escritorio",
+  "Dcmviewer",
+  "Finance",
+  "GymForce",
+  "JMGlam",
+  "LOCKEDIN",
+  "LockedInPro",
+  "NetMonitor",
+  "PowerLifting",
+  "SIGNAL",
+  "Stoic",
+  "TradingBot",
+  "TradingTuff",
+  "Tuff",
+  "TuffAthlete",
+  "analytics",
+  "chimera",
+  "convertidormp3"
+ ],
+ "externas": [
+  {
+   "id": "cpp:Qt",
+   "lenguaje": "C/C++",
+   "libreria": "Qt",
+   "patron": "Q[A-Z]\\w*|Qt\\w*/\\w+",
+   "ejemplo": "TradingTuff/TradingTuff/AI/NexusTrade.cpp:2",
+   "literal": "#include <QNetworkRequest>",
+   "prueba": "declarada: TradingTuff/QtSetup.props:65 Qt6Cored.lib;Qt6Guid.lib;Qt6Widgetsd.lib;Qt6Networkd.lib;Qt6WebSocketsd.lib;Qt6Sqld.lib;Qt6EntryPointd.lib;%(AdditionalDependencies)",
+   "usos": 870,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:dbghelp.h",
+   "lenguaje": "C/C++",
+   "libreria": "Win32",
+   "modulo": "dbghelp.h",
+   "ejemplo": "TradingTuff/TradingTuff/TradingTuff.cpp:38",
+   "literal": "#include <dbghelp.h>",
+   "prueba": "plataforma: cabecera del SDK de Windows",
+   "usos": 0,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:dwmapi.h",
+   "lenguaje": "C/C++",
+   "libreria": "Win32",
+   "modulo": "dwmapi.h",
+   "ejemplo": "TradingTuff/TradingTuff/UI/Main/WindowChrome.hpp:14",
+   "literal": "#include <dwmapi.h>",
+   "prueba": "plataforma: cabecera del SDK de Windows",
+   "usos": 0,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:std",
+   "lenguaje": "C/C++",
+   "libreria": "stdlib",
+   "modulo": "std",
+   "ejemplo": "TradingTuff/Tests/VwapTests.cpp:15",
+   "literal": "#include <cmath>",
+   "prueba": "plataforma: biblioteca estándar de C++",
+   "usos": 802,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:wincrypt.h",
+   "lenguaje": "C/C++",
+   "libreria": "Win32",
+   "modulo": "wincrypt.h",
+   "ejemplo": "TradingTuff/TradingTuff/Execution/KeyStore.hpp:25",
+   "literal": "#include <wincrypt.h>",
+   "prueba": "plataforma: cabecera del SDK de Windows",
+   "usos": 0,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:windows.h",
+   "lenguaje": "C/C++",
+   "libreria": "Win32",
+   "modulo": "windows.h",
+   "ejemplo": "TradingTuff/TradingTuff/Execution/KeyStore.hpp:24",
+   "literal": "#include <Windows.h>",
+   "prueba": "plataforma: cabecera del SDK de Windows",
+   "usos": 0,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cs:Microsoft",
+   "lenguaje": "C#",
+   "libreria": ".NET",
+   "modulo": "Microsoft",
+   "ejemplo": "CONSISTENT/Consistent/Consistent.Infrastructure/DependencyInjection.cs:2",
+   "literal": "using Microsoft.Extensions.Configuration;",
+   "prueba": "plataforma: espacio de nombres de .NET",
+   "usos": 0,
+   "proyectos": [
+    "CONSISTENT"
+   ]
+  },
+  {
+   "id": "cs:System",
+   "lenguaje": "C#",
+   "libreria": ".NET",
+   "modulo": "System",
+   "ejemplo": "CONSISTENT/Consistent/Consistent.Application/Interfaces/ITaskRepository.cs:2",
+   "literal": "using System.Collections.Generic;",
+   "prueba": "plataforma: espacio de nombres de .NET",
+   "usos": 67,
+   "proyectos": [
+    "CONSISTENT"
+   ]
+  },
+  {
+   "id": "js:@emotion/react",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@emotion/react",
+   "modulo": "@emotion/react",
+   "ejemplo": "analytics/.web/app/_document.js:3",
+   "literal": "import {jsx} from \"@emotion/react\"",
+   "prueba": "declarada: .web/package.json:27 \"@emotion/react\": \"11.14.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:@lydell/node-pty",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@lydell/node-pty",
+   "modulo": "@lydell/node-pty",
+   "ejemplo": "Escritorio/code-worker.js:291",
+   "literal": "const pty = require('@lydell/node-pty')",
+   "prueba": "declarada: package.json:51 \"@lydell/node-pty\": \"1.2.0-beta.15\",",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio"
+   ]
+  },
+  {
+   "id": "js:@radix-ui/react-dialog",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@radix-ui/react-dialog",
+   "modulo": "@radix-ui/react-dialog",
+   "ejemplo": "TradingBot/frontend/src/components/ui/Dialog.tsx:1",
+   "literal": "import { Root, Trigger, Portal, Overlay, Content, Close, Title, } from \"@radix-ui/react-dialog\"",
+   "prueba": "declarada: frontend/package.json:13 \"@radix-ui/react-dialog\": \"^1.1.2\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:@radix-ui/react-popover",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@radix-ui/react-popover",
+   "modulo": "@radix-ui/react-popover",
+   "ejemplo": "TradingBot/frontend/src/components/ui/Popover.tsx:1",
+   "literal": "import { Root, Trigger, Portal, Content } from \"@radix-ui/react-popover\"",
+   "prueba": "declarada: frontend/package.json:15 \"@radix-ui/react-popover\": \"^1.1.2\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:@radix-ui/react-tabs",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@radix-ui/react-tabs",
+   "modulo": "@radix-ui/react-tabs",
+   "ejemplo": "TradingBot/frontend/src/components/ui/Tabs.tsx:1",
+   "literal": "import { Root, List, Trigger, Content } from \"@radix-ui/react-tabs\"",
+   "prueba": "declarada: frontend/package.json:16 \"@radix-ui/react-tabs\": \"^1.1.1\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:@radix-ui/react-tooltip",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@radix-ui/react-tooltip",
+   "modulo": "@radix-ui/react-tooltip",
+   "ejemplo": "TradingBot/frontend/src/components/ui/Tooltip.tsx:1",
+   "literal": "import { Provider, Root, Trigger, Portal, Content, Arrow, } from \"@radix-ui/react-tooltip\"",
+   "prueba": "declarada: frontend/package.json:18 \"@radix-ui/react-tooltip\": \"^1.1.4\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:@radix-ui/themes",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@radix-ui/themes",
+   "modulo": "@radix-ui/themes",
+   "ejemplo": "analytics/.web/app/root.jsx:10",
+   "literal": "import {Theme as RadixThemesTheme} from \"@radix-ui/themes\"",
+   "prueba": "declarada: .web/package.json:9 \"@radix-ui/themes\": \"3.3.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:@react-router/dev",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@react-router/dev",
+   "modulo": "@react-router/dev",
+   "ejemplo": "analytics/.web/app/routes.js:1",
+   "literal": "import { route } from \"@react-router/dev/routes\"",
+   "prueba": "declarada: .web/package.json:28 \"@react-router/dev\": \"7.15.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:@react-router/fs-routes",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@react-router/fs-routes",
+   "modulo": "@react-router/fs-routes",
+   "ejemplo": "analytics/.web/app/routes.js:2",
+   "literal": "import { flatRoutes } from \"@react-router/fs-routes\"",
+   "prueba": "declarada: .web/package.json:29 \"@react-router/fs-routes\": \"7.15.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:@supabase/ssr",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@supabase/ssr",
+   "modulo": "@supabase/ssr",
+   "ejemplo": "JMGlam/lib/supabase/client.ts:2",
+   "literal": "import { createBrowserClient } from \"@supabase/ssr\"",
+   "prueba": "declarada: package.json:20 \"@supabase/ssr\": \"^0.5.2\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:@supabase/supabase-js",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@supabase/supabase-js",
+   "modulo": "@supabase/supabase-js",
+   "ejemplo": "JMGlam/lib/supabase/server.ts:31",
+   "literal": "import { createClient as createSb } from \"@supabase/supabase-js\"",
+   "prueba": "declarada: package.json:21 \"@supabase/supabase-js\": \"^2.47.10\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:@t3-oss/env-nextjs",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@t3-oss/env-nextjs",
+   "modulo": "@t3-oss/env-nextjs",
+   "ejemplo": "JMGlam/lib/env.ts:1",
+   "literal": "import { createEnv } from \"@t3-oss/env-nextjs\"",
+   "prueba": "declarada: package.json:22 \"@t3-oss/env-nextjs\": \"^0.11.1\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:@tanstack/react-query",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "TanStack Query",
+   "modulo": "@tanstack/react-query",
+   "ejemplo": "TradingBot/frontend/src/components/FilterBar.tsx:2",
+   "literal": "import { useMutation, useQuery, useQueryClient } from \"@tanstack/react-query\"",
+   "prueba": "declarada: frontend/package.json:19 \"@tanstack/react-query\": \"^5.59.0\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:@tanstack/react-virtual",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@tanstack/react-virtual",
+   "modulo": "@tanstack/react-virtual",
+   "ejemplo": "TradingBot/frontend/src/components/SignalsTable.tsx:2",
+   "literal": "import { useVirtualizer } from \"@tanstack/react-virtual\"",
+   "prueba": "declarada: frontend/package.json:21 \"@tanstack/react-virtual\": \"^3.10.8\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:@upstash/ratelimit",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@upstash/ratelimit",
+   "modulo": "@upstash/ratelimit",
+   "ejemplo": "JMGlam/lib/utils/rate-limit.ts:1",
+   "literal": "import { Ratelimit } from \"@upstash/ratelimit\"",
+   "prueba": "declarada: package.json:24 \"@upstash/ratelimit\": \"^2.0.5\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:@vercel/kv",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@vercel/kv",
+   "modulo": "@vercel/kv",
+   "ejemplo": "JMGlam/lib/utils/rate-limit.ts:2",
+   "literal": "import { kv } from \"@vercel/kv\"",
+   "prueba": "declarada: package.json:25 \"@vercel/kv\": \"^3.0.0\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:@vitejs/plugin-react",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "@vitejs/plugin-react",
+   "modulo": "@vitejs/plugin-react",
+   "ejemplo": "TradingBot/frontend/vite.config.ts:2",
+   "literal": "import react from \"@vitejs/plugin-react\"",
+   "prueba": "declarada: frontend/package.json:35 \"@vitejs/plugin-react\": \"^4.3.3\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:assert",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "assert",
+   "ejemplo": "AsistenciaQR/test/api.test.js:1",
+   "literal": "import assert from 'node:assert/strict'",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR"
+   ]
+  },
+  {
+   "id": "js:bcrypt",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "bcrypt",
+   "modulo": "bcrypt",
+   "ejemplo": "SIGNAL/api copy/controllers/authController.js:20",
+   "literal": "import bcrypt from \"bcrypt\"",
+   "prueba": "declarada: package.json:4 \"bcrypt\": \"^6.0.0\",",
+   "usos": 0,
+   "proyectos": [
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:child_process",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "child_process",
+   "ejemplo": "Escritorio/code-worker.js:3",
+   "literal": "const { execFile } = require('child_process')",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 11,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:clsx",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "clsx",
+   "modulo": "clsx",
+   "ejemplo": "TradingBot/frontend/src/lib/utils.ts:1",
+   "literal": "import { type ClassValue, clsx } from \"clsx\"",
+   "prueba": "declarada: frontend/package.json:23 \"clsx\": \"^2.1.1\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:cmdk",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "cmdk",
+   "modulo": "cmdk",
+   "ejemplo": "analytics/analytics 2/frontend/src/components/CommandPalette.tsx:4",
+   "literal": "import { Command } from \"cmdk\"",
+   "prueba": "declarada: analytics 2/frontend/package.json:14 \"cmdk\": \"^1.1.1\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:cookie-parser",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "cookie-parser",
+   "modulo": "cookie-parser",
+   "ejemplo": "AsistenciaQR/src/app.js:3",
+   "literal": "import cookieParser from 'cookie-parser'",
+   "prueba": "declarada: package.json:20 \"cookie-parser\": \"^1.4.7\",",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR"
+   ]
+  },
+  {
+   "id": "js:cors",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "cors",
+   "modulo": "cors",
+   "ejemplo": "SIGNAL/serverv2.js:6",
+   "literal": "import cors from 'cors'",
+   "prueba": "instalada: node_modules/cors",
+   "usos": 0,
+   "proyectos": [
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:crypto",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "crypto",
+   "ejemplo": "Escritorio/cdp.js:6",
+   "literal": "const crypto = require('crypto')",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:docx",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "docx",
+   "modulo": "docx",
+   "ejemplo": "Finance/ajedrez_doc/build.js:2",
+   "literal": "const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, Header, Footer, Alignmen … r, PageBreak, TableOfContents, ExternalHyperlink, TabStopType, TabStopPosition } = require(\"docx\")",
+   "prueba": "declarada: ajedrez_doc/package.json:13 \"docx\": \"^9.7.1\"",
+   "usos": 0,
+   "proyectos": [
+    "Finance"
+   ]
+  },
+  {
+   "id": "js:dotenv",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "dotenv",
+   "modulo": "dotenv",
+   "ejemplo": "SIGNAL/dbv2/database.js:7",
+   "literal": "import dotenv from 'dotenv'",
+   "prueba": "declarada: package.json:6 \"dotenv\": \"^17.2.3\",",
+   "usos": 0,
+   "proyectos": [
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:drizzle-kit",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "drizzle-kit",
+   "modulo": "drizzle-kit",
+   "ejemplo": "JMGlam/drizzle.config.ts:1",
+   "literal": "import type { Config } from \"drizzle-kit\"",
+   "prueba": "declarada: package.json:49 \"drizzle-kit\": \"^0.30.1\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:drizzle-orm",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "drizzle-orm",
+   "modulo": "drizzle-orm",
+   "ejemplo": "JMGlam/db/index.ts:1",
+   "literal": "import { drizzle } from \"drizzle-orm/postgres-js\"",
+   "prueba": "declarada: package.json:28 \"drizzle-orm\": \"^0.38.2\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:electron",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Electron",
+   "modulo": "electron",
+   "ejemplo": "Escritorio/code-preload.js:1",
+   "literal": "const { contextBridge, ipcRenderer, webUtils } = require('electron')",
+   "prueba": "declarada: package.json:13 \"electron\": \"33.2.1\",",
+   "usos": 14,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:eslint",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "eslint",
+   "modulo": "eslint",
+   "ejemplo": "LOCKEDIN/ProjectStatus/projectstatus/eslint.config.mjs:1",
+   "literal": "import { defineConfig, globalIgnores } from \"eslint/config\"",
+   "prueba": "declarada: ProjectStatus/projectstatus/package.json:22 \"eslint\": \"^9\",",
+   "usos": 0,
+   "proyectos": [
+    "LOCKEDIN"
+   ]
+  },
+  {
+   "id": "js:eslint-config-next",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "eslint-config-next",
+   "modulo": "eslint-config-next",
+   "ejemplo": "LOCKEDIN/ProjectStatus/projectstatus/eslint.config.mjs:2",
+   "literal": "import nextVitals from \"eslint-config-next/core-web-vitals\"",
+   "prueba": "declarada: ProjectStatus/projectstatus/package.json:23 \"eslint-config-next\": \"16.0.1\",",
+   "usos": 0,
+   "proyectos": [
+    "LOCKEDIN"
+   ]
+  },
+  {
+   "id": "js:express",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Express",
+   "modulo": "express",
+   "ejemplo": "AsistenciaQR/src/app.js:4",
+   "literal": "import express from 'express'",
+   "prueba": "declarada: package.json:22 \"express\": \"^4.21.2\",",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:express-rate-limit",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "express-rate-limit",
+   "modulo": "express-rate-limit",
+   "ejemplo": "AsistenciaQR/src/app.js:5",
+   "literal": "import rateLimit from 'express-rate-limit'",
+   "prueba": "declarada: package.json:23 \"express-rate-limit\": \"^7.5.0\",",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR"
+   ]
+  },
+  {
+   "id": "js:fs",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "fs",
+   "ejemplo": "Escritorio/cdp.js:7",
+   "literal": "const fs = require('fs')",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "Finance",
+    "analytics",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:helmet",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "helmet",
+   "modulo": "helmet",
+   "ejemplo": "AsistenciaQR/src/app.js:6",
+   "literal": "import helmet from 'helmet'",
+   "prueba": "declarada: package.json:24 \"helmet\": \"^8.0.0\",",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:http",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "http",
+   "ejemplo": "Escritorio/cdp.js:5",
+   "literal": "const http = require('http')",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 1,
+   "proyectos": [
+    "Escritorio",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:jsonwebtoken",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "jsonwebtoken",
+   "modulo": "jsonwebtoken",
+   "ejemplo": "SIGNAL/api copy/controllers/authController.js:21",
+   "literal": "import jwt from \"jsonwebtoken\"",
+   "prueba": "declarada: package.json:9 \"jsonwebtoken\": \"^9.0.3\",",
+   "usos": 5,
+   "proyectos": [
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:lightweight-charts",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "lightweight-charts",
+   "modulo": "lightweight-charts",
+   "ejemplo": "TradingBot/frontend/src/components/DailyActivity.tsx:2",
+   "literal": "import { ColorType, createChart, LineStyle, type IChartApi, type ISeriesApi, type Time, } from \"lightweight-charts\"",
+   "prueba": "declarada: frontend/package.json:24 \"lightweight-charts\": \"^4.2.1\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:lucide-react",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "lucide-react",
+   "modulo": "lucide-react",
+   "ejemplo": "TradingBot/frontend/src/components/ActivityHeatmap.tsx:2",
+   "literal": "import { Flame, Info } from \"lucide-react\"",
+   "prueba": "declarada: frontend/package.json:25 \"lucide-react\": \"^0.460.0\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics",
+    "JMGlam",
+    "LOCKEDIN"
+   ]
+  },
+  {
+   "id": "js:mathjs",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "mathjs",
+   "modulo": "mathjs",
+   "ejemplo": "Stoic/client/themes/aritmetica.js:3",
+   "literal": "const math = require('mathjs')",
+   "prueba": "declarada: client/package.json:11 \"mathjs\": \"^15.1.1\",",
+   "usos": 0,
+   "proyectos": [
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:motion",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "motion",
+   "modulo": "motion",
+   "ejemplo": "JMGlam/components/hero.tsx:3",
+   "literal": "import { motion, useReducedMotion } from \"motion/react\"",
+   "prueba": "declarada: package.json:31 \"motion\": \"^11.15.0\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:mysql2",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "mysql2",
+   "modulo": "mysql2",
+   "ejemplo": "SIGNAL/db/database.js:10",
+   "literal": "import mysql from \"mysql2/promise\"",
+   "prueba": "declarada: package.json:10 \"mysql2\": \"^3.15.3\",",
+   "usos": 0,
+   "proyectos": [
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:next",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "next",
+   "modulo": "next",
+   "ejemplo": "JMGlam/app/layout.tsx:1",
+   "literal": "import type { Metadata, Viewport } from \"next\"",
+   "prueba": "declarada: package.json:32 \"next\": \"15.1.3\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam",
+    "LOCKEDIN"
+   ]
+  },
+  {
+   "id": "js:node-sqlite3-wasm",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "node-sqlite3-wasm",
+   "modulo": "node-sqlite3-wasm",
+   "ejemplo": "AsistenciaQR/src/db/index.js:2",
+   "literal": "import sqlite3 from 'node-sqlite3-wasm'",
+   "prueba": "declarada: package.json:26 \"node-sqlite3-wasm\": \"^0.8.30\",",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR"
+   ]
+  },
+  {
+   "id": "js:os",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "os",
+   "ejemplo": "Escritorio/code-worker.js:5",
+   "literal": "const os = require('os')",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:path",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "path",
+   "ejemplo": "Escritorio/cdp.js:8",
+   "literal": "const path = require('path')",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:postgres",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "postgres",
+   "modulo": "postgres",
+   "ejemplo": "JMGlam/db/index.ts:2",
+   "literal": "import postgres from \"postgres\"",
+   "prueba": "declarada: package.json:35 \"postgres\": \"^3.4.5\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:qrcode",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "qrcode",
+   "modulo": "qrcode",
+   "ejemplo": "AsistenciaQR/src/db/seed.js:4",
+   "literal": "import QRCode from 'qrcode'",
+   "prueba": "declarada: package.json:27 \"qrcode\": \"^1.5.4\",",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR"
+   ]
+  },
+  {
+   "id": "js:react",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "React",
+   "modulo": "react",
+   "ejemplo": "TradingBot/frontend/src/components/ActivityHeatmap.tsx:1",
+   "literal": "import { useMemo, type ReactNode } from \"react\"",
+   "prueba": "declarada: frontend/package.json:26 \"react\": \"^18.3.1\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics",
+    "JMGlam",
+    "LOCKEDIN"
+   ]
+  },
+  {
+   "id": "js:react-debounce-input",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "react-debounce-input",
+   "modulo": "react-debounce-input",
+   "ejemplo": "analytics/.web/utils/components/Debounceinput_debounceinput_27f1feef86d93709680afb0ae27ddde7.jsx:4",
+   "literal": "import DebounceInput from \"react-debounce-input\"",
+   "prueba": "declarada: .web/package.json:14 \"react-debounce-input\": \"3.3.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:react-dom",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "React",
+   "modulo": "react-dom",
+   "ejemplo": "TradingBot/frontend/src/main.tsx:2",
+   "literal": "import ReactDOM from \"react-dom/client\"",
+   "prueba": "declarada: frontend/package.json:27 \"react-dom\": \"^18.3.1\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:react-dropzone",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "react-dropzone",
+   "modulo": "react-dropzone",
+   "ejemplo": "analytics/.web/utils/components/Upload_comp_2c2a370307554888a63ae49f138fe57b.jsx:6",
+   "literal": "import {useDropzone} from \"react-dropzone\"",
+   "prueba": "declarada: .web/package.json:16 \"react-dropzone\": \"15.0.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:react-error-boundary",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "react-error-boundary",
+   "modulo": "react-error-boundary",
+   "ejemplo": "analytics/.web/app/root.jsx:3",
+   "literal": "import {ErrorBoundary} from \"react-error-boundary\"",
+   "prueba": "declarada: .web/package.json:17 \"react-error-boundary\": \"6.1.1\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:react-helmet",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "react-helmet",
+   "modulo": "react-helmet",
+   "ejemplo": "analytics/.web/app/routes/_index.jsx:3",
+   "literal": "import {Helmet} from \"react-helmet\"",
+   "prueba": "declarada: .web/package.json:18 \"react-helmet\": \"6.1.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:react-router",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "react-router",
+   "modulo": "react-router",
+   "ejemplo": "analytics/.web/.react-router/types/+server-build.d.ts:4",
+   "literal": "import { ServerBuild } from \"react-router\"",
+   "prueba": "declarada: .web/package.json:19 \"react-router\": \"7.15.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:react-router-dom",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "React Router",
+   "modulo": "react-router-dom",
+   "ejemplo": "analytics/analytics 2/frontend/src/App.tsx:2",
+   "literal": "import { Navigate, Route, Routes } from \"react-router-dom\"",
+   "prueba": "declarada: .web/package.json:20 \"react-router-dom\": \"7.15.0\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:readline",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "readline",
+   "ejemplo": "Escritorio/stats.js:6",
+   "literal": "const readline = require('readline')",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:recharts",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "recharts",
+   "modulo": "recharts",
+   "ejemplo": "analytics/analytics 2/frontend/src/pages/Graficos.tsx:3",
+   "literal": "import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, LabelList, } from \"recharts\"",
+   "prueba": "declarada: .web/package.json:21 \"recharts\": \"3.8.1\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:sharp",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "sharp",
+   "modulo": "sharp",
+   "ejemplo": "JMGlam/lib/utils/image-process.ts:1",
+   "literal": "import sharp from \"sharp\"",
+   "prueba": "declarada: package.json:38 \"sharp\": \"^0.33.5\",",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:socket.io-client",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "socket.io-client",
+   "modulo": "socket.io-client",
+   "ejemplo": "analytics/.web/utils/state.js:2",
+   "literal": "import io from \"socket.io-client\"",
+   "prueba": "declarada: .web/package.json:22 \"socket.io-client\": \"4.8.3\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:sonner",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "sonner",
+   "modulo": "sonner",
+   "ejemplo": "analytics/.web/utils/components/MemoizedToastProvider.jsx:4",
+   "literal": "import {Toaster,toast} from \"sonner\"",
+   "prueba": "declarada: .web/package.json:23 \"sonner\": \"2.0.7\",",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:tailwind-merge",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "tailwind-merge",
+   "modulo": "tailwind-merge",
+   "ejemplo": "TradingBot/frontend/src/lib/utils.ts:2",
+   "literal": "import { twMerge } from \"tailwind-merge\"",
+   "prueba": "declarada: frontend/package.json:28 \"tailwind-merge\": \"^2.5.4\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:tailwindcss",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "tailwindcss",
+   "modulo": "tailwindcss",
+   "ejemplo": "TradingBot/frontend/tailwind.config.ts:1",
+   "literal": "import type { Config } from \"tailwindcss\"",
+   "prueba": "declarada: frontend/package.json:38 \"tailwindcss\": \"^3.4.14\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "js:universal-cookie",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "universal-cookie",
+   "modulo": "universal-cookie",
+   "ejemplo": "analytics/.web/utils/state.js:5",
+   "literal": "import Cookies from \"universal-cookie\"",
+   "prueba": "declarada: .web/package.json:24 \"universal-cookie\": \"7.2.2\"",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:url",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "url",
+   "ejemplo": "AsistenciaQR/src/config.js:5",
+   "literal": "import { fileURLToPath } from 'node:url'",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR",
+    "analytics",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:util",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "util",
+   "ejemplo": "AsistenciaQR/src/lib/password.js:2",
+   "literal": "import { promisify } from 'node:util'",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR",
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:vite",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Vite",
+   "modulo": "vite",
+   "ejemplo": "TradingBot/frontend/vite.config.ts:1",
+   "literal": "import { defineConfig } from \"vite\"",
+   "prueba": "declarada: frontend/package.json:40 \"vite\": \"^5.4.10\"",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:write-excel-file",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "write-excel-file",
+   "modulo": "write-excel-file",
+   "ejemplo": "AsistenciaQR/src/routes/reportes.routes.js:2",
+   "literal": "import writeXlsxFile from 'write-excel-file/node'",
+   "prueba": "declarada: package.json:28 \"write-excel-file\": \"^4.1.1\"",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR"
+   ]
+  },
+  {
+   "id": "js:ws",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "ws",
+   "modulo": "ws",
+   "ejemplo": "Stoic/client/main.js:3",
+   "literal": "const WebSocket = require('ws')",
+   "prueba": "declarada: client/package.json:13 \"ws\": \"^8.13.0\"",
+   "usos": 1,
+   "proyectos": [
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:zlib",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Node",
+   "modulo": "zlib",
+   "ejemplo": "Escritorio/tools/make-icon.js:6",
+   "literal": "const zlib = require('zlib')",
+   "prueba": "plataforma: módulo incorporado de Node",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:zod",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "zod",
+   "modulo": "zod",
+   "ejemplo": "JMGlam/lib/env.ts:2",
+   "literal": "import { z } from \"zod\"",
+   "prueba": "declarada: package.json:40 \"zod\": \"^3.24.1\"",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:zustand",
+   "lenguaje": "JavaScript/TypeScript",
+   "libreria": "Zustand",
+   "modulo": "zustand",
+   "ejemplo": "TradingBot/frontend/src/store.ts:1",
+   "literal": "import { create } from \"zustand\"",
+   "prueba": "declarada: frontend/package.json:29 \"zustand\": \"^5.0.0\"",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "kt:android",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "Android",
+   "modulo": "android",
+   "ejemplo": "Finance/app/src/main/java/com/finance/MainActivity.kt:2",
+   "literal": "import android.os.Bundle",
+   "prueba": "plataforma: paquete de la plataforma",
+   "usos": 2,
+   "proyectos": [
+    "Finance",
+    "GymForce",
+    "LockedInPro",
+    "TuffAthlete",
+    "Tuff",
+    "PowerLifting"
+   ]
+  },
+  {
+   "id": "kt:androidx",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "AndroidX",
+   "modulo": "androidx",
+   "ejemplo": "Finance/app/src/androidTest/java/com/finance/ExampleInstrumentedTest.kt:2",
+   "literal": "import androidx.test.platform.app.InstrumentationRegistry",
+   "prueba": "plataforma: paquete de la plataforma",
+   "usos": 8,
+   "proyectos": [
+    "Finance",
+    "GymForce",
+    "LockedInPro",
+    "TuffAthlete",
+    "Tuff",
+    "PowerLifting"
+   ]
+  },
+  {
+   "id": "kt:androidx.compose",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "Compose",
+   "modulo": "androidx.compose",
+   "ejemplo": "Finance/app/src/main/java/com/finance/MainActivity.kt:7",
+   "literal": "import androidx.compose.foundation.isSystemInDarkTheme",
+   "prueba": "plataforma: paquete de la plataforma",
+   "usos": 84,
+   "proyectos": [
+    "Finance",
+    "GymForce",
+    "LockedInPro",
+    "TuffAthlete",
+    "Tuff",
+    "PowerLifting"
+   ]
+  },
+  {
+   "id": "kt:coil",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "Coil",
+   "modulo": "coil",
+   "ejemplo": "GymForce/app/src/main/java/com/gymforce/app/ui/components/AccountHeader.kt:57",
+   "literal": "import coil.compose.AsyncImage",
+   "prueba": "declarada: gradle/libs.versions.toml:62 coil-compose                     = { group = \"io.coil-kt\",             name = \"coil-compose\",            version.ref = \"coil\" }",
+   "usos": 0,
+   "proyectos": [
+    "GymForce"
+   ]
+  },
+  {
+   "id": "kt:io.github.jan",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "Supabase",
+   "modulo": "io.github.jan",
+   "ejemplo": "GymForce/app/src/main/java/com/gymforce/app/data/remote/SupabaseModule.kt:4",
+   "literal": "import io.github.jan.supabase.auth.Auth",
+   "prueba": "declarada: gradle/libs.versions.toml:53 supabase-bom                     = { group = \"io.github.jan-tennert.supabase\", name = \"bom\",          version.ref = \"supabase\" }",
+   "usos": 0,
+   "proyectos": [
+    "GymForce"
+   ]
+  },
+  {
+   "id": "kt:java",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "stdlib",
+   "modulo": "java",
+   "ejemplo": "Finance/app/src/main/java/com/finance/data/local/JsonDataManager.kt:7",
+   "literal": "import java.io.File",
+   "prueba": "plataforma: paquete de la plataforma",
+   "usos": 0,
+   "proyectos": [
+    "Finance",
+    "GymForce",
+    "LockedInPro",
+    "TuffAthlete",
+    "Tuff"
+   ]
+  },
+  {
+   "id": "kt:kotlin",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "stdlib",
+   "modulo": "kotlin",
+   "ejemplo": "Finance/app/src/main/java/com/finance/ui/screens/dashboard/DashboardScreen.kt:72",
+   "literal": "import kotlin.math.abs",
+   "prueba": "plataforma: paquete de la plataforma",
+   "usos": 1,
+   "proyectos": [
+    "Finance",
+    "GymForce",
+    "LockedInPro",
+    "Tuff"
+   ]
+  },
+  {
+   "id": "kt:kotlinx.collections",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "kotlinx.collections",
+   "modulo": "kotlinx.collections",
+   "ejemplo": "Tuff/app/src/main/java/com/tuff/powerlifting/ui/screens/planning/PlanningScreen.kt:121",
+   "literal": "import kotlinx.collections.immutable.ImmutableList",
+   "prueba": "plataforma: paquete de la plataforma",
+   "usos": 0,
+   "proyectos": [
+    "Tuff"
+   ]
+  },
+  {
+   "id": "kt:kotlinx.coroutines",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "Coroutines",
+   "modulo": "kotlinx.coroutines",
+   "ejemplo": "Finance/app/src/main/java/com/finance/ui/screens/dashboard/DashboardScreen.kt:10",
+   "literal": "import kotlinx.coroutines.launch",
+   "prueba": "plataforma: paquete de la plataforma",
+   "usos": 0,
+   "proyectos": [
+    "Finance",
+    "GymForce",
+    "LockedInPro",
+    "TuffAthlete",
+    "Tuff"
+   ]
+  },
+  {
+   "id": "kt:kotlinx.serialization",
+   "lenguaje": "Java/Kotlin",
+   "libreria": "kotlinx.serialization",
+   "modulo": "kotlinx.serialization",
+   "ejemplo": "Finance/app/src/main/java/com/finance/data/local/JsonDataManager.kt:5",
+   "literal": "import kotlinx.serialization.encodeToString",
+   "prueba": "plataforma: paquete de la plataforma",
+   "usos": 0,
+   "proyectos": [
+    "Finance",
+    "GymForce",
+    "TuffAthlete",
+    "Tuff"
+   ]
+  },
+  {
+   "id": "py:PIL",
+   "lenguaje": "Python",
+   "libreria": "Pillow",
+   "modulo": "PIL",
+   "ejemplo": "ChessLab/app.py:19",
+   "literal": "from PIL import ImageTk",
+   "prueba": "declarada: requirements.txt:10 pillow>=10.0",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:PyQt5",
+   "lenguaje": "Python",
+   "libreria": "Qt",
+   "modulo": "PyQt5",
+   "ejemplo": "NetMonitor/Optimizaciones/fast_models.py:9",
+   "literal": "from PyQt5.QtCore import Qt, QAbstractItemModel, QModelIndex",
+   "prueba": "instalada: importlib.metadata: PyQt5",
+   "usos": 2,
+   "proyectos": [
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:PySide6",
+   "lenguaje": "Python",
+   "libreria": "PySide6",
+   "modulo": "PySide6",
+   "ejemplo": "chimera/cli/commands.py:323",
+   "literal": "from PySide6.QtGui import QGuiApplication",
+   "prueba": "instalada: importlib.metadata: PySide6",
+   "usos": 3,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:__future__",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "__future__",
+   "ejemplo": "ChessLab/analysis/book.py:12",
+   "literal": "from __future__ import annotations",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "TradingBot",
+    "analytics",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:abc",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "abc",
+   "ejemplo": "chimera/cli/command.py:16",
+   "literal": "from abc import ABC, abstractmethod",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:aiosqlite",
+   "lenguaje": "Python",
+   "libreria": "aiosqlite",
+   "modulo": "aiosqlite",
+   "ejemplo": "analytics/analytics 2/backend/db.py:30",
+   "literal": "import aiosqlite",
+   "prueba": "declarada: requirements.txt:12 aiosqlite>=0.20",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:argparse",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "argparse",
+   "ejemplo": "ChessLab/chesslab.py:13",
+   "literal": "import argparse",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Cartas",
+    "TradingBot",
+    "NetMonitor",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:ast",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "ast",
+   "ejemplo": "chimera/commands/entrenar.py:16",
+   "literal": "import ast",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:asyncio",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "asyncio",
+   "ejemplo": "TradingBot/backend/app/etl/backtester.py:4",
+   "literal": "import asyncio",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:base64",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "base64",
+   "ejemplo": "chimera/db/exportar.py:10",
+   "literal": "import base64",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "analytics",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:bcrypt",
+   "lenguaje": "Python",
+   "libreria": "bcrypt",
+   "modulo": "bcrypt",
+   "ejemplo": "analytics/analytics 2/backend/security.py:23",
+   "literal": "import bcrypt",
+   "prueba": "instalada: importlib.metadata: bcrypt",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:bdb",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "bdb",
+   "ejemplo": "chimera/resources/depurador/chimera_depurar.py:22",
+   "literal": "import bdb",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:bisect",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "bisect",
+   "ejemplo": "chimera/commands/entrenar.py:25",
+   "literal": "from bisect import bisect_right",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "py:bs4",
+   "lenguaje": "Python",
+   "libreria": "beautifulsoup4",
+   "modulo": "bs4",
+   "ejemplo": "TradingBot/backend/app/etl/parser.py:11",
+   "literal": "from bs4 import BeautifulSoup",
+   "prueba": "declarada: backend/pyproject.toml:12 \"beautifulsoup4>=4.12\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:builtins",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "builtins",
+   "ejemplo": "chimera/commands/entrenar.py:17",
+   "literal": "import builtins",
+   "prueba": "stdlib: tipos incorporados de Python",
+   "usos": 63,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:chess",
+   "lenguaje": "Python",
+   "libreria": "python-chess",
+   "modulo": "chess",
+   "ejemplo": "ChessLab/analysis/book.py:16",
+   "literal": "import chess",
+   "prueba": "instalada: importlib.metadata: chess",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab"
+   ]
+  },
+  {
+   "id": "py:collections",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "collections",
+   "ejemplo": "chimera/apps.py:15",
+   "literal": "from collections import namedtuple",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "Cartas",
+    "TradingBot",
+    "NetMonitor",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:colorsys",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "colorsys",
+   "ejemplo": "chimera/pruebas/test_resaltado.py:19",
+   "literal": "import colorsys",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:concurrent",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "concurrent",
+   "ejemplo": "chimera/core/scan/pipeline.py:75",
+   "literal": "from concurrent.futures import ProcessPoolExecutor",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:contextlib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "contextlib",
+   "ejemplo": "chimera/cli/commands.py:15",
+   "literal": "from contextlib import contextmanager",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:csv",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "csv",
+   "ejemplo": "chimera/db/exportar.py:11",
+   "literal": "import csv",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:ctypes",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "ctypes",
+   "ejemplo": "ChessLab/build_exe.py:168",
+   "literal": "import ctypes",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "NetMonitor",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:cv2",
+   "lenguaje": "Python",
+   "libreria": "OpenCV",
+   "modulo": "cv2",
+   "ejemplo": "ChessLab/chesslab.py:524",
+   "literal": "import cv2, numpy                                          # noqa: PLC0415",
+   "prueba": "declarada: requirements.txt:7 opencv-python>=4.8",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:dataclasses",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "dataclasses",
+   "ejemplo": "ChessLab/analysis/openings.py:13",
+   "literal": "from dataclasses import dataclass",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "TradingBot",
+    "NetMonitor",
+    "analytics",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:datetime",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "datetime",
+   "ejemplo": "ChessLab/training/store.py:14",
+   "literal": "from datetime import datetime, timezone",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Cartas",
+    "TradingBot",
+    "NetMonitor",
+    "analytics",
+    "Dcmviewer",
+    "CRYPTOBOT"
+   ]
+  },
+  {
+   "id": "py:decimal",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "decimal",
+   "ejemplo": "chimera/db/dialectos.py:12",
+   "literal": "import decimal",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:difflib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "difflib",
+   "ejemplo": "chimera/cli/command.py:18",
+   "literal": "from difflib import get_close_matches",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:enum",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "enum",
+   "ejemplo": "ChessLab/analysis/types.py:11",
+   "literal": "from enum import Enum",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:fastapi",
+   "lenguaje": "Python",
+   "libreria": "FastAPI",
+   "modulo": "fastapi",
+   "ejemplo": "TradingBot/backend/app/main.py:3",
+   "literal": "from fastapi import FastAPI",
+   "prueba": "declarada: backend/pyproject.toml:6 \"fastapi>=0.115\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:flet",
+   "lenguaje": "Python",
+   "libreria": "Flet",
+   "modulo": "flet",
+   "ejemplo": "Cartas/app/ui.py:3",
+   "literal": "import flet as ft",
+   "prueba": "declarada: requirements.txt:1 flet>=0.28,<0.29",
+   "usos": 0,
+   "proyectos": [
+    "Cartas",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:fnmatch",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "fnmatch",
+   "ejemplo": "chimera/core/analysis/reglas.py:21",
+   "literal": "from fnmatch import fnmatchcase",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:functools",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "functools",
+   "ejemplo": "chimera/core/analysis/__init__.py:17",
+   "literal": "from functools import cached_property",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:gc",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "gc",
+   "ejemplo": "NetMonitor/ui/main_window.py:12",
+   "literal": "import gc",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:getpass",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "getpass",
+   "ejemplo": "chimera/entrega_rapida.py:38",
+   "literal": "import getpass",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:glob",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "glob",
+   "ejemplo": "chimera/ui/depuracion.py:25",
+   "literal": "import glob",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:hashlib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "hashlib",
+   "ejemplo": "chimera/commands/publicar.py:42",
+   "literal": "import hashlib",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "NetMonitor",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:hmac",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "hmac",
+   "ejemplo": "analytics/analytics 2/backend/security.py:16",
+   "literal": "import hmac",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:httpx",
+   "lenguaje": "Python",
+   "libreria": "httpx",
+   "modulo": "httpx",
+   "ejemplo": "TradingBot/backend/app/etl/binance.py:21",
+   "literal": "import httpx",
+   "prueba": "declarada: backend/pyproject.toml:14 \"httpx>=0.27\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:imageio",
+   "lenguaje": "Python",
+   "libreria": "imageio",
+   "modulo": "imageio",
+   "ejemplo": "Dcmviewer/exportar.py:60",
+   "literal": "import imageio.v2 as imageio",
+   "prueba": "declarada: requirements.txt:9 imageio>=2.34",
+   "usos": 0,
+   "proyectos": [
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:imageio_ffmpeg",
+   "lenguaje": "Python",
+   "libreria": "imageio-ffmpeg",
+   "modulo": "imageio_ffmpeg",
+   "ejemplo": "chimera/packaging/identidad/portada.py:41",
+   "literal": "import imageio_ffmpeg",
+   "prueba": "instalada: importlib.metadata: imageio-ffmpeg",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:importlib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "importlib",
+   "ejemplo": "TradingTuff/entregas/i18n_trabajo/gen.py:35",
+   "literal": "import importlib.util",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "TradingTuff",
+    "chimera",
+    "analytics",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:inspect",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "inspect",
+   "ejemplo": "ChessLab/tools/test_ui.py:67",
+   "literal": "import inspect",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab"
+   ]
+  },
+  {
+   "id": "py:io",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "io",
+   "ejemplo": "chimera/db/exportar.py:12",
+   "literal": "import io",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "analytics",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:ipaddress",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "ipaddress",
+   "ejemplo": "Cartas/tests/test_internet.py:1",
+   "literal": "import ipaddress",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "Cartas"
+   ]
+  },
+  {
+   "id": "py:jose",
+   "lenguaje": "Python",
+   "libreria": "python-jose",
+   "modulo": "jose",
+   "ejemplo": "analytics/analytics 2/backend/audit.py:31",
+   "literal": "from jose import jwt as _jwt, JWTError",
+   "prueba": "declarada: requirements.txt:14 python-jose[cryptography]>=3.3",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:json",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "json",
+   "ejemplo": "TradingTuff/entregas/i18n_trabajo/gen.py:7",
+   "literal": "import json, os, re, glob, sys, collections",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "TradingTuff",
+    "ChessLab",
+    "chimera",
+    "Cartas",
+    "NetMonitor",
+    "analytics",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:jsonschema",
+   "lenguaje": "Python",
+   "libreria": "jsonschema",
+   "modulo": "jsonschema",
+   "ejemplo": "chimera/pruebas/test_informe_html.py:193",
+   "literal": "import jsonschema",
+   "prueba": "instalada: importlib.metadata: jsonschema",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:linecache",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "linecache",
+   "ejemplo": "chimera/resources/depurador/chimera_depurar.py:26",
+   "literal": "import linecache",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:logging",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "logging",
+   "ejemplo": "analytics/analytics 2/backend/main.py:20",
+   "literal": "import logging",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:math",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "math",
+   "ejemplo": "ChessLab/analysis/winprob.py:11",
+   "literal": "import math",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:matplotlib",
+   "lenguaje": "Python",
+   "libreria": "matplotlib",
+   "modulo": "matplotlib",
+   "ejemplo": "CRYPTOBOT/ui.py:13",
+   "literal": "import matplotlib",
+   "prueba": "instalada: importlib.metadata: matplotlib",
+   "usos": 0,
+   "proyectos": [
+    "CRYPTOBOT"
+   ]
+  },
+  {
+   "id": "py:mss",
+   "lenguaje": "Python",
+   "libreria": "mss",
+   "modulo": "mss",
+   "ejemplo": "ChessLab/chesslab.py:531",
+   "literal": "import mss                                                  # noqa: PLC0415",
+   "prueba": "declarada: requirements.txt:9 mss>=9.0",
+   "usos": 2,
+   "proyectos": [
+    "ChessLab"
+   ]
+  },
+  {
+   "id": "py:msvcrt",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "msvcrt",
+   "ejemplo": "chimera/commands/publicar.py:366",
+   "literal": "import msvcrt",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:multiprocessing",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "multiprocessing",
+   "ejemplo": "chimera/chimera.py:48",
+   "literal": "import multiprocessing",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:numpy",
+   "lenguaje": "Python",
+   "libreria": "NumPy",
+   "modulo": "numpy",
+   "ejemplo": "ChessLab/tools/learn.py:25",
+   "literal": "import numpy as np",
+   "prueba": "declarada: requirements.txt:8 numpy>=1.24",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Dcmviewer",
+    "CRYPTOBOT"
+   ]
+  },
+  {
+   "id": "py:orjson",
+   "lenguaje": "Python",
+   "libreria": "orjson",
+   "modulo": "orjson",
+   "ejemplo": "analytics/analytics 2/backend/routers/bundle.py:28",
+   "literal": "import orjson",
+   "prueba": "declarada: requirements.txt:7 orjson>=3.10",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:os",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "os",
+   "ejemplo": "ChessLab/analysis/engine.py:9",
+   "literal": "import os",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Cartas",
+    "NetMonitor",
+    "analytics",
+    "Dcmviewer",
+    "CRYPTOBOT",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:pandas",
+   "lenguaje": "Python",
+   "libreria": "pandas",
+   "modulo": "pandas",
+   "ejemplo": "CRYPTOBOT/market.py:2",
+   "literal": "import pandas as pd",
+   "prueba": "instalada: importlib.metadata: pandas",
+   "usos": 0,
+   "proyectos": [
+    "CRYPTOBOT"
+   ]
+  },
+  {
+   "id": "py:pathlib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "pathlib",
+   "ejemplo": "ChessLab/analysis/book.py:14",
+   "literal": "from pathlib import Path",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 3,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Cartas",
+    "TradingBot",
+    "analytics",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:pickle",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "pickle",
+   "ejemplo": "chimera/core/analysis/explorar.py:12",
+   "literal": "import pickle",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:platform",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "platform",
+   "ejemplo": "Dcmviewer/entorno.py:7",
+   "literal": "import platform",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:posixpath",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "posixpath",
+   "ejemplo": "chimera/core/analysis/flujo.py:30",
+   "literal": "from posixpath import dirname, normpath",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:psutil",
+   "lenguaje": "Python",
+   "libreria": "psutil",
+   "modulo": "psutil",
+   "ejemplo": "NetMonitor/core.py:10",
+   "literal": "import psutil",
+   "prueba": "instalada: importlib.metadata: psutil",
+   "usos": 0,
+   "proyectos": [
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:psycopg",
+   "lenguaje": "Python",
+   "libreria": "psycopg",
+   "modulo": "psycopg",
+   "ejemplo": "chimera/db/motores/postgres.py:37",
+   "literal": "import psycopg",
+   "prueba": "instalada: importlib.metadata: psycopg",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:pydantic",
+   "lenguaje": "Python",
+   "libreria": "Pydantic",
+   "modulo": "pydantic",
+   "ejemplo": "TradingBot/backend/app/schemas.py:1",
+   "literal": "from pydantic import BaseModel, ConfigDict",
+   "prueba": "declarada: backend/pyproject.toml:10 \"pydantic>=2.9\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:pydantic_settings",
+   "lenguaje": "Python",
+   "libreria": "pydantic-settings",
+   "modulo": "pydantic_settings",
+   "ejemplo": "TradingBot/backend/app/config.py:2",
+   "literal": "from pydantic_settings import BaseSettings, SettingsConfigDict",
+   "prueba": "declarada: backend/pyproject.toml:11 \"pydantic-settings>=2.6\",",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "py:pydicom",
+   "lenguaje": "Python",
+   "libreria": "pydicom",
+   "modulo": "pydicom",
+   "ejemplo": "Dcmviewer/dicomio.py:14",
+   "literal": "import pydicom",
+   "prueba": "declarada: requirements.txt:2 pydicom>=3.0",
+   "usos": 0,
+   "proyectos": [
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:pymysql",
+   "lenguaje": "Python",
+   "libreria": "PyMySQL",
+   "modulo": "pymysql",
+   "ejemplo": "chimera/db/importar.py:152",
+   "literal": "import pymysql",
+   "prueba": "instalada: importlib.metadata: PyMySQL",
+   "usos": 1,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:pywinstyles",
+   "lenguaje": "Python",
+   "libreria": "pywinstyles",
+   "modulo": "pywinstyles",
+   "ejemplo": "convertidormp3/convertidor.py:78",
+   "literal": "import pywinstyles                    # noqa: E402  (efectos Win11, opcional)",
+   "prueba": "declarada: requirements.txt:5 pywinstyles>=1.8",
+   "usos": 0,
+   "proyectos": [
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:queue",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "queue",
+   "ejemplo": "ChessLab/app.py:13",
+   "literal": "import queue",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "NetMonitor",
+    "CRYPTOBOT",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:random",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "random",
+   "ejemplo": "chimera/pruebas/test_historia.py:11",
+   "literal": "import random",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "Cartas",
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "py:re",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "re",
+   "ejemplo": "TradingTuff/entregas/i18n_trabajo/grpkey.py:2",
+   "literal": "import re",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 148,
+   "proyectos": [
+    "TradingTuff",
+    "ChessLab",
+    "chimera",
+    "TradingBot",
+    "analytics",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:reflex",
+   "lenguaje": "Python",
+   "libreria": "reflex",
+   "modulo": "reflex",
+   "ejemplo": "analytics/analytics/admin/pages.py:4",
+   "literal": "import reflex as rx",
+   "prueba": "declarada: requirements.txt:5 reflex==0.9.3",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:reflex_base",
+   "lenguaje": "Python",
+   "libreria": "reflex-base",
+   "modulo": "reflex_base",
+   "ejemplo": "analytics/rxconfig.py:20",
+   "literal": "from reflex_base.plugins.sitemap import SitemapPlugin",
+   "prueba": "instalada: importlib.metadata: reflex-base",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:reportlab",
+   "lenguaje": "Python",
+   "libreria": "reportlab",
+   "modulo": "reportlab",
+   "ejemplo": "Finance/gen_report.py:2",
+   "literal": "from reportlab.lib.pagesizes import A4",
+   "prueba": "instalada: importlib.metadata: reportlab",
+   "usos": 0,
+   "proyectos": [
+    "Finance",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:reprlib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "reprlib",
+   "ejemplo": "chimera/resources/depurador/chimera_depurar.py:30",
+   "literal": "import reprlib",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:requests",
+   "lenguaje": "Python",
+   "libreria": "requests",
+   "modulo": "requests",
+   "ejemplo": "analytics/analytics/context_detect.py:211",
+   "literal": "import requests",
+   "prueba": "declarada: requirements.txt:1 requests>=2.31",
+   "usos": 0,
+   "proyectos": [
+    "analytics",
+    "CRYPTOBOT"
+   ]
+  },
+  {
+   "id": "py:secrets",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "secrets",
+   "ejemplo": "chimera/db/servidor_propio.py:17",
+   "literal": "import secrets",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:select",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "select",
+   "ejemplo": "chimera/commands/publicar.py:368",
+   "literal": "import select",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:shiboken6",
+   "lenguaje": "Python",
+   "libreria": "PySide6",
+   "modulo": "shiboken6",
+   "ejemplo": "chimera/ui/app.py:21",
+   "literal": "import shiboken6",
+   "prueba": "instalada: importlib.metadata: shiboken6",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:shutil",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "shutil",
+   "ejemplo": "ChessLab/analysis/engine.py:10",
+   "literal": "import shutil",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:signal",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "signal",
+   "ejemplo": "NetMonitor/main.py:26",
+   "literal": "import signal",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:socket",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "socket",
+   "ejemplo": "chimera/db/servidor_propio.py:19",
+   "literal": "import socket",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 4,
+   "proyectos": [
+    "chimera",
+    "Cartas"
+   ]
+  },
+  {
+   "id": "py:sqlalchemy",
+   "lenguaje": "Python",
+   "libreria": "SQLAlchemy",
+   "modulo": "sqlalchemy",
+   "ejemplo": "TradingBot/backend/app/db.py:3",
+   "literal": "from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine",
+   "prueba": "declarada: backend/pyproject.toml:8 \"sqlalchemy[asyncio]>=2.0.36\",",
+   "usos": 13,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:sqlite3",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "sqlite3",
+   "ejemplo": "ChessLab/training/store.py:12",
+   "literal": "import sqlite3",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "TradingBot",
+    "analytics",
+    "CRYPTOBOT"
+   ]
+  },
+  {
+   "id": "py:static_ffmpeg",
+   "lenguaje": "Python",
+   "libreria": "static_ffmpeg",
+   "modulo": "static_ffmpeg",
+   "ejemplo": "convertidormp3/convertidor.py:72",
+   "literal": "import static_ffmpeg                      # noqa: E402",
+   "prueba": "declarada: requirements.txt:2 static-ffmpeg>=2.5",
+   "usos": 0,
+   "proyectos": [
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:statistics",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "statistics",
+   "ejemplo": "analytics/analytics/state.py:5",
+   "literal": "from statistics import mean",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:string",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "string",
+   "ejemplo": "chimera/db/servidor_propio.py:20",
+   "literal": "import string",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:struct",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "struct",
+   "ejemplo": "chimera/ui/vigia_carpeta.py:13",
+   "literal": "import struct",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:subprocess",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "subprocess",
+   "ejemplo": "ChessLab/build_exe.py:17",
+   "literal": "import subprocess",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "NetMonitor",
+    "analytics",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:sys",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "sys",
+   "ejemplo": "ChessLab/analysis/engine.py:11",
+   "literal": "import sys",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Cartas",
+    "NetMonitor",
+    "analytics",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:tarfile",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "tarfile",
+   "ejemplo": "chimera/core/tiempo.py:17",
+   "literal": "import tarfile",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:tempfile",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "tempfile",
+   "ejemplo": "ChessLab/build_exe.py:101",
+   "literal": "import tempfile",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 3,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:threading",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "threading",
+   "ejemplo": "ChessLab/app.py:15",
+   "literal": "import threading",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Cartas",
+    "NetMonitor",
+    "Dcmviewer",
+    "CRYPTOBOT",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:time",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "time",
+   "ejemplo": "ChessLab/app.py:16",
+   "literal": "import time",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "Cartas",
+    "TradingBot",
+    "NetMonitor",
+    "analytics",
+    "Dcmviewer",
+    "CRYPTOBOT",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:tkinter",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "tkinter",
+   "ejemplo": "ChessLab/app.py:17",
+   "literal": "import tkinter as tk",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 1,
+   "proyectos": [
+    "ChessLab",
+    "CRYPTOBOT",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:tomllib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "tomllib",
+   "ejemplo": "chimera/core/analysis/flujo.py:2511",
+   "literal": "import tomllib",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:traceback",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "traceback",
+   "ejemplo": "ChessLab/app.py:1574",
+   "literal": "import traceback                                       # noqa: PLC0415",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "NetMonitor",
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:types",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "types",
+   "ejemplo": "chimera/pruebas/test_code_sesion.py:16",
+   "literal": "from types import SimpleNamespace",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "Cartas"
+   ]
+  },
+  {
+   "id": "py:typing",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "typing",
+   "ejemplo": "ChessLab/analysis/review.py:5",
+   "literal": "from typing import Callable, Iterable",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "ChessLab",
+    "chimera",
+    "TradingBot",
+    "NetMonitor",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:unicodedata",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "unicodedata",
+   "ejemplo": "chimera/render/flujo.py:11",
+   "literal": "import unicodedata",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:unittest",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "unittest",
+   "ejemplo": "chimera/cli/commands.py:686",
+   "literal": "import unittest",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "Cartas"
+   ]
+  },
+  {
+   "id": "py:urllib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "urllib",
+   "ejemplo": "chimera/db/servidor_propio.py:24",
+   "literal": "import urllib.parse",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 5,
+   "proyectos": [
+    "chimera",
+    "analytics",
+    "Dcmviewer",
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:uuid",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "uuid",
+   "ejemplo": "chimera/db/conexiones.py:15",
+   "literal": "import uuid",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:warnings",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "warnings",
+   "ejemplo": "analytics/analytics/storage/__init__.py:22",
+   "literal": "import warnings",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:weakref",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "weakref",
+   "ejemplo": "chimera/ui/explorar.py:12",
+   "literal": "import weakref",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera",
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:winpty",
+   "lenguaje": "Python",
+   "libreria": "pywinpty",
+   "modulo": "winpty",
+   "ejemplo": "chimera/pruebas/test_r.py:229",
+   "literal": "import winpty",
+   "prueba": "instalada: importlib.metadata: pywinpty",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:winreg",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "winreg",
+   "ejemplo": "chimera/ui/depuracion.py:74",
+   "literal": "import winreg",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:xml",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "xml",
+   "ejemplo": "Dcmviewer/dicomio.py:8",
+   "literal": "import xml.etree.ElementTree as ET",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "Dcmviewer"
+   ]
+  },
+  {
+   "id": "py:yt_dlp",
+   "lenguaje": "Python",
+   "libreria": "yt-dlp",
+   "modulo": "yt_dlp",
+   "ejemplo": "convertidormp3/convertidor.py:74",
+   "literal": "from yt_dlp import YoutubeDL              # noqa: E402",
+   "prueba": "declarada: requirements.txt:1 yt-dlp>=2025.1.1",
+   "usos": 0,
+   "proyectos": [
+    "convertidormp3"
+   ]
+  },
+  {
+   "id": "py:zipfile",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "zipfile",
+   "ejemplo": "chimera/db/servidor_propio.py:26",
+   "literal": "import zipfile",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 1,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:zlib",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "zlib",
+   "ejemplo": "chimera/core/analysis/explorar.py:15",
+   "literal": "import zlib",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:zoneinfo",
+   "lenguaje": "Python",
+   "libreria": "stdlib",
+   "modulo": "zoneinfo",
+   "ejemplo": "chimera/render/charts.py:790",
+   "literal": "from zoneinfo import ZoneInfo",
+   "prueba": "stdlib: sys.stdlib_module_names",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  }
+ ],
+ "globales": [
+  {
+   "id": "js:global:AbortController",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "AbortController",
+   "libreria": "JavaScript",
+   "ejemplo": "analytics/.web/utils/helpers/upload.js:74",
+   "literal": "const controller = new AbortController();",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:global:Array",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Array",
+   "libreria": "JavaScript",
+   "ejemplo": "chimera/ui/qml/components/TerminalCore.js:88",
+   "literal": "var row = new Array(this.cols);",
+   "usos": 18,
+   "proyectos": [
+    "chimera",
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:BigInt",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "BigInt",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/cdp.js:83",
+   "literal": "else { head = Buffer.alloc(10); head[0] = 0x80 | op; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(len), 2); }",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio"
+   ]
+  },
+  {
+   "id": "js:global:Blob",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Blob",
+   "libreria": "JavaScript",
+   "ejemplo": "analytics/analytics 2/frontend/src/components/modals/SettingsModal.tsx:176",
+   "literal": "const blob = new Blob([JSON.stringify(data, null, 2)], {",
+   "usos": 0,
+   "proyectos": [
+    "analytics",
+    "JMGlam",
+    "LOCKEDIN"
+   ]
+  },
+  {
+   "id": "js:global:Buffer",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Buffer",
+   "libreria": "Node",
+   "ejemplo": "Escritorio/cdp.js:36",
+   "literal": "this.buf = Buffer.alloc(0);",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:global:Date",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Date",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/code-worker.js:162",
+   "literal": "lastMsgAt = Date.now();",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "LOCKEDIN",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:Error",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Error",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/cdp.js:26",
+   "literal": "req.on('response', r => { r.resume(); reject(new Error('HTTP ' + r.statusCode)); });",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:FileReader",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "FileReader",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/ui/code.js:1850",
+   "literal": "const toB64 = blob => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "analytics",
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:global:FormData",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "FormData",
+   "libreria": "JavaScript",
+   "ejemplo": "analytics/.web/utils/components/Form_form_0f37bf1bee4e2ab94f4ff93185a93165.jsx:18",
+   "literal": "const form_data = {...Object.fromEntries(new FormData($form).entries()), ...({  })};",
+   "usos": 0,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:global:Intl",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Intl",
+   "libreria": "JavaScript",
+   "ejemplo": "AsistenciaQR/src/lib/time.js:4",
+   "literal": "new Intl.DateTimeFormat('es-CO', { timeZone: config.timezone, ...options })",
+   "usos": 0,
+   "proyectos": [
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:global:JSON",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "JSON",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/cdp.js:70",
+   "literal": "try { m = JSON.parse(text); } catch { return; }",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "GymForce",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:Map",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Map",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/cdp.js:38",
+   "literal": "this.waiting = new Map();",
+   "usos": 2,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:Math",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Math",
+   "libreria": "JavaScript",
+   "ejemplo": "chimera/ui/qml/components/TerminalCore.js:32",
+   "literal": "return rgb(steps[Math.floor(n / 36) % 6], steps[Math.floor(n / 6) % 6], steps[n % 6]);",
+   "usos": 80,
+   "proyectos": [
+    "chimera",
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "LOCKEDIN",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:Number",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Number",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/cdp.js:55",
+   "literal": "else if (len === 127) { if (this.buf.length < 10) return; len = Number(this.buf.readBigUInt64BE(2)); off = 10; }",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:Object",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Object",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/code-worker.js:253",
+   "literal": "for (const mu of Object.values(r.modelUsage || {})) {",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "LOCKEDIN",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:Promise",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Promise",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/cdp.js:19",
+   "literal": "return new Promise((resolve, reject) => {",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:RegExp",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "RegExp",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/stats.js:12",
+   "literal": "const RE_NUM = name => new RegExp(`\"${name}\":(\\\\d+)`);",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:Set",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Set",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/main.js:36",
+   "literal": "const preparedPartitions = new Set();",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:String",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "String",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/code-worker.js:38",
+   "literal": "return (policy?.deny || []).map(x => String(x).replace(/[()]/g, '').trim()).filter(Boolean)",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "GymForce",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:Symbol",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "Symbol",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/code-worker.js:54",
+   "literal": "[Symbol.asyncIterator]() {",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "analytics"
+   ]
+  },
+  {
+   "id": "js:global:TextDecoder",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "TextDecoder",
+   "libreria": "JavaScript",
+   "ejemplo": "SIGNAL/client/router/secureRoutes.js:139",
+   "literal": "const decoder = new TextDecoder();",
+   "usos": 0,
+   "proyectos": [
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:TextEncoder",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "TextEncoder",
+   "libreria": "JavaScript",
+   "ejemplo": "SIGNAL/client/router/secureRoutes.js:76",
+   "literal": "const encoder = new TextEncoder();",
+   "usos": 0,
+   "proyectos": [
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:URL",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "URL",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/cdp.js:20",
+   "literal": "const u = new URL(wsUrl);",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "LOCKEDIN",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:URLSearchParams",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "URLSearchParams",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/ui/code.js:58",
+   "literal": "const TASKS_MODE = new URLSearchParams(location.search).get('mode') === 'tasks';",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:WebSocket",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "WebSocket",
+   "libreria": "DOM",
+   "ejemplo": "analytics/.web/app/routes/_index.jsx:347",
+   "literal": "jsx(Fragment,{},jsx(Fragment,{},jsx(\"style\",{suppressHydrationWarning:true},\"\\n:root { color-schem … e\",{},\"Analytics \\u00b7 Inventario CRM\"),jsx(\"meta\",{content:\"favicon.ico\",property:\"og:image\"},))",
+   "usos": 0,
+   "proyectos": [
+    "analytics",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:alert",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "alert",
+   "libreria": "DOM",
+   "ejemplo": "JMGlam/_legacy/script.js:731",
+   "literal": "alert('No se pudo importar: ' + err.message);",
+   "usos": 0,
+   "proyectos": [
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:clearInterval",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "clearInterval",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/code-worker.js:305",
+   "literal": "clearInterval(loginPoll);",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "analytics",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:clearTimeout",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "clearTimeout",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/code-worker.js:83",
+   "literal": "clearTimeout(watch);",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:confirm",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "confirm",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/ui/code.js:374",
+   "literal": "if (!confirm('¿Devolver estos archivos a como estaban antes de este mensaje?')) return;",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "JMGlam"
+   ]
+  },
+  {
+   "id": "js:global:console",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "console",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/tools/make-icon.js:80",
+   "literal": "console.log('iconos generados');",
+   "usos": 198,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "Finance",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:document",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "document",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/main.js:245",
+   "literal": "`document.body.dataset.state=${JSON.stringify(st)};`",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "LOCKEDIN",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:fetch",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "fetch",
+   "libreria": "JavaScript",
+   "ejemplo": "TradingBot/frontend/src/api/client.ts:64",
+   "literal": "const r = await fetch(`${BASE}${path}`, {",
+   "usos": 0,
+   "proyectos": [
+    "TradingBot",
+    "AsistenciaQR",
+    "analytics",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:history",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "history",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/main.js:248",
+   "literal": "+ `history.replaceState(null,'',location.pathname);`,",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio"
+   ]
+  },
+  {
+   "id": "js:global:localStorage",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "localStorage",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/ui/code.js:75",
+   "literal": "try { ui = { ...UI_DEFAULTS, ...JSON.parse(localStorage.getItem('cm.ui') || '{}') }; } catch { /* sin almacenamiento */ }",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "analytics",
+    "JMGlam",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:location",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "location",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/main.js:248",
+   "literal": "+ `history.replaceState(null,'',location.pathname);`,",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:module",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "module",
+   "libreria": "Node",
+   "ejemplo": "Escritorio/cdp.js:102",
+   "literal": "module.exports = { devtoolsUrl, connect };",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:navigator",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "navigator",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/ui/code.js:245",
+   "literal": "b.onclick = () => { navigator.clipboard.writeText(pre.querySelector('code')?.innerText || pre.innerText); b.textContent = 'Copiado'; setTimeout(() => { b.textContent = 'Copiar'; }, 1200); };",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:process",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "process",
+   "libreria": "Node",
+   "ejemplo": "Escritorio/code-worker.js:8",
+   "literal": "const port = process.parentPort;",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:requestAnimationFrame",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "requestAnimationFrame",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/ui/code.js:225",
+   "literal": "scroller.addEventListener('wheel', e => { if (e.deltaY < 0) setFollow(false); else requestAnimationFrame(userScrolled); }, { passive: true });",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:require",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "require",
+   "libreria": "Node",
+   "ejemplo": "Escritorio/cdp.js:5",
+   "literal": "const http = require('http');",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "Finance",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:sessionStorage",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "sessionStorage",
+   "libreria": "DOM",
+   "ejemplo": "analytics/.web/utils/state.js:267",
+   "literal": "sessionStorage.clear();",
+   "usos": 1,
+   "proyectos": [
+    "analytics",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:global:setInterval",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "setInterval",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/code-worker.js:300",
+   "literal": "loginPoll = setInterval(() => {",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:setTimeout",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "setTimeout",
+   "libreria": "JavaScript",
+   "ejemplo": "Escritorio/cdp.js:95",
+   "literal": "setTimeout(() => { if (this.waiting.delete(id)) ko(new Error('sin respuesta')); }, 8000);",
+   "usos": 0,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:global:window",
+   "lenguaje": "JavaScript/TypeScript",
+   "nombre": "window",
+   "libreria": "DOM",
+   "ejemplo": "Escritorio/ui/code.js:66",
+   "literal": "const send = m => window.code.send(m);",
+   "usos": 5,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "analytics",
+    "JMGlam",
+    "SIGNAL",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "qml:global:JSON",
+   "lenguaje": "QML",
+   "nombre": "JSON",
+   "libreria": "JavaScript",
+   "ejemplo": "chimera/ui/qml/RApp.qml:106",
+   "literal": "if (JSON.stringify(e.graficas || []) !== JSON.stringify(rApp.graficas)) rApp.graficas = e.graficas || [];",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "qml:global:Math",
+   "lenguaje": "QML",
+   "nombre": "Math",
+   "libreria": "JavaScript",
+   "ejemplo": "chimera/ui/qml/DbApp.qml:156",
+   "literal": "dbApp.actual = dbApp.actual > indice ? dbApp.actual - 1 : Math.min(dbApp.actual, copia.length - 1);",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "qml:global:Qt",
+   "lenguaje": "QML",
+   "nombre": "Qt",
+   "libreria": "Qt",
+   "ejemplo": "chimera/ui/qml/DbApp.qml:513",
+   "literal": "Qt.quit();",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "qml:global:console",
+   "lenguaje": "QML",
+   "nombre": "console",
+   "libreria": "JavaScript",
+   "ejemplo": "chimera/ui/qml/components/Perezoso.qml:29",
+   "literal": "console.warn(\"Perezoso: \" + perezoso.archivo + \": \" + perezoso._componente.errorString());",
+   "usos": 0,
+   "proyectos": [
+    "chimera"
+   ]
+  }
+ ],
+ "puentes": [
+  {
+   "id": "py:senal_slot",
+   "lenguaje": "Python",
+   "tipo": "senal_slot",
+   "regex": "(?<![\\w.])(?:self\\.)?\\w+(?:\\.\\w+)*\\.\\w+\\.connect\\(\\s*(?P<destino>(?:self\\.)?[A-Za-z_][\\w.]*)\\s*[,)]",
+   "ejemplo": "chimera/pruebas/_ventanas.py:271",
+   "literal": "v.bridge.notice.connect(avisos_bridge.append)",
+   "usos": 88,
+   "proyectos": [
+    "chimera",
+    "Cartas",
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:senal",
+   "lenguaje": "Python",
+   "tipo": "senal",
+   "regex": "^\\s*(?P<destino>\\w+)\\s*=\\s*(?:QtCore\\.)?(?:Signal|pyqtSignal)\\(",
+   "ejemplo": "chimera/ui/app.py:137",
+   "literal": "messageReceived = Signal(\"QVariantMap\")",
+   "usos": 129,
+   "proyectos": [
+    "chimera",
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:ranura",
+   "lenguaje": "Python",
+   "tipo": "ranura",
+   "regex": "^\\s*@(?P<destino>(?:QtCore\\.)?(?:Slot|pyqtSlot)\\([^)]*\\))",
+   "ejemplo": "chimera/ui/app.py:150",
+   "literal": "@Slot(str, \"QVariantMap\", result=bool)",
+   "usos": 490,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:emision",
+   "lenguaje": "Python",
+   "tipo": "emision",
+   "regex": "(?P<destino>(?:self\\.)?\\w+(?:\\.\\w+)*)\\.emit\\(",
+   "ejemplo": "chimera/pruebas/_ventanas.py:221",
+   "literal": "v.hub.messageReceived.emit({\"cmd\": \"abrirRuta\", \"path\": f\"{demo}/paquete/util.py\"})",
+   "usos": 255,
+   "proyectos": [
+    "chimera",
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:contexto_qml",
+   "lenguaje": "Python",
+   "tipo": "contexto_qml",
+   "regex": "setContextProperty\\(\\s*[\\\"'](?P<destino>\\w+)[\\\"']",
+   "ejemplo": "chimera/ui/app.py:241",
+   "literal": "contexto.setContextProperty(\"app\", bridge)",
+   "usos": 20,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:modulo_qml",
+   "lenguaje": "Python",
+   "tipo": "tipo_qml",
+   "regex": "^\\s*QML_IMPORT_NAME\\s*=\\s*[\\\"'](?P<destino>[^\\\"']+)",
+   "ejemplo": "chimera/ui/db_grafica.py:21",
+   "literal": "QML_IMPORT_NAME = \"chimera\"",
+   "usos": 9,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:propiedad_qml",
+   "lenguaje": "Python",
+   "tipo": "propiedad_qml",
+   "regex": "^\\s*(?P<destino>\\w+)\\s*=\\s*(?:QtCore\\.)?(?:Property|pyqtProperty)\\(",
+   "ejemplo": "chimera/ui/app.py:147",
+   "literal": "role = Property(str, lambda self: \"code\", constant=True)",
+   "usos": 160,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:ruta_http",
+   "lenguaje": "Python",
+   "tipo": "ruta_http",
+   "regex": "^\\s*@\\w+\\.(?P<metodo>get|post|put|delete|patch|websocket)\\(\\s*f?[\\\"'](?P<destino>[^\\\"']*)[\\\"']",
+   "ejemplo": "TradingBot/backend/app/main.py:33",
+   "literal": "@app.get(\"/health\")",
+   "usos": 39,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:prefijo_http",
+   "lenguaje": "Python",
+   "tipo": "ruta_http",
+   "regex": "APIRouter\\([^)]*prefix\\s*=\\s*[\\\"'](?P<destino>[^\\\"']+)",
+   "ejemplo": "TradingBot/backend/app/routers/backtest.py:21",
+   "literal": "router = APIRouter(prefix=\"/backtest\", tags=[\"backtest\"])",
+   "usos": 5,
+   "proyectos": [
+    "TradingBot"
+   ]
+  },
+  {
+   "id": "py:incluye_router",
+   "lenguaje": "Python",
+   "tipo": "ruta_http",
+   "regex": "\\.include_router\\(\\s*(?P<destino>[\\w.]+)",
+   "ejemplo": "TradingBot/backend/app/main.py:26",
+   "literal": "app.include_router(signals.router)",
+   "usos": 14,
+   "proyectos": [
+    "TradingBot",
+    "analytics"
+   ]
+  },
+  {
+   "id": "py:http_cliente",
+   "lenguaje": "Python",
+   "tipo": "http_cliente",
+   "regex": "\\b(?:requests|httpx)\\.(?P<metodo>get|post|put|delete|patch)\\(\\s*f?[\\\"'](?P<destino>[^\\\"'{]+)",
+   "ejemplo": "CRYPTOBOT/market.py:8",
+   "literal": "res = requests.get(\"https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd\", timeout=10)",
+   "usos": 2,
+   "proyectos": [
+    "CRYPTOBOT"
+   ]
+  },
+  {
+   "id": "py:urlopen",
+   "lenguaje": "Python",
+   "tipo": "http_cliente",
+   "regex": "urlopen\\(\\s*f?[\\\"'](?P<destino>[^\\\"'{]+)",
+   "ejemplo": "chimera/pruebas/test_r.py:284",
+   "literal": "with urllib.request.urlopen(f\"http://127.0.0.1:{puerto}/custom/chimera/{camino}\", timeout=10) as r:",
+   "usos": 1,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "py:proceso",
+   "lenguaje": "Python",
+   "tipo": "proceso",
+   "regex": "\\bsubprocess\\.(?:run|Popen|call|check_call|check_output)\\(\\s*\\[?\\s*(?P<destino>sys\\.executable|[\\\"'][^\\\"']+[\\\"'])",
+   "ejemplo": "chimera/commands/escaparate.py:192",
+   "literal": "if subprocess.run([sys.executable, str(ORIGEN / \"capturas.py\")]).returncode:",
+   "usos": 29,
+   "proyectos": [
+    "chimera",
+    "NetMonitor"
+   ]
+  },
+  {
+   "id": "py:sqlite",
+   "lenguaje": "Python",
+   "tipo": "datos",
+   "regex": "\\bsqlite3\\.connect\\(\\s*f?[\\\"'](?P<destino>[^\\\"']+)",
+   "ejemplo": "chimera/core/store/cache.py:98",
+   "literal": "con = sqlite3.connect(f\"file:{db}?mode=ro\", uri=True)",
+   "usos": 6,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "js:ipc_servidor",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "ipc_servidor",
+   "regex": "\\bipcMain\\.(?:handle|handleOnce|on|once)\\(\\s*['\"`](?P<destino>[^'\\\"`]+)",
+   "ejemplo": "Escritorio/main.js:1920",
+   "literal": "ipcMain.on('code', async (e, m) => {",
+   "usos": 35,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:ipc_cliente",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "ipc_cliente",
+   "regex": "\\bipcRenderer\\.(?:invoke|send|sendSync|on|once|postMessage)\\(\\s*['\"`](?P<destino>[^'\\\"`]+)",
+   "ejemplo": "Escritorio/code-preload.js:4",
+   "literal": "send: m => ipcRenderer.send('code', m),",
+   "usos": 31,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:ipc_envio",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "ipc_envio",
+   "regex": "\\bwebContents\\.send\\(\\s*['\"`](?P<destino>[^'\\\"`]+)",
+   "ejemplo": "Escritorio/main.js:456",
+   "literal": "if (v && !v.webContents.isDestroyed()) v.webContents.send('code', m);",
+   "usos": 14,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:puente_contexto",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "puente_contexto",
+   "regex": "\\bcontextBridge\\.exposeInMainWorld\\(\\s*['\"`](?P<destino>[^'\\\"`]+)",
+   "ejemplo": "Escritorio/code-preload.js:3",
+   "literal": "contextBridge.exposeInMainWorld('code', {",
+   "usos": 4,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:ventana",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "ventana",
+   "regex": "\\bnew\\s+(?P<destino>BrowserWindow|BrowserView|WebContentsView)\\(",
+   "ejemplo": "Escritorio/main.js:194",
+   "literal": "const view = new WebContentsView({ webPreferences: { session: ses, contextIsolation: true, sandbox: true, spellcheck: true } });",
+   "usos": 7,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:vista",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "vista",
+   "regex": "\\.(?:loadFile|loadURL)\\(.*?['\"`](?P<destino>[^'\\\"`]+\\.html|https?://[^'\\\"`$]+)",
+   "ejemplo": "Escritorio/main.js:233",
+   "literal": "v.webContents.loadFile(path.join(__dirname, 'ui', 'chat-login.html'));",
+   "usos": 8,
+   "proyectos": [
+    "Escritorio",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:fetch",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "http_cliente",
+   "regex": "(?<![\\w$.])fetch\\(\\s*['\"`](?P<destino>[^'\\\"`$]+)",
+   "ejemplo": "TradingBot/frontend/src/components/FilterBar.tsx:34",
+   "literal": "const r = await fetch(`/api/backtest/runs/${pollingId}/progress`);",
+   "usos": 26,
+   "proyectos": [
+    "TradingBot",
+    "AsistenciaQR",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:ruta_http",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "ruta_http",
+   "regex": "\\b(?:app|router|server|\\w+Router)\\.(?P<metodo>get|post|put|delete|patch|all)\\(\\s*['\"`](?P<destino>/[^'\\\"`]*)['\"`]\\s*,",
+   "ejemplo": "AsistenciaQR/src/app.js:67",
+   "literal": "app.get('/api/salud', (_req, res) => res.json({ ok: true, version: VERSION }));",
+   "usos": 43,
+   "proyectos": [
+    "AsistenciaQR",
+    "SIGNAL"
+   ]
+  },
+  {
+   "id": "js:proceso",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "proceso",
+   "regex": "(?:^|[^.\\w$]|child_process\\.)(?:spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\\(\\s*['\"`](?P<destino>[^'\\\"`]+)",
+   "ejemplo": "Escritorio/main.js:1869",
+   "literal": "execFile('reg', ['query', key, ...(value ? ['/v', value] : ['/ve'])], { windowsHide: true }, (err, out) => {",
+   "usos": 11,
+   "proyectos": [
+    "Escritorio",
+    "AsistenciaQR",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:websocket",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "websocket",
+   "regex": "\\bnew\\s+WebSocket(?:Server)?\\(\\s*['\"`](?P<destino>[^'\\\"`$]+)",
+   "ejemplo": "Stoic/client/renderer.js:946",
+   "literal": "signalingWs = new WebSocket(`ws://localhost:${port}`);",
+   "usos": 2,
+   "proyectos": [
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:evento_socket",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "evento_socket",
+   "regex": "\\b(?:socket|io|ws)\\.(?:on|emit|once)\\(\\s*['\"`](?P<destino>[^'\\\"`]+)",
+   "ejemplo": "Escritorio/cdp.js:40",
+   "literal": "socket.on('data', d => this.onData(d));",
+   "usos": 9,
+   "proyectos": [
+    "Escritorio",
+    "analytics",
+    "Stoic"
+   ]
+  },
+  {
+   "id": "js:ruta_ui",
+   "lenguaje": "JavaScript/TypeScript",
+   "tipo": "ruta_ui",
+   "regex": "<Route\\b[^>]*\\bpath=[{'\\\"`]+(?P<destino>[^'\\\"`}]+)",
+   "ejemplo": "analytics/analytics 2/frontend/src/App.tsx:76",
+   "literal": "<Route path=\"/login\" element={<Login />} />",
+   "usos": 9,
+   "proyectos": [
+    "analytics"
+   ]
+  },
+  {
+   "id": "qml:senal",
+   "lenguaje": "QML",
+   "tipo": "senal",
+   "regex": "^\\s*signal\\s+(?P<destino>\\w+)",
+   "ejemplo": "chimera/ui/qml/LauncherApp.qml:362",
+   "literal": "signal clicked()",
+   "usos": 165,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "qml:manejador",
+   "lenguaje": "QML",
+   "tipo": "ranura",
+   "regex": "^\\s*function\\s+(?P<destino>on[A-Z]\\w*)\\s*\\(",
+   "ejemplo": "chimera/ui/qml/CodeApp.qml:102",
+   "literal": "function onMessageReceived(message) { codeEditor.handleMessage(message); }",
+   "usos": 78,
+   "proyectos": [
+    "chimera"
+   ]
+  },
+  {
+   "id": "cpp:senal_slot",
+   "lenguaje": "C/C++",
+   "tipo": "senal_slot",
+   "regex": "\\bconnect\\(\\s*[^,;]+,\\s*&[\\w:]+\\s*,\\s*[^,;]+,\\s*&(?P<destino>\\w+(?:::\\w+)+)",
+   "ejemplo": "TradingTuff/TradingTuff/Analysis/Macro/ImpliedVolSignals.cpp:106",
+   "literal": "connect(m_pump, &QTimer::timeout, this, &ImpliedVolSignals::pumpDaily);",
+   "usos": 118,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:senal_lambda",
+   "lenguaje": "C/C++",
+   "tipo": "senal_slot",
+   "regex": "\\bconnect\\(\\s*[^,;]+,\\s*&(?P<destino>\\w+(?:::\\w+)+)\\s*,\\s*(?:[\\w&>*-]+\\s*,\\s*)?\\[",
+   "ejemplo": "TradingTuff/TradingTuff/Analysis/Equity/EquityContext.hpp:37",
+   "literal": "QObject::connect(m_fast, &QTimer::timeout, owner, [this] { fetchFast(); });",
+   "usos": 784,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:emision",
+   "lenguaje": "C/C++",
+   "tipo": "emision",
+   "regex": "\\bemit\\s+(?P<destino>(?:[\\w]+(?:->|\\.))*\\w+)\\s*\\(",
+   "ejemplo": "TradingTuff/TradingTuff/AI/NexusTrade.cpp:27",
+   "literal": "emit error(\"API key not set.\");",
+   "usos": 355,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:http_cliente",
+   "lenguaje": "C/C++",
+   "tipo": "http_cliente",
+   "regex": "QUrl\\(\\s*(?:QStringLiteral\\(|u)?\\s*\\\"(?P<destino>https?://[^\\\"]+)\\\"",
+   "ejemplo": "TradingTuff/TradingTuff/AI/NexusTrade.cpp:104",
+   "literal": "QNetworkRequest req(QUrl(\"https://api.example.com/v1/messages\"));",
+   "usos": 23,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:websocket",
+   "lenguaje": "C/C++",
+   "tipo": "websocket",
+   "regex": "\\\"(?P<destino>wss?://[^\\\"]+)\\\"",
+   "ejemplo": "TradingTuff/TradingTuff/DataLayer/Live/BinanceWS.cpp:18",
+   "literal": "static constexpr const char* SPOT_BASE = \"wss://stream.binance.com:9443/stream?streams=\";",
+   "usos": 28,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:datos",
+   "lenguaje": "C/C++",
+   "tipo": "datos",
+   "regex": "QSqlDatabase::addDatabase\\(\\s*(?:QStringLiteral\\()?\\s*\\\"(?P<destino>[^\\\"]+)\\\"",
+   "ejemplo": "TradingTuff/TradingTuff/Analysis/Orchestration/StablecoinFlowEngine.cpp:35",
+   "literal": "QSqlDatabase db = QSqlDatabase::addDatabase(\"QSQLITE\", m_connName);",
+   "usos": 11,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "cpp:proceso",
+   "lenguaje": "C/C++",
+   "tipo": "proceso",
+   "regex": "QProcess::(?:startDetached|execute)\\(\\s*(?:QStringLiteral\\()?\\s*(?P<destino>\\\"[^\\\"]+\\\"|\\w+)",
+   "ejemplo": "TradingTuff/TradingTuff/TradingTuff.cpp:702",
+   "literal": "QProcess::startDetached(QCoreApplication::applicationFilePath(),",
+   "usos": 9,
+   "proyectos": [
+    "TradingTuff"
+   ]
+  },
+  {
+   "id": "kt:actividad",
+   "lenguaje": "Java/Kotlin",
+   "tipo": "actividad",
+   "regex": "\\bIntent\\(\\s*[\\w@.]+\\s*,\\s*(?P<destino>\\w+)::class\\.java",
+   "ejemplo": "LockedInPro/app/src/main/java/com/example/lockedinpro/services/PersistentNotificationService.kt:37",
+   "literal": "val intent = Intent(context, PersistentNotificationService::class.java).apply {",
+   "usos": 5,
+   "proyectos": [
+    "LockedInPro"
+   ]
+  },
+  {
+   "id": "kt:viewmodel_tipo",
+   "lenguaje": "Java/Kotlin",
+   "tipo": "viewmodel",
+   "regex": "\\b\\w+\\s*:\\s*(?P<destino>\\w+ViewModel)\\s*=\\s*viewModel\\(",
+   "ejemplo": "Finance/app/src/main/java/com/finance/MainActivity.kt:21",
+   "literal": "val financeViewModel: FinanceViewModel = viewModel()",
+   "usos": 15,
+   "proyectos": [
+    "Finance",
+    "GymForce"
+   ]
+  },
+  {
+   "id": "kt:supabase",
+   "lenguaje": "Java/Kotlin",
+   "tipo": "datos",
+   "regex": "\\.from\\(\\s*\\\"(?P<destino>[^\\\"]+)\\\"\\s*\\)",
+   "ejemplo": "GymForce/app/src/main/java/com/gymforce/app/data/repository/AccessRepository.kt:32",
+   "literal": "db.from(\"profiles\").select {",
+   "usos": 58,
+   "proyectos": [
+    "GymForce"
+   ]
+  },
+  {
+   "id": "cs:evento",
+   "lenguaje": "C#",
+   "tipo": "senal_slot",
+   "regex": "\\.\\w+\\s*\\+=\\s*(?P<destino>[A-Za-z_]\\w*)\\s*;",
+   "ejemplo": "CONSISTENT/Consistent/Consistent.UI/AddTaskWindow.xaml.cs:185",
+   "literal": "TitleTextBox.TextChanged += TitleTextBox_TextChanged;",
+   "usos": 12,
+   "proyectos": [
+    "CONSISTENT"
+   ]
+  }
+ ]
+}

@@ -57,14 +57,20 @@ ApplicationWindow {
         var corte = path.lastIndexOf("/");
         return corte >= 0 ? path.substring(0, corte) : "";
     }
+    //: Un paso del diagrama de flujo es «archivo::símbolo»: las acciones de archivo van a su archivo.
+    function archivoDe(path) {
+        var corte = path.indexOf("::");
+        return corte >= 0 ? path.substring(0, corte) : path;
+    }
     function acciones(path, item, x, y) {
+        path = window.archivoDe(path || "");
         if (!path) return;
         fileMenu.path = path;
         if (item) fileMenu.popup(item, Qt.point(x, y)); else fileMenu.popup();
     }
     //: «Modificar»: CODE con sólo ese archivo, sin el árbol del proyecto.
     function abrirSolo(path) {
-        var ruta = app.filePath(path);
+        var ruta = app.filePath(window.archivoDe(path));
         if (ruta) ipc.send("code", { cmd: "soloArchivo", path: ruta });
     }
     function copiarRuta(path, relativa) {
@@ -72,6 +78,7 @@ ApplicationWindow {
         window.flash(relativa ? "Ruta relativa copiada" : "Ruta copiada");
     }
     function renombrar(path) {
+        path = window.archivoDe(path || "");
         if (!path) return;
         if (window.selected !== path) app.graph.select(path);
         window.hovered = "";
@@ -89,7 +96,7 @@ ApplicationWindow {
         window.flash("Renombrado: " + nombre);
     }
     function mover(path, carpeta) {
-        if (path) moverPopup.abrir(path, carpeta);
+        if (path) moverPopup.abrir(window.archivoDe(path), carpeta);
     }
     function confirmarMover(path, carpeta) {
         var r = app.moveFile(path, carpeta);
@@ -100,7 +107,7 @@ ApplicationWindow {
         window.flash("Movido a " + (carpeta === "" ? "la raíz" : carpeta + "/"));
     }
     function duplicar(path) {
-        var r = app.duplicateFile(path);
+        var r = app.duplicateFile(window.archivoDe(path));
         if (r.ok) window.marcarCambioPropio();
         window.flash(r.ok ? "Duplicado: " + r.rel.split("/").pop() : r.error);
     }
@@ -139,6 +146,7 @@ ApplicationWindow {
         files.revealSelected();
     }
     function cortar(path) {
+        path = window.archivoDe(path);
         window.cortado = path;
         window.flash("Cortado: " + path.split("/").pop() + " — elige un archivo de otra carpeta y Ctrl+V");
     }
@@ -152,6 +160,7 @@ ApplicationWindow {
         moverPopup.abrir(window.cortado, carpeta);
     }
     function aPapelera(path) {
+        path = window.archivoDe(path);
         var imp = app.fileImpact(path);
         confirmar.preguntar(
             "ENVIAR A LA PAPELERA",
@@ -208,7 +217,7 @@ ApplicationWindow {
     function orden(clave) {
         switch (clave) {
         case "reindexar": app.projects.reindex(); break;
-        case "exportar-png": case "exportar-svg": case "exportar-pdf":
+        case "exportar-png": case "exportar-svg": case "exportar-pdf": case "exportar-ia":
             canvas.exportarComo(clave.split("-")[1]); break;
         case "copiar-imagen": {
             var r = app.graph.copyImage();
@@ -239,8 +248,14 @@ ApplicationWindow {
         }
     }
 
-    function openEditor(path) {
-        ipc.send("code", { cmd: "openFile", project: app.projects.current, path: path, line: 0 });
+    // Un paso del flujo («archivo::símbolo») se separa: CODE recibe el archivo y la línea del paso.
+    function openEditor(path, line) {
+        if (path.indexOf("::") >= 0) {
+            var sitio = app.graph.ubicarNodo(path);
+            path = sitio.path;
+            if (!line) line = sitio.line;
+        }
+        ipc.send("code", { cmd: "openFile", project: app.projects.current, path: path, line: line || 0 });
     }
     // Doble clic o Intro en el mapa: un módulo de la rama (carpeta/ o fuera:…) no se
     // abre en CODE (es una carpeta y daba «Permission denied»): se entra en él.
@@ -392,10 +407,10 @@ ApplicationWindow {
                onActivated: window.abrirOEntrar(window.selected) }
     Shortcut { sequences: ["Menu", "Shift+F10"]; enabled: window.teclasLibres && window.selected !== ""
                                          onActivated: window.acciones(window.selected, inspector, 40, 0) }
-    // Una tecla por vista en el orden de la barra; el `if` cubre que haya menos vistas que teclas.
-    Shortcut { sequences: ["1","2","3","4","5","6","7","8"]
+    // Una tecla por vista en el orden de la barra (el 0 es la décima: Estructura); el `if` cubre que haya menos.
+    Shortcut { sequences: ["1","2","3","4","5","6","7","8","9","0"]
                onActivated: {
-                   var elegido = app.modes[parseInt(sequence) - 1];
+                   var elegido = app.modes[sequence === "0" ? 9 : parseInt(sequence) - 1];
                    if (elegido) app.graph.setMode(elegido.id);
                } }
 
@@ -408,6 +423,7 @@ ApplicationWindow {
             id: projectBar
             Layout.fillWidth: true
             onFlash: function(message) { window.flash(message); }
+            onModeRequested: function(mode) { app.graph.setMode(mode); }
             onOpenCode: function(folder) { ipc.send("code", { cmd: "openFolder", folder: folder }); }
             onOpenCodeForCurrentProject: ipc.send("code", { cmd: "openProject", name: app.projects.current })
             onHome: window.returnToLauncher()
@@ -756,8 +772,22 @@ ApplicationWindow {
 
                 ReportPane {
                     anchors.fill: parent
-                    visible: !reportsPanel.collapsed
+                    visible: !reportsPanel.collapsed && app.graph.mode !== "flujo"
                     onFlash: function(message) { window.flash(message); }
+                }
+
+                // En el Diagrama de flujo, la derecha es su panel; sólo se crea entonces (lee el recorrido).
+                // Asíncrono: crearlo no frena el cambio de vista, aparece unos fotogramas después.
+                Loader {
+                    anchors.fill: parent
+                    asynchronous: true
+                    active: !reportsPanel.collapsed && app.graph.mode === "flujo"
+                    sourceComponent: Component {
+                        FlujoPanel {
+                            onFlash: function(message) { window.flash(message); }
+                            onAbrir: function(path, line) { window.openEditor(path, line); }
+                        }
+                    }
                 }
 
                 // Colapsado: las pestañas de siempre con su icono; elegir una abre el informe en un modal.

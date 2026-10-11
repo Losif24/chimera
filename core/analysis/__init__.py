@@ -27,12 +27,14 @@ from .enfoque import RepoEnfocado
 from .metrics import GIANT_LINES, Hotspot, Overview, RiskFile, crossroads, es_accesorio, giants, \
     hotspots, orphans, overview, risk_hotspots, undocumented
 from . import churn as _churn
+from . import flujo as _flujo
 from . import diagnostics as _diagnostics
 from . import mover as _mover
 from . import references as _references
 from . import search as _search
 from . import stack as _stack
 from .diagnostics import Diagnostic, ProjectDiagnostic
+from .flujo import Flujo, Grafo, Llamada, Paso
 from .mover import ImportRewrite, MovePlan, MoveResult
 from .references import Reference, RenameFile, RenamePlan, RenameResult
 from .search import Hit
@@ -46,7 +48,7 @@ __all__ = ["ProjectView", "DependencyGraph", "Architecture", "Violation",
            "risk_hotspots", "overview", "build_tree", "flatten", "insight",
            "analyse", "Reference", "RenameFile", "RenamePlan", "RenameResult",
            "Diagnostic", "ProjectDiagnostic", "ImportRewrite", "MovePlan",
-           "MoveResult", "Hit", "Finding", "Marker", "StackReport"]
+           "MoveResult", "Hit", "Finding", "Marker", "StackReport", "Paso", "Llamada", "Flujo"]
 
 
 class ProjectView:
@@ -313,6 +315,29 @@ class ProjectView:
             self.graph.fan_in.get(f.path, 0),
             -self.graph.fan_out.get(f.path, 0),
             f.path))
+
+    # ── el flujo real: funciones, procesos, señales y vistas (`flujo.py`) ───
+    @cached_property
+    def grafo_flujo(self) -> Grafo:
+        """Todos los pasos y llamadas del proyecto, leídos del código la primera vez que se piden."""
+        return _flujo.construir(self)
+
+    @cached_property
+    def entradas(self) -> list[Paso]:
+        """Todos los arranques demostrados: los que declara el proyecto (.spec, pyproject…) y luego `entry`."""
+        return _flujo.entradas(self)
+
+    def flujo(self, entrada: str | None = None, profundidad: int = 8) -> Flujo:
+        """El camino desde `entrada` (id de paso o ruta); se guarda por argumentos."""
+        cache = self.__dict__.setdefault("_flujos", {})
+        clave = (entrada, profundidad)
+        if clave not in cache:
+            cache[clave] = _flujo.flujo(self, entrada, profundidad)
+        return cache[clave]
+
+    def detalle_archivo(self, ruta: str) -> dict:
+        """Funciones de un archivo, a quién llaman y quién les llama (`flujo.detalle_archivo`)."""
+        return _flujo.detalle_archivo(self, ruta)
 
     @cached_property
     def depths(self) -> dict[str, int]:
