@@ -26,7 +26,7 @@ from chimera.render import ColorScheme
 from chimera.render.charts import hotspot_map, size_histogram, zone_bars
 from chimera.render.layout import concept_map, layers, weight_map
 from chimera.render.painter import MAX_LABEL_PX
-from chimera.render.scene import Label, Node, Scene
+from chimera.render.scene import Label, Node, NodeShape, Scene
 
 from .util import ProyectoTemporal
 
@@ -58,6 +58,9 @@ def _sin_solapes(scene: Scene) -> list[str]:
     for label in scene.labels:
         lb = _label_box(label)
         for node in scene.nodes:
+            # La zona sensible de una barra no se pinta: abarca su fila, cifra incluida, a propósito.
+            if node.shape is NodeShape.BARRA:
+                continue
             if _overlaps(lb, _card_box(node)):
                 problemas.append(f"«{label.text}» tapa «{node.label}»")
     return problemas

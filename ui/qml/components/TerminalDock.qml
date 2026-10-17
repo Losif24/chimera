@@ -58,7 +58,8 @@ Item {
         // Carpeta y raíz fijadas al crearla: atadas a `root.cwd`, al cambiar de proyecto la
         // terminal que seguía en el anterior se apuntaba historial, recientes y sesión en el nuevo.
         terminalsModel.append({ number: root._nextNumber, folder: folder || root.cwd, raiz: root.cwd, exited: false,
-                                shell: shell || "", shellName: "", programJson: "", label: "", runKey: "" });
+                                shell: shell || "", shellName: "", programJson: "", label: "", runKey: "",
+                                fallo: false });
         root._nextNumber++;
         root.currentIndex = terminalsModel.count - 1;
         root._withCurrent(function(panel) { panel.focusInput(); });
@@ -70,7 +71,8 @@ Item {
         var indice = root._indexOfKey(key);
         if (indice < 0) {
             terminalsModel.append({ number: root._nextNumber, folder: cwd || root.cwd, raiz: root.cwd, exited: false, shell: "",
-                                    shellName: "", programJson: JSON.stringify(argv), label: label, runKey: key });
+                                    shellName: "", programJson: JSON.stringify(argv), label: label, runKey: key,
+                                    fallo: false });
             root._nextNumber++;
             root.currentIndex = terminalsModel.count - 1;
         } else {
@@ -247,7 +249,7 @@ Item {
                     readonly property bool hovered: tabMouse.containsMouse || closeMouse.containsMouse
                     // Del `implicitWidth` del texto y no del de la fila: la
                     // fila recorta el texto con su propio ancho (bucle).
-                    width: Math.min(200, Math.max(104, tabText.implicitWidth + 62))
+                    width: Math.min(200, Math.max(104, tabText.implicitWidth + 62 + (falloDot.visible ? 12 : 0)))
                     height: tabsList.height
                     color: tab.current ? theme.background
                          : tab.hovered ? theme.raised : "transparent"
@@ -278,12 +280,22 @@ Item {
                                   + (root._otroProyecto(model.raiz) ? "  · " + root._otroProyecto(model.raiz) : "")
                                   + (model.exited ? (model.runKey ? "  · terminó" : "  · terminada") : "")
                             elide: Text.ElideMiddle
-                            width: Math.min(implicitWidth, tabRow.width - 18)
+                            width: Math.min(implicitWidth, tabRow.width - 18 - (falloDot.visible ? 12 : 0))
                             color: model.exited ? theme.ink_faint
                                  : tab.current ? theme.ink
                                  : tab.hovered ? theme.ink_dim : theme.ink_faint
                             font.pixelSize: theme.small
                             font.family: theme.ui
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        // El último comando de esta pestaña falló (se ve sin tener que abrirla).
+                        Rectangle {
+                            id: falloDot
+                            visible: !!model.fallo && !model.exited
+                            width: 6
+                            height: 6
+                            radius: 3
+                            color: theme.danger
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
@@ -467,6 +479,11 @@ Item {
                     onExitedChanged: {
                         if (index >= 0 && index < terminalsModel.count)
                             terminalsModel.setProperty(index, "exited", exited);
+                    }
+                    onLastStatusChanged: {
+                        var mal = lastStatus === "fallo";
+                        if (index >= 0 && index < terminalsModel.count && terminalsModel.get(index).fallo !== mal)
+                            terminalsModel.setProperty(index, "fallo", mal);
                     }
                     Component.onCompleted: start()
                 }

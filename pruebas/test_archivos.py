@@ -126,13 +126,93 @@ class IdaYVuelta(unittest.TestCase):
         self.assertFalse(puente.igualQueEnDisco("win.cpp", leido["text"], "LF"))
         self.assertFalse(puente.igualQueEnDisco("no_existe.cpp", "", "LF"))
 
-    def test_lo_que_no_es_utf8_no_se_abre(self):
-        """Abrirlo sería poder guardarlo, y guardarlo sería cambiarle la
-        codificación a un archivo que no tenía nada malo."""
-        (self.carpeta / "latin.txt").write_bytes(b"a\xf1o\n")   # latin-1
-        leido = self._puente().readFile("latin.txt")
+    def test_lo_que_no_es_texto_no_se_abre(self):
+        """Un binario abierto como texto se estropea al guardarlo."""
+        (self.carpeta / "datos.bin").write_bytes(b"\x00\x01\x02\xff\xfe\x00\x10")
+        leido = self._puente().readFile("datos.bin")
         self.assertFalse(leido["ok"])
-        self.assertIn("UTF-8", leido["error"])
+        self.assertIn("binario", leido["error"])
+
+
+class Codificaciones(unittest.TestCase):
+    """Un archivo «ANSI» o «Unicode» se abre con sus tildes y vuelve a disco con los mismos bytes."""
+
+    def setUp(self) -> None:
+        self.carpeta = Path(tempfile.mkdtemp(prefix="chimera_codif_"))
+        self.addCleanup(shutil.rmtree, self.carpeta, ignore_errors=True)
+        from chimera.ui import bridge as puente
+        self.puente = puente.Bridge.__new__(puente.Bridge)
+        self.puente._resolve_editable_path = lambda ruta: self.carpeta / ruta
+
+    def _guardar_sin_tocar(self, nombre: str, crudo: bytes, explicita: bool) -> tuple[dict, bytes]:
+        (self.carpeta / nombre).write_bytes(crudo)
+        leido = self.puente.readFile(nombre)
+        self.assertTrue(leido["ok"], leido["error"])
+        if explicita:
+            escrito = self.puente.writeFile(nombre, leido["text"], leido["newline"], leido["encoding"])
+        else:
+            escrito = self.puente.writeFile(nombre, leido["text"], leido["newline"])   # recuerda la que leyó
+        self.assertTrue(escrito["ok"], escrito["error"])
+        self.assertEqual(escrito["aviso"], "")
+        return leido, (self.carpeta / nombre).read_bytes()
+
+    def test_ida_y_vuelta_exacta_de_cada_codificacion(self):
+        casos = (
+            ("ansi.txt", "canción\r\nñandú\r\n".encode("cp1252"), "Windows 1252", "canción\nñandú\n"),
+            ("bom.txt", b"\xef\xbb\xbf" + "canción\n".encode("utf-8"), "UTF-8 con BOM", "canción\n"),
+            ("u16.txt", b"\xff\xfe" + "canción\r\n".encode("utf-16-le"), "UTF-16 LE", "canción\n"),
+            ("u8.txt", "canción\n".encode("utf-8"), "UTF-8", "canción\n"),
+        )
+        for nombre, crudo, codificacion, texto in casos:
+            for explicita in (True, False):
+                with self.subTest(nombre=nombre, explicita=explicita):
+                    leido, vuelto = self._guardar_sin_tocar(nombre, crudo, explicita)
+                    self.assertEqual((leido["encoding"], leido["text"]), (codificacion, texto))
+                    self.assertEqual(vuelto, crudo)
+
+    def test_un_caracter_que_no_cabe_pasa_a_utf8_y_avisa(self):
+        (self.carpeta / "viejo.txt").write_bytes("año\n".encode("cp1252"))
+        leido = self.puente.readFile("viejo.txt")
+        escrito = self.puente.writeFile("viejo.txt", leido["text"] + "→\n", "LF", leido["encoding"])
+        self.assertTrue(escrito["ok"])
+        self.assertEqual(escrito["encoding"], "UTF-8")
+        self.assertIn("→", escrito["aviso"])
+        self.assertEqual((self.carpeta / "viejo.txt").read_bytes(), "año\n→\n".encode("utf-8"))
+
+    def test_reabrir_con_otra_codificacion(self):
+        (self.carpeta / "dos.txt").write_bytes("canción\n".encode("cp850"))
+        automatica = self.puente.readFile("dos.txt")
+        self.assertNotEqual(automatica["text"], "canción\n")          # parece 1252: sale mal
+        elegida = self.puente.readFileAs("dos.txt", "DOS 850")
+        self.assertEqual((elegida["ok"], elegida["text"], elegida["encoding"]), (True, "canción\n", "DOS 850"))
+        # La elección a mano se recuerda al volver a abrir y al guardar sin decir nada.
+        self.assertEqual(self.puente.readFile("dos.txt")["text"], "canción\n")
+        self.puente.writeFile("dos.txt", "canción\nmás\n", "LF")
+        self.assertEqual((self.carpeta / "dos.txt").read_bytes(), "canción\nmás\n".encode("cp850"))
+
+    def test_reabrir_con_una_que_no_cuadra_no_abre_nada(self):
+        (self.carpeta / "ansi.txt").write_bytes("canción\n".encode("cp1252"))
+        fallida = self.puente.readFileAs("ansi.txt", "UTF-8")
+        self.assertFalse(fallida["ok"])
+        self.assertIn("UTF-8", fallida["error"])
+        self.assertFalse(self.puente.readFileAs("ansi.txt", "KOI8-Z")["ok"])
+
+    def test_igual_que_en_disco_con_su_codificacion(self):
+        (self.carpeta / "u16.txt").write_bytes(b"\xff\xfe" + "hola\r\n".encode("utf-16-le"))
+        leido = self.puente.readFile("u16.txt")
+        self.assertTrue(self.puente.igualQueEnDisco("u16.txt", leido["text"], leido["newline"], leido["encoding"]))
+        self.assertTrue(self.puente.igualQueEnDisco("u16.txt", leido["text"], leido["newline"]))
+        self.assertFalse(self.puente.igualQueEnDisco("u16.txt", "hola", leido["newline"], leido["encoding"]))
+
+    def test_las_reglas_del_proyecto_llegan_al_editor(self):
+        (self.carpeta / ".editorconfig").write_text("root = true\n[*.py]\nindent_style = tab\n", encoding="utf-8")
+        self.assertEqual(self.puente.editorconfigDe("a.py"), {"estilo": "tabs"})
+        self.assertEqual(self.puente.editorconfigDe("a.txt"), {})
+
+    def test_el_menu_de_codificaciones(self):
+        nombres = [c["nombre"] for c in self.puente.encodings()]
+        self.assertIn("UTF-8", nombres)
+        self.assertIn("Windows 1252", nombres)
 
 
 if __name__ == "__main__":

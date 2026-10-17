@@ -494,6 +494,9 @@ class Estructura(ProyectoTemporal):
             scene = estructura(self.vista, self.esquema, medida)
             self.assertEqual(_solapes_tarjetas(scene), [])
             self.assertEqual(_sin_solapes(scene), [])
+            # En el lienzo la cabecera va a tamaño de pantalla: el pintor la coloca sin pisarse
+            # (la descarta si no cabe), así que su tamaño de escena no dice nada.
+            scene.labels = [l for l in scene.labels if not l.pantalla]
             self.assertEqual(_sin_solapes_entre_titulos(scene), [])
 
 

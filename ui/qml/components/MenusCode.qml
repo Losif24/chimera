@@ -12,8 +12,8 @@ BarraMenus {
     ThemedMenu {
         id: fileMenu
         title: "Archivo"
-        menuWidth: 330
-        itemHeight: 26
+        menuWidth: 270
+        itemHeight: 22
         checkColumn: true
         property int dirtyTabs: 0
         onAboutToShow: fileMenu.dirtyTabs = root._dirtyCount()
@@ -37,8 +37,8 @@ BarraMenus {
         ThemedMenu {
             id: recentMenu
             title: "Abrir reciente"
-            menuWidth: 420
-            itemHeight: 26
+            menuWidth: 340
+            itemHeight: 22
             checkColumn: true
             onAboutToShow: root._recents = app.recentCodeSessions()
 
@@ -73,8 +73,8 @@ BarraMenus {
         }
         ThemedMenu {
             title: "Cambiar de proyecto"
-            menuWidth: 260
-            itemHeight: 26
+            menuWidth: 215
+            itemHeight: 22
             checkColumn: true
             ThemedMenuItem {
                 text: "No hay proyectos indexados"
@@ -98,6 +98,17 @@ BarraMenus {
         MenuAction { text: "Guardar todo"; hint: root.textoAtajo("archivo.guardarTodo"); enabled: fileMenu.dirtyTabs > 0; onTriggered: root.saveAll() }
         MenuLine {}
         MenuAction {
+            text: "Codificación del archivo…"
+            enabled: root.path !== "" && root.language !== "Imagen"
+            onTriggered: root.orden("archivo.codificacion")
+        }
+        MenuAction {
+            text: "Saltos de línea del archivo…"
+            enabled: root.path !== "" && root.language !== "Imagen"
+            onTriggered: root.orden("archivo.saltos")
+        }
+        MenuLine {}
+        MenuAction {
             text: "Autoguardado"
             checkable: true
             checked: root.autosaveEnabled
@@ -105,8 +116,8 @@ BarraMenus {
         }
         ThemedMenu {
             title: "Preferencias"
-            menuWidth: 300
-            itemHeight: 26
+            menuWidth: 250
+            itemHeight: 22
             checkColumn: true
             MenuAction { text: "Apariencia del editor…"; onTriggered: colorsDialog.open() }
             MenuAction { text: "Atajos de teclado…"; onTriggered: atajosDialog.cargar().abrir() }
@@ -145,8 +156,8 @@ BarraMenus {
 
     ThemedMenu {
         title: "Editar"
-        menuWidth: 300
-        itemHeight: 26
+        menuWidth: 250
+        itemHeight: 22
         checkColumn: true
         MenuAction {
             text: "Deshacer"
@@ -243,19 +254,60 @@ BarraMenus {
             enabled: root.path !== ""
             onTriggered: { var p = root._paneEditable(); if (p) p.cursorsAtOccurrences(); }
         }
+        MenuAction {
+            text: "Un cursor en la siguiente aparición"
+            hint: root.textoAtajo("cursor.siguiente")
+            enabled: root.path !== ""
+            onTriggered: root.orden("cursor.siguiente")
+        }
         MenuLine {}
+        MenuAction {
+            text: "Ir a la llave pareja"
+            hint: root.textoAtajo("codigo.parejaLlave")
+            enabled: root.path !== ""
+            onTriggered: root.orden("codigo.parejaLlave")
+        }
         MenuAction {
             text: "Renombrar símbolo…"
             hint: root.textoAtajo("codigo.renombrar")
             enabled: root.path !== ""
             onTriggered: { var p = root._paneEditable(); if (p) p.renameSymbol(); }
         }
+        MenuLine {}
+        //: Cada una actúa sobre lo elegido (o sobre el archivo entero, según la orden): ver `ui/transformar.py`.
+        ThemedMenu {
+            id: transformarMenu
+            title: "Transformar el texto"
+            menuWidth: 330
+            itemHeight: 22
+            checkColumn: true
+            readonly property bool puede: root.path !== "" && root.language !== "Imagen"
+            MenuAction { text: "Ordenar líneas (A → Z)"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.ordenarAsc") }
+            MenuAction { text: "Ordenar líneas (Z → A)"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.ordenarDesc") }
+            MenuAction { text: "Quitar líneas repetidas"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.quitarRepetidas") }
+            MenuAction { text: "Unir líneas"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.unirLineas") }
+            MenuLine {}
+            MenuAction { text: "Pasar a MAYÚSCULAS"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.mayusculas") }
+            MenuAction { text: "Pasar a minúsculas"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.minusculas") }
+            MenuLine {}
+            MenuAction { text: "Quitar los espacios sobrantes al final de las líneas"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.recortarEspacios") }
+            MenuAction { text: "Convertir la sangría a espacios"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.sangriaEspacios") }
+            MenuAction { text: "Convertir la sangría a tabulaciones"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.sangriaTabs") }
+            MenuLine {}
+            MenuAction { text: "Dar formato al JSON"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.jsonFormatear") }
+            MenuAction { text: "Compactar el JSON"; enabled: transformarMenu.puede; onTriggered: root.orden("texto.jsonCompactar") }
+        }
+        MenuAction {
+            text: "Sangría del archivo…"
+            enabled: root.path !== "" && root.language !== "Imagen"
+            onTriggered: root.orden("sangria.cambiar")
+        }
     }
 
     ThemedMenu {
         title: "Ver"
-        menuWidth: 300
-        itemHeight: 26
+        menuWidth: 250
+        itemHeight: 22
         checkColumn: true
         MenuAction {
             text: "Árbol de archivos"
@@ -349,8 +401,8 @@ BarraMenus {
         }
         ThemedMenu {
             title: "Paneles en su propia ventana"
-            menuWidth: 280
-            itemHeight: 26
+            menuWidth: 230
+            itemHeight: 22
             checkColumn: true
             Repeater {
                 model: ["archivos", "buscar", "esquema", "terminal", "resultados"]
@@ -391,8 +443,8 @@ BarraMenus {
 
     ThemedMenu {
         title: "Ir"
-        menuWidth: 300
-        itemHeight: 26
+        menuWidth: 250
+        itemHeight: 22
         checkColumn: true
         MenuAction { text: "Ir a un archivo…"; hint: root.textoAtajo("paleta.archivos"); onTriggered: root.abrirPaleta("") }
         MenuAction {
@@ -444,8 +496,8 @@ BarraMenus {
 
     ThemedMenu {
         title: "Ejecutar"
-        menuWidth: 340
-        itemHeight: 26
+        menuWidth: 280
+        itemHeight: 22
         checkColumn: true
         MenuAction {
             text: depuracion.estado === "pausa" ? "Continuar" : "Ejecutar (para en errores y puntos)"
@@ -542,8 +594,8 @@ BarraMenus {
 
     ThemedMenu {
         title: "Terminal"
-        menuWidth: 300
-        itemHeight: 26
+        menuWidth: 250
+        itemHeight: 22
         checkColumn: true
         MenuAction { text: "Nueva terminal"; hint: root.textoAtajo("terminal.nueva"); onTriggered: root.newTerminal("") }
         MenuAction {

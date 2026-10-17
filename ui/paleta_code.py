@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from . import transformar
+
 #: Cuántas filas se enseñan: más no se leen, se desplazan.
 MAX_FILAS = 50
 
@@ -33,7 +35,13 @@ EXTRAS: tuple[tuple[str, str, str], ...] = (
     ("menu.carpetaDatos", "Preferencias", "Abrir la carpeta de datos de Chimera"),
     ("menu.launcher", "Ventana", "Ir al launcher"),
     ("menu.cerrarVentana", "Ventana", "Cerrar esta ventana"),
-)
+    # La sangría, la codificación y los saltos de línea del archivo (también en el pie).
+    ("sangria.cambiar", "Editar", "Sangría: espacios o tabulaciones, y su ancho…"),
+    ("sangria.detectar", "Editar", "Sangría: mirar otra vez cómo está sangrado el archivo"),
+    ("archivo.codificacion", "Archivo", "Codificación del archivo: reabrir o guardar con otra…"),
+    ("archivo.saltos", "Archivo", "Saltos de línea del archivo: LF, CRLF o CR…"),
+    # Editar → Transformar: ordenar, unir, mayúsculas, JSON… (ver `transformar.py`).
+) + tuple(("texto." + k, "Editar", o.texto) for k, o in transformar.ORDENES.items() if o.menu)
 
 #: Lo que se ve con la paleta vacía debajo de lo abierto: cada prefijo, elegible con Intro.
 AYUDA: tuple[tuple[str, str, str], ...] = (
@@ -199,10 +207,13 @@ def buscar_ordenes(consulta: str, ordenes, ocultas=(), usadas=(), castigo: float
     letras sueltas en orden («gdt» → «Guardar todo»)."""
     palabras = plano(consulta).split()
     q = "".join(palabras)
-    ocultas, usadas = set(ocultas), list(usadas)
+    usadas = list(usadas)
+    # «texto.*» oculta todas las que empiezan por «texto.»
+    prefijos = tuple(o[:-1] for o in ocultas if o.endswith("*"))
+    ocultas = set(ocultas)
     filas = []
     for i, o in enumerate(ordenes):
-        if o["id"] in ocultas:
+        if o["id"] in ocultas or (prefijos and o["id"].startswith(prefijos)):
             continue
         texto = o["texto"]
         bajo = plano(texto)

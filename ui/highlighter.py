@@ -292,6 +292,7 @@ class CodeHighlighter(QSyntaxHighlighter):
         # Se construyen una vez —no dependen del archivo ni del fotograma— y
         # se recorren en círculo: el noveno nivel vuelve al coral.
         self._indent_rainbow = True
+        self._indent_width = self._INDENT_WIDTH
         self._indent_colors = [_indent_color(c, self._INDENT_ALPHA) for c in RAINBOW]
 
         #: Mientras se carga un archivo no se colorea: lo hace la pasada del interlineado, que
@@ -410,6 +411,15 @@ class CodeHighlighter(QSyntaxHighlighter):
         self._indent_rainbow = value
 
     indentRainbow = Property(bool, _get_indent_rainbow, _set_indent_rainbow)
+
+    def _get_indent_width(self) -> int:
+        return self._indent_width
+
+    def _set_indent_width(self, value: int) -> None:
+        self._indent_width = max(1, min(int(value), 16))
+
+    #: De a cuántos espacios es un nivel de sangría en ESTE archivo (las guías caen en cada nivel).
+    indentWidth = Property(int, _get_indent_width, _set_indent_width)
 
     def _get_language(self) -> str:
         return self._language
@@ -554,7 +564,7 @@ class CodeHighlighter(QSyntaxHighlighter):
         out = []
         pos = 0
         while pos < stop:
-            step = 1 if text[pos] == "\t" else min(self._INDENT_WIDTH, stop - pos)
+            step = 1 if text[pos] == "\t" else min(self._indent_width, stop - pos)
             start = x_at(pos)
             out.append((start, x_at(pos + step) - start))
             pos += step

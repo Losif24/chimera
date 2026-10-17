@@ -19,18 +19,21 @@ MenuItem {
     //: Marca fija, sin `checkable` —que se invierte sola al pulsar—: el
     //: proyecto que ya está abierto, por ejemplo.
     property bool marked: false
+    //: Un título que agrupa las entradas de debajo: más pequeño, sin resaltarse ni poder pulsarse.
+    property bool titulo: false
 
-    implicitHeight: 26
+    enabled: !entry.titulo
+    implicitHeight: entry.titulo ? 20 : 22
     leftPadding: 0
     rightPadding: 0
 
     indicator: Item {}
     arrow: Icon {
         visible: entry.subMenu !== null
-        x: entry.width - width - 12
+        x: entry.width - width - 10
         anchors.verticalCenter: parent.verticalCenter
         name: "chevron-right"
-        size: 10
+        size: 9
         tint: entry.highlighted ? theme.accent : theme.ink_faint
     }
 
@@ -44,40 +47,41 @@ MenuItem {
 
     contentItem: Item {
         implicitWidth: label.implicitWidth + hintText.implicitWidth
-                       + (entry.checkColumn ? 30 : 14) + 56
+                       + (entry.checkColumn ? 24 : 12) + 40
         implicitHeight: entry.implicitHeight
 
         Icon {
             visible: (entry.checkable && entry.checked) || entry.marked
-            x: 12
+            x: 9
             anchors.verticalCenter: parent.verticalCenter
             name: "check"
-            size: 11
+            size: 10
             tint: theme.accent
         }
         Text {
             id: label
             anchors.left: parent.left
-            anchors.leftMargin: entry.checkColumn ? 30 : 14
+            anchors.leftMargin: entry.checkColumn ? 24 : 12
             anchors.right: hintText.left
-            anchors.rightMargin: 16
+            anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             text: entry.text
             elide: Text.ElideRight
             color: !entry.enabled ? theme.ink_faint
                  : entry.highlighted ? theme.accent : theme.ink_dim
-            font.pixelSize: theme.body
+            font.pixelSize: entry.titulo ? theme.tiny : theme.small
+            font.weight: entry.titulo ? Font.DemiBold : Font.Normal
             font.family: theme.ui
         }
         Text {
             id: hintText
             anchors.right: parent.right
-            anchors.rightMargin: entry.subMenu !== null ? 28 : 14
+            anchors.rightMargin: entry.subMenu !== null ? 24 : 12
             anchors.verticalCenter: parent.verticalCenter
             text: entry.hint
             color: theme.ink_faint
             opacity: entry.enabled ? 1 : 0.6
-            font.pixelSize: theme.small
+            font.pixelSize: theme.tiny
             font.family: theme.ui
         }
     }

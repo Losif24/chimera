@@ -75,14 +75,33 @@ def _scan_parallel(paths: list[Path], root: Path, workers: int,
     from concurrent.futures import ProcessPoolExecutor
 
     out: list[FileFacts] = []
-    args = [(str(p), str(root)) for p in paths]
+    # Los grandes primero y de uno en uno: un .cpp de 1 MB tarda 3 s, y si cae al final de un
+    # reparto en bloques, todos los núcleos esperan a ése. El orden lo recompone quien llama.
+    args = [(str(p), str(root)) for p in sorted(paths, key=_peso, reverse=True)]
+    grandes = sum(1 for p in args if _peso(Path(p[0])) > GRANDE)
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        for i, facts in enumerate(pool.map(_scan_one, args, chunksize=CHUNK), 1):
+        pedidos = [pool.submit(_scan_one, a) for a in args[:grandes]]
+        for i, facts in enumerate(pool.map(_scan_one, args[grandes:], chunksize=CHUNK), len(pedidos) + 1):
             if facts is not None:
                 out.append(facts)
             if progress is not None:
                 progress(i, len(args))
+        for f in pedidos:
+            facts = f.result()
+            if facts is not None:
+                out.append(facts)
     return out
+
+
+#: Desde aquí un archivo cuenta como grande para el reparto (bytes).
+GRANDE = 150_000
+
+
+def _peso(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def _scan_one(job: tuple[str, str]) -> FileFacts | None:

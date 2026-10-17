@@ -243,7 +243,10 @@ class EstructuraGrande(unittest.TestCase):
 
     def test_de_cerca_la_cabecera_basta(self):
         colocados = ScenePainter()._colocar(self.scene, 1.0, False)
-        self.assertFalse([c for c in colocados if c[0] == "titulo" and "archivo" in c[3]])
+        # La cabecera del dibujo (rótulos de la escena) también dice «archivos»: aquí cuentan las carpetas.
+        cabecera = {id(l) for l in self.scene.labels}
+        self.assertFalse([c for c in colocados if c[0] == "titulo" and "archivo" in c[3]
+                          and id(c[1]) not in cabecera])
 
     def test_el_que_se_mira_saca_su_nombre(self):
         ruta = f"{ENORME}/h000.py"

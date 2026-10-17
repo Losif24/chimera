@@ -28,10 +28,6 @@ Rectangle {
     // El diálogo vive en `Main.qml` —es de toda la ventana, no de esta
     // barra— así que aquí sólo se pide que se abra.
     signal openThemeSettings()
-    // Las vistas del grupo FLUJO (Diagrama de flujo, Estructura) también aquí, junto al proyecto:
-    // con Estructura puesta, cambiar de proyecto en el selector enseña la del otro sin salir de ella.
-    signal modeRequested(string mode)
-
     height: theme.bar_h || 48
     color: theme.surface
 
@@ -122,30 +118,6 @@ Rectangle {
             enabled: !app.projects.busy && app.projects.current !== ""
             tip: "Olvidar este proyecto. Borra el índice; el código no se toca."
             onClicked: confirm.open()
-        }
-
-        Rectangle {
-            Layout.preferredWidth: 1
-            Layout.preferredHeight: 22
-            Layout.alignment: Qt.AlignVCenter
-            Layout.leftMargin: 2
-            Layout.rightMargin: 2
-            color: theme.border
-        }
-
-        // Sale de `app.modes`, como la barra de vistas del lienzo: el mismo icono, nombre y tecla.
-        Repeater {
-            model: app.modes
-            delegate: IconButton {
-                required property var modelData
-                required property int index
-                visible: modelData.group === "flujo"
-                iconName: modelData.icon
-                active: app.graph.mode === modelData.id
-                enabled: app.projects.current !== ""
-                tip: modelData.label + "  (" + (index === 9 ? 0 : index + 1) + ")\n" + modelData.hint
-                onClicked: bar.modeRequested(modelData.id)
-            }
         }
 
         Rectangle {

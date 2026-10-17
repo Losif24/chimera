@@ -297,6 +297,8 @@ class SinCopiarElDocumento(Base):
         self.assertGreater(nuevo, ancho)
         self.assertIn("palabraNuevaMuyLarga", self.tools.palabras("palabraN", 5))
         self.assertEqual(self.tools.anchoDeTexto("a\n\tbb\nccc", 8.0, 80.0), 80.0 + 16.0)
+        # Y cuántas líneas tiene: el canal de números nace con sus dígitos (EditorPane).
+        self.assertEqual(self.tools.lineasMedidas(), 3)
 
     def test_sugerencias_por_iniciales(self):
         self.doc.setPlainText("velas_totales = 1\nvalorTemporal = 2\nverMas = 3\n")

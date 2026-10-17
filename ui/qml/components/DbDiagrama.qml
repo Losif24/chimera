@@ -12,6 +12,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Shapes
+import "DbCifras.js" as Cifras
 
 Item {
     id: diagrama
@@ -80,7 +81,6 @@ Item {
     function _encendida(nombre) {
         return diagrama._relacionada(nombre) && (!diagrama._halladas || !!diagrama._halladas[nombre]);
     }
-    function _numero(n) { return Number(n).toLocaleString(Qt.locale("es_CO"), "f", 0); }
 
     function cargar() {
         if (diagrama.cargando || !diagrama.ruta) return;
@@ -677,7 +677,7 @@ Item {
                                         anchors.rightMargin: 10
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: caja.modelData.filas === null || caja.modelData.filas === undefined ? ""
-                                              : (diagrama.datos.aproximadas ? "≈" : "") + diagrama._numero(caja.modelData.filas)
+                                              : (diagrama.datos.aproximadas ? "≈" : "") + Cifras.numero(caja.modelData.filas)
                                         color: caja.elegidaAqui ? theme.ink_inverse : theme.ink_faint
                                         font.pixelSize: theme.tiny
                                         font.family: theme.mono

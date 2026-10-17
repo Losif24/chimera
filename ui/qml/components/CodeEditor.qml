@@ -215,6 +215,11 @@ VentanaSinMarco {
     //: guardar los devuelva tal y como estaban.
     readonly property string newline:
         root._activeTabData ? (root._activeTabData.newline || "LF") : "LF"
+    //: Con qué codificación se lee y se guarda, y cómo se sangra (el pie las enseña y las cambia).
+    readonly property string encoding:
+        root._activeTabData ? (root._activeTabData.encoding || "UTF-8") : "UTF-8"
+    readonly property string sangria:
+        root._activeTabData ? (root._activeTabData.sangria || "Espacios: 4") : "Espacios: 4"
     readonly property string language: root._activeTabData ? root._activeTabData.language : ""
     readonly property bool dirty: root._activeTabData ? root._activeTabData.dirty : false
     //: Relativa a la carpeta abierta en modo CODE: la ruta absoluta entera no
@@ -256,6 +261,20 @@ VentanaSinMarco {
         if (root.path) parts.push(root.path.split("/").pop() + (root.dirty ? "  ●" : ""));
         return parts.join("  —  ");
     }
+    //: El rótulo de la barra de título: proyecto en gris, archivo en claro y un punto si hay cambios,
+    //: sin la palabra «Chimera» (ya está el sello al lado). `_windowCaption` queda para el título del sistema.
+    readonly property string _rotuloBarra: {
+        function esc(t) { return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+        var folder = root.standalone
+            ? root.standaloneRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+            : app.projects.current;
+        var archivo = root.path ? root.path.split("/").pop() : "";
+        var gris = "<font color=\"" + theme.ink_faint + "\">";
+        var texto = folder ? gris + esc(folder) + "</font>" : "";
+        if (archivo) texto += (folder ? gris + "  /  </font>" : "") + esc(archivo)
+                              + (root.dirty ? gris + "  ●</font>" : "");
+        return texto !== "" ? texto : gris + "Chimera</font>";
+    }
 
     // Dos pestañas con el mismo nombre (dos `__init__.py`): cada una enseña
     // su carpeta al lado, como VS Code.
@@ -287,9 +306,9 @@ VentanaSinMarco {
     //: Los botones de las bandas de arriba: un punto más pequeños que los
     //: de un diálogo, para que quepan en 36 px con aire.
     component BarButton: IconButton {
-        width: 24
-        height: 24
-        iconSize: 12
+        width: 26
+        height: 26
+        iconSize: 13
         leftPadding: 6
         rightPadding: 6
         quiet: true
@@ -476,6 +495,7 @@ VentanaSinMarco {
         } else {
             openTabsModel.append({path: tab, fileRoot: root._currentFileRoot(), untitled: false,
                                   language: root._lenguajeDe(tab), dirty: false, newline: "LF",
+                                  encoding: "UTF-8", sangria: "Espacios: 4",
                                   grupo: root.grupoFoco, diferida: false});
             root.currentIndex = openTabsModel.count - 1;
             root._rememberSession();
@@ -495,7 +515,7 @@ VentanaSinMarco {
     property var _antesDeEnfoque: null
     property bool siempreEncima: app.uiPref("code.encima") === "true"
     onSiempreEncimaChanged: app.setUiPref("code.encima", root.siempreEncima ? "true" : "false")
-    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
+    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint
            | (root.siempreEncima ? Qt.WindowStaysOnTopHint : 0)
 
     function _paneles() {
@@ -835,7 +855,7 @@ VentanaSinMarco {
         for (var i = 0; i < openTabsModel.count; i++) {
             var pane = root._pane(i);
             if (pane && !pane.untitled && pane.dirty && root._clave(pane.diskPath) === root._clave(ruta)) {
-                var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
+                var escrito = pane.escribir("", false);
                 if (escrito.ok) { pane.dirty = false; pane.diskStamp = escrito.stamp || ""; }
             }
         }
@@ -897,7 +917,7 @@ VentanaSinMarco {
             return;
         }
         if (pane.dirty) {
-            var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
+            var escrito = pane.escribir("", false);
             if (!escrito.ok) { root.flash("No se pudo guardar antes de ejecutar"); return; }
             pane.dirty = false;
             pane.diskStamp = escrito.stamp || "";
@@ -969,7 +989,7 @@ VentanaSinMarco {
         for (var i = 0; i < openTabsModel.count; i++) {
             var pane = root._pane(i);
             if (pane && !pane.untitled && pane.dirty) {
-                var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
+                var escrito = pane.escribir("", false);
                 if (escrito.ok) { pane.dirty = false; pane.diskStamp = escrito.stamp || ""; }
             }
         }
@@ -1553,6 +1573,8 @@ VentanaSinMarco {
     Shortcut { sequences: root.atajo("cursor.arriba"); onActivated: root.orden("cursor.arriba") }
     Shortcut { sequences: root.atajo("cursor.abajo"); onActivated: root.orden("cursor.abajo") }
     Shortcut { sequences: root.atajo("cursor.apariciones"); onActivated: root.orden("cursor.apariciones") }
+    Shortcut { sequences: root.atajo("cursor.siguiente"); onActivated: root.orden("cursor.siguiente") }
+    Shortcut { sequences: root.atajo("codigo.parejaLlave"); onActivated: root.orden("codigo.parejaLlave") }
     Shortcut { sequences: root.atajo("buscar.reemplazarProyecto"); onActivated: root.orden("buscar.reemplazarProyecto") }
     Shortcut { sequences: root.atajo("ejecutar.depurar"); onActivated: root.orden("ejecutar.depurar") }
     Shortcut { sequences: root.atajo("sql.actual"); enabled: root._esSql; onActivated: root.orden("sql.actual") }
@@ -1625,6 +1647,8 @@ VentanaSinMarco {
         case "cursor.arriba": { var p = root._paneEditable(); if (p) p.addCursorVertical(-1); } break;
         case "cursor.abajo": { var p = root._paneEditable(); if (p) p.addCursorVertical(1); } break;
         case "cursor.apariciones": { var p = root._paneEditable(); if (p) p.cursorsAtOccurrences(); } break;
+        case "cursor.siguiente": { var p = root._paneEditable(); if (p) p.addNextOccurrence(); } break;
+        case "codigo.parejaLlave": { var p = root._paneEditable(); if (p) p.goToMatchingBracket(); } break;
         case "buscar.reemplazarProyecto": root.openReplace(); break;
         case "ejecutar.depurar": root.continuarOEjecutar(); break;
         case "sql.actual": if (root._esSql) { root.ejecutarSqlEnDb("actual"); } break;
@@ -1654,6 +1678,17 @@ VentanaSinMarco {
         case "menu.carpetaDatos": app.openDataFolder(); break;
         case "menu.launcher": root.returnToLauncher(); break;
         case "menu.cerrarVentana": root.close(); break;
+        // La sangría, la codificación y los saltos de línea: los menús del pie (`abrirMenuDelPie`).
+        case "sangria.cambiar": root.abrirMenuDelPie(sangriaMenu, pieSangria); break;
+        case "sangria.detectar": { var p = root._paneEditable(); if (p) p.detectarSangriaDeNuevo(); } break;
+        case "archivo.codificacion": root.abrirMenuDelPie(codificacionMenu, pieCodificacion); break;
+        case "archivo.saltos": root.abrirMenuDelPie(saltosMenu, pieSaltos); break;
+        // Editar → Transformar (ver `ui/transformar.py`): «texto.» + el nombre de la orden.
+        case "texto.ordenarAsc": case "texto.ordenarDesc": case "texto.quitarRepetidas":
+        case "texto.unirLineas": case "texto.mayusculas": case "texto.minusculas":
+        case "texto.recortarEspacios": case "texto.jsonFormatear": case "texto.jsonCompactar":
+        case "texto.sangriaEspacios": case "texto.sangriaTabs":
+            { var p = root._paneEditable(); if (p) p.transformar(id.substring(6), false); } break;
         // La paleta misma.
         case "paleta.archivos": root.abrirPaleta(""); break;
         case "paleta.ordenes": root.abrirPaleta(">"); break;
@@ -1666,7 +1701,9 @@ VentanaSinMarco {
         if (!root._esSql) fuera.push("sql.actual", "sql.todo");
         if (!root.dividido) fuera.push("editor.unir", "editor.mitadDerecha");
         if (!root.path) fuera.push("historia.ver", "menu.revertir", "menu.copiarRuta", "menu.copiarRelativa",
-                                   "menu.revelarArbol", "menu.revelarSistema", "paleta.simbolos");
+                                   "menu.revelarArbol", "menu.revelarSistema", "paleta.simbolos",
+                                   "texto.*", "sangria.*", "archivo.codificacion", "archivo.saltos",
+                                   "codigo.parejaLlave", "cursor.siguiente");
         if (root._nothingOpen) fuera.push("carpeta.cerrar", "archivo.nuevoEnCarpeta", "menu.nuevaCarpeta");
         if (!root.depurando) fuera.push("ejecutar.paso", "ejecutar.entrar", "ejecutar.salir");
         return fuera;
@@ -1846,6 +1883,7 @@ VentanaSinMarco {
             var ruta = root._pathForTab(t.ruta);
             openTabsModel.append({path: ruta, fileRoot: root._currentFileRoot(), untitled: false,
                                   language: root._lenguajeDe(ruta), dirty: false, newline: "LF",
+                                  encoding: "UTF-8", sangria: "Espacios: 4",
                                   grupo: vacia ? t.grupo : root.grupoFoco, diferida: true});
             indices.push(openTabsModel.count - 1);
             pendientes.push({indice: openTabsModel.count - 1, estado: t});
@@ -2226,7 +2264,8 @@ VentanaSinMarco {
         } else {
             openTabsModel.append({path: filePath, fileRoot: root._currentFileRoot(),
                                   untitled: false, language: root._lenguajeDe(filePath), dirty: false,
-                                  newline: "LF", grupo: grupo === undefined ? root.grupoFoco : grupo,
+                                  newline: "LF", encoding: "UTF-8", sangria: "Espacios: 4",
+                                  grupo: grupo === undefined ? root.grupoFoco : grupo,
                                   diferida: false});
             root.currentIndex = openTabsModel.count - 1;
         }
@@ -2270,7 +2309,7 @@ VentanaSinMarco {
             // Sin leer, nadie ha podido escribir en ella (y guardarla dejaría el archivo vacío).
             var igual = !pane._leida
                      || (pane.untitled ? pane.text === ""
-                                       : app.igualQueEnDisco(pane.diskPath, pane.text, pane.newline));
+                                       : app.igualQueEnDisco(pane.diskPath, pane.text, pane.newline, pane.encoding));
             if (!igual) continue;
             pane.dirty = false;
             openTabsModel.setProperty(i, "dirty", false);
@@ -2324,7 +2363,7 @@ VentanaSinMarco {
             var pane = root._pane(lista[k]);
             if (pane && pane.dirty) {
                 if (pane.untitled) { quedan++; continue; }
-                var escrito = app.writeFile(pane.diskPath, pane.text, pane.newline);
+                var escrito = pane.escribir("", true);
                 if (!escrito.ok) {
                     errorNote.text = "No se ha podido guardar " + pane.path + ": " + escrito.error;
                     quedan++;
@@ -2405,6 +2444,7 @@ VentanaSinMarco {
         root._untitledCounter += 1;
         openTabsModel.append({path: "Sin título-" + root._untitledCounter, fileRoot: "",
                               untitled: true, language: "", dirty: false, newline: "LF",
+                              encoding: "UTF-8", sangria: "Espacios: 4",
                               grupo: root.grupoFoco, diferida: false});
         root.currentIndex = openTabsModel.count - 1;
         root._present();
@@ -2469,7 +2509,9 @@ VentanaSinMarco {
         if (!pane || !absolutePath) return;
         if (pane.cargando) { root.flash("Termina de abrirse en un momento: guárdalo entonces"); return; }
         pane.asegurarLeida();               // una restaurada sin mirar aún guardaría un archivo vacío
-        var result = app.writeFile(absolutePath, pane.text, pane.newline);
+        // Un archivo nuevo toma los saltos y la codificación de su .editorconfig; uno que ya existía, los suyos.
+        if (pane.untitled) pane.tomarReglasDeArchivoNuevo(absolutePath);
+        var result = pane.escribir(absolutePath, true);
         if (!result.ok) { errorNote.text = "No se ha podido guardar: " + result.error; return; }
         var shown = root._pathForTab(absolutePath);
         openTabsModel.setProperty(index, "path", shown);
@@ -2479,10 +2521,15 @@ VentanaSinMarco {
         pane.dirty = false;
         pane.diskStamp = result.stamp || "";
         pane.diskConflict = false;
+        pane.estrenarRuta();                // las reglas de SU carpeta, ya con la ruta puesta
         root._rememberSession();
         sidebar.reload();
         root.refreshGit(true);
-        root.flash("Guardado como " + shown.split("/").pop());
+        root.flash(root._conNotas("Guardado como " + shown.split("/").pop(), result));
+    }
+    //: «Guardado» y, si al guardar se arregló algo (espacios del final, otra codificación), el qué.
+    function _conNotas(frase, resultado) {
+        return resultado.notas && resultado.notas.length > 0 ? frase + "  ·  " + resultado.notas.join("  ·  ") : frase;
     }
 
     // Las sin título se quedan: cada una necesita su ruta (Guardar como).
@@ -2492,7 +2539,7 @@ VentanaSinMarco {
             var pane = root._pane(i);
             if (!pane || !pane.dirty) continue;
             if (pane.untitled) { pending++; continue; }
-            var result = app.writeFile(pane.diskPath, pane.text, pane.newline);
+            var result = pane.escribir("", true);
             if (!result.ok) {
                 errorNote.text = "No se ha podido guardar " + pane.path + ": " + result.error;
                 continue;
@@ -2576,7 +2623,7 @@ VentanaSinMarco {
     function _saveActive() {
         var pane = root._activePane();
         if (!pane || pane.esImagen || pane.cargando) return;
-        var result = app.writeFile(pane.diskPath, pane.text, pane.newline);
+        var result = pane.escribir("", true);
         if (result.ok) {
             pane.dirty = false;
             // La huella de lo que acaba de quedar en disco: sin esto, el
@@ -2588,7 +2635,7 @@ VentanaSinMarco {
             root.refreshGit(true);
             buscarPanel.motor.tocar(pane.diskPath);
             root._pedirSimbolos();
-            root.flash("Guardado");
+            root.flash(root._conNotas("Guardado", result));
         } else {
             errorNote.text = "No se ha podido guardar: " + result.error;
         }
@@ -2761,9 +2808,10 @@ VentanaSinMarco {
                 width: Math.max(0, Math.min(implicitWidth, _maxRight - _minX))
                 x: Math.max(_minX, Math.min((parent.width - width) / 2, _maxRight - width))
                 anchors.verticalCenter: parent.verticalCenter
-                text: root._windowCaption
-                elide: Text.ElideMiddle
-                color: theme.ink_faint
+                text: root._rotuloBarra
+                textFormat: Text.StyledText
+                elide: Text.ElideRight
+                color: theme.ink
                 font.pixelSize: theme.small
                 font.family: theme.ui
             }
@@ -2893,6 +2941,7 @@ VentanaSinMarco {
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
 
                     Row {
+                        id: filaPestanasIzq
                         anchors.left: parent.left
                         anchors.leftMargin: 6
                         anchors.right: herramientasIzquierda.left
@@ -2901,19 +2950,24 @@ VentanaSinMarco {
                         spacing: 2
                         clip: true
                         Repeater {
+                            id: repPestanasIzq
                             model: ["archivos", "buscar"].filter(function(m) { return !root.suelto(m); })
                             delegate: Rectangle {
                                 id: pestanaIzq
                                 required property var modelData
                                 readonly property bool elegida: root._pestanaIzquierda === modelData
-                                width: pestanaIzqTexto.width + 14
-                                height: 18
+                                //: Si no caben, se reparten el sitio a partes iguales (el texto se acorta con «…»):
+                                //: antes se pisaban y se cortaba una letra.
+                                width: Math.min(pestanaIzqTexto.implicitWidth + 14,
+                                                Math.max(30, (filaPestanasIzq.width - filaPestanasIzq.spacing
+                                                              * (repPestanasIzq.count - 1)) / Math.max(1, repPestanasIzq.count)))
+                                height: 16
                                 radius: theme.radius_small
                                 color: elegida ? theme.accent : pestanaIzqRaton.containsMouse ? theme.raised : "transparent"
                                 Text {
                                     id: pestanaIzqTexto
                                     anchors.centerIn: parent
-                                    width: Math.min(implicitWidth, 110)
+                                    width: Math.min(implicitWidth, pestanaIzq.width - 10)
                                     elide: Text.ElideRight
                                     text: pestanaIzq.modelData === "buscar" ? "BUSCAR"
                                                                            : (root._nombreCarpeta || "archivos").toUpperCase()
@@ -2922,7 +2976,7 @@ VentanaSinMarco {
                                     font.pixelSize: theme.tiny
                                     font.family: theme.ui
                                     font.weight: Font.DemiBold
-                                    font.letterSpacing: 0.9
+                                    font.letterSpacing: 0.5
                                 }
                                 MouseArea {
                                     id: pestanaIzqRaton
@@ -2951,7 +3005,7 @@ VentanaSinMarco {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
                         BarButton {
-                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen
+                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen && columnaIzquierda.width >= 230
                             iconName: "file"
                             tip: "Nuevo archivo en la raíz"
                             onClicked: {
@@ -2961,7 +3015,7 @@ VentanaSinMarco {
                             }
                         }
                         BarButton {
-                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen
+                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen && columnaIzquierda.width >= 230
                             iconName: "folder"
                             tip: "Nueva carpeta en la raíz"
                             onClicked: {
@@ -3637,11 +3691,16 @@ VentanaSinMarco {
                             color: tab.current ? theme.background
                                  : tab.hovered ? theme.raised : "transparent"
                             Behavior on color { ColorAnimation { duration: theme.fast } }
+                            Accessible.role: Accessible.PageTab
+                            Accessible.name: model.path.split("/").pop() + (model.dirty ? " (sin guardar)" : "")
+                            Accessible.selected: tab.current
 
                             Rectangle {
                                 visible: tab.current
-                                width: parent.width
+                                x: 10
+                                width: parent.width - 20
                                 height: 2
+                                radius: 1
                                 color: tab.enfocada || !root.dividido ? theme.accent : theme.border_strong
                             }
                             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border }
@@ -3710,14 +3769,16 @@ VentanaSinMarco {
                             // Donde va el aspa: un punto si hay cambios sin
                             // guardar; el aspa, al pasar el ratón o en la
                             // abierta ya guardada.
+                            //: 22 px a la vista y 26 px para el ratón (el centro no se mueve): el aspa de 18 px
+                            //: obligaba a afinar la puntería justo donde se cierra sin guardar.
                             Rectangle {
                                 id: closeBtn
                                 readonly property bool showClose: tab.hovered || (tab.current && !model.dirty)
                                 anchors.right: parent.right
-                                anchors.rightMargin: 8
+                                anchors.rightMargin: 6
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 18
-                                height: 18
+                                width: 22
+                                height: 22
                                 radius: theme.radius_small
                                 color: closeMouse.containsMouse ? theme.overlay : "transparent"
                                 Behavior on color { ColorAnimation { duration: theme.fast } }
@@ -3741,6 +3802,7 @@ VentanaSinMarco {
                                 MouseArea {
                                     id: closeMouse
                                     anchors.fill: parent
+                                    anchors.margins: -2
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: root.closeTab(index)
@@ -3878,15 +3940,15 @@ VentanaSinMarco {
                                     visible: !!root._destinoSql.produccion
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: prodSqlTexto.implicitWidth + 8
-                                    height: 14
-                                    radius: 2
+                                    height: 16
+                                    radius: 3
                                     color: theme.accent
                                     Text {
                                         id: prodSqlTexto
                                         anchors.centerIn: parent
                                         text: "PROD"
                                         color: theme.ink_inverse
-                                        font.pixelSize: 8
+                                        font.pixelSize: theme.tiny
                                         font.family: theme.ui
                                         font.weight: Font.Bold
                                     }
@@ -4493,17 +4555,23 @@ VentanaSinMarco {
                                     rightPadding: 6
                                     leftPadding: 3
                                     Rectangle {
+                                        id: puntoDepurar
                                         width: 6
                                         height: 6
                                         radius: 3
                                         anchors.verticalCenter: parent.verticalCenter
                                         color: barraDepurar.enError ? theme.danger
                                              : barraDepurar.enPausa ? theme.accent : theme.positive
+                                        //: Late sólo mientras corre; en pausa, con animaciones reducidas o
+                                        //: al pararse, queda entero (antes podía quedarse a medio apagar).
                                         SequentialAnimation on opacity {
+                                            id: latido
                                             running: !barraDepurar.enPausa && barraDepurar.visible
+                                                     && theme.reducedMotion !== true
                                             loops: Animation.Infinite
                                             NumberAnimation { to: 0.3; duration: 500 }
                                             NumberAnimation { to: 1; duration: 500 }
+                                            onRunningChanged: if (!running) puntoDepurar.opacity = 1
                                         }
                                     }
                                     Text {
@@ -4729,7 +4797,7 @@ VentanaSinMarco {
                                             // autoguardado es silencioso a
                                             // propósito, no un "Guardado" cada
                                             // 1,2 s mientras se teclea sin parar.
-                                            var result = app.writeFile(diskPath, text, newline);
+                                            var result = escribir("", false);
                                             if (result.ok) {
                                                 dirty = false;
                                                 diskStamp = result.stamp || "";
@@ -4740,6 +4808,20 @@ VentanaSinMarco {
                                         onNewlineChanged: {
                                             if (index >= 0 && index < openTabsModel.count) {
                                                 openTabsModel.setProperty(index, "newline", newline);
+                                            }
+                                        }
+                                        //: `setProperty` avisa (`dataChanged`) aunque el valor sea el mismo, y `indentLabel`
+                                        //: suena al crearse el editor, dentro de la cuenta de `_aLaVista`: sólo si cambia.
+                                        onEncodingChanged: {
+                                            if (index >= 0 && index < openTabsModel.count
+                                                    && openTabsModel.get(index).encoding !== encoding) {
+                                                openTabsModel.setProperty(index, "encoding", encoding);
+                                            }
+                                        }
+                                        onIndentLabelChanged: {
+                                            if (index >= 0 && index < openTabsModel.count
+                                                    && openTabsModel.get(index).sangria !== indentLabel) {
+                                                openTabsModel.setProperty(index, "sangria", indentLabel);
                                             }
                                         }
                                         onDirtyChanged: {
@@ -5371,17 +5453,13 @@ VentanaSinMarco {
         }
 
         // ── pie: qué archivo, en qué lenguaje, dónde está el cursor ───────
-        // El salto de línea SÍ se lee del archivo (`readFile` lo devuelve) y
-        // se enseña tal cual.  Antes ponía "LF" escrito a mano con el
-        // argumento de que guardar siempre dejaba `\n`: era verdad, y ése
-        // era justo el problema —el pie no mentía, mentía el guardado, que
-        // convertía un archivo Windows entero sin avisar—.  La codificación
-        // sí sigue fija: `readFile` se niega a abrir lo que no sea UTF-8, así
-        // que aquí no hay nada más que pueda salir.
+        // Línea, sangría, codificación y saltos de línea son los del archivo y se pueden cambiar:
+        // cada uno es un `PieBoton` que abre «Ir a la línea» o su menú (`abrirMenuDelPie`).
         Rectangle {
+            id: pieFondo
             visible: !root.modoMini
             Layout.fillWidth: true
-            Layout.preferredHeight: 22
+            Layout.preferredHeight: 24
             color: theme.surface
 
             Rectangle { width: parent.width; height: 1; color: theme.border }
@@ -5396,7 +5474,7 @@ VentanaSinMarco {
                     visible: root.path !== ""
                     text: root.dirty ? "●  sin guardar" : "guardado"
                     color: root.dirty ? theme.ink : theme.ink_faint
-                    font.pixelSize: theme.tiny
+                    font.pixelSize: theme.small
                     font.family: theme.ui
                 }
 
@@ -5411,8 +5489,7 @@ VentanaSinMarco {
                         : root._terminoConError ? theme.danger : res.detenido ? theme.ink_faint : theme.positive
                     visible: depuracion.estado !== ""
                     Layout.preferredWidth: estadoEjecucionFila.implicitWidth
-                    Layout.preferredHeight: 18
-                    Layout.alignment: Qt.AlignVCenter
+                    Layout.fillHeight: true
                     Row {
                         id: estadoEjecucionFila
                         anchors.verticalCenter: parent.verticalCenter
@@ -5440,7 +5517,7 @@ VentanaSinMarco {
                                   ? "Terminó bien · " + Number(estadoEjecucion.res.segundos || 0).toFixed(2) + " s"
                                 : "Terminó con código " + estadoEjecucion.res.codigo
                             color: estadoEjecucion.tinta
-                            font.pixelSize: theme.tiny
+                            font.pixelSize: theme.small
                             font.family: theme.ui
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -5467,7 +5544,7 @@ VentanaSinMarco {
                     Text {
                         text: root.gitInfo.branch
                         color: theme.ink_dim
-                        font.pixelSize: theme.tiny
+                        font.pixelSize: theme.small
                         font.family: theme.mono
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -5475,7 +5552,7 @@ VentanaSinMarco {
                         visible: root.gitInfo.changes > 0
                         text: "·  " + root.gitInfo.changes + (root.gitInfo.changes === 1 ? " cambio" : " cambios")
                         color: theme.ink_faint
-                        font.pixelSize: theme.tiny
+                        font.pixelSize: theme.small
                         font.family: theme.ui
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -5489,11 +5566,12 @@ VentanaSinMarco {
                 Item {
                     visible: root.path !== "" && root._fileProblems > 0
                     Layout.preferredWidth: avisos.implicitWidth + 12
-                    Layout.preferredHeight: 18
-                    Layout.alignment: Qt.AlignVCenter
+                    Layout.fillHeight: true
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.topMargin: 2
+                        anchors.bottomMargin: 2
                         radius: theme.radius_small
                         color: avisoMouse.containsMouse ? theme.raised : "transparent"
                         Behavior on color { ColorAnimation { duration: theme.fast } }
@@ -5511,7 +5589,7 @@ VentanaSinMarco {
                         Text {
                             text: root._fileProblems
                             color: theme.warning
-                            font.pixelSize: theme.tiny
+                            font.pixelSize: theme.small
                             font.family: theme.mono
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -5553,7 +5631,7 @@ VentanaSinMarco {
                     Text {
                         text: Math.round(root.fontScale * 100) + "%"
                         color: zoomResetMouse.containsMouse ? theme.ink : theme.ink_faint
-                        font.pixelSize: theme.tiny
+                        font.pixelSize: theme.small
                         font.family: theme.mono
                         anchors.verticalCenter: parent.verticalCenter
                         horizontalAlignment: Text.AlignHCenter
@@ -5589,54 +5667,48 @@ VentanaSinMarco {
                     color: theme.border
                 }
 
-                Text {
+                //: Una imagen no tiene líneas ni codificación: su pie lo lleva el visor. Con el pie
+                //: compacto sólo queda la posición.
+                RowLayout {
                     visible: root.path !== "" && root.language !== "Imagen"
-                    text: "Ln " + (root._activePane() ? root._activePane().currentLine : 1)
-                          + ", Col " + (root._activePane() ? root._activePane().currentColumn : 1)
-                    color: lineaColMouse.containsMouse ? theme.ink : theme.ink_faint
-                    font.pixelSize: theme.tiny
-                    font.family: theme.mono
-                    // Como en VS Code: un clic en la posición abre «Ir a la línea».
-                    MouseArea {
-                        id: lineaColMouse
-                        anchors.fill: parent
-                        anchors.margins: -4
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.irALinea()
-                        ToolTip.visible: containsMouse
-                        ToolTip.delay: 600
-                        ToolTip.text: "Ir a la línea…  (" + root.textoAtajo("ir.linea") + ")"
+                    spacing: 2
+                    Layout.fillHeight: true
+
+                    PieBoton {
+                        id: pieLinea
+                        texto: "Ln " + (root._activePane() ? root._activePane().currentLine : 1)
+                               + ", Col " + (root._activePane() ? root._activePane().currentColumn : 1)
+                        plantilla: "Ln 00000, Col 000"
+                        alDerecha: true
+                        tip: "Ir a la línea…  (" + root.textoAtajo("ir.linea") + ")"
+                        Layout.fillHeight: true
+                        onPulsado: root.irALinea()
                     }
-                }
-                Rectangle {
-                    visible: root.path !== "" && !root._pieCompacto && root.language !== "Imagen"
-                    // `Layout.preferredWidth/Height` y no `width`/`height`:
-                    // dentro de un layout, el tamaño de un hijo lo pone el
-                    // layout, y un `height: 12` escrito a mano compite con él
-                    // —Qt lo llama comportamiento indefinido—. Con
-                    // `Layout.alignment` puesto, el layout usa el tamaño
-                    // PREFERIDO, y el de un `Rectangle` pelado es cero: la
-                    // raya se quedaba en 0×0, o sea invisible.
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 12
-                    Layout.alignment: Qt.AlignVCenter
-                    color: theme.border
-                }
-                Text {
-                    //: Una imagen no tiene líneas ni codificación: su pie lo lleva el visor.
-                    visible: root.path !== "" && !root._pieCompacto && root.language !== "Imagen"
-                    text: root.newline
-                    color: theme.ink_faint
-                    font.pixelSize: theme.tiny
-                    font.family: theme.mono
-                }
-                Text {
-                    visible: root.path !== "" && !root._pieCompacto && root.language !== "Imagen"
-                    text: "UTF-8"
-                    color: theme.ink_faint
-                    font.pixelSize: theme.tiny
-                    font.family: theme.mono
+                    PieBoton {
+                        id: pieSangria
+                        visible: !root._pieCompacto
+                        texto: root.sangria
+                        tip: "Sangría: " + root.sangria + (root._activePane() ? " (" + root._activePane().indentPorQue + ")" : "")
+                             + ". Pulsa para cambiarla"
+                        Layout.fillHeight: true
+                        onPulsado: root.orden("sangria.cambiar")
+                    }
+                    PieBoton {
+                        id: pieCodificacion
+                        visible: !root._pieCompacto
+                        texto: root.encoding
+                        tip: "Codificación del archivo (" + root.encoding + "). Pulsa para reabrirlo o guardarlo con otra"
+                        Layout.fillHeight: true
+                        onPulsado: root.orden("archivo.codificacion")
+                    }
+                    PieBoton {
+                        id: pieSaltos
+                        visible: !root._pieCompacto
+                        texto: root.newline
+                        tip: "Saltos de línea del archivo (" + root.newline + "). Pulsa para cambiarlos"
+                        Layout.fillHeight: true
+                        onPulsado: root.orden("archivo.saltos")
+                    }
                 }
                 Rectangle {
                     visible: root.path !== "" && root.language !== ""
@@ -5665,7 +5737,7 @@ VentanaSinMarco {
                     visible: root.language !== ""
                     text: root.language
                     color: theme.ink_dim
-                    font.pixelSize: theme.tiny
+                    font.pixelSize: theme.small
                     font.family: theme.ui
                     font.weight: Font.DemiBold
                 }
@@ -5673,7 +5745,7 @@ VentanaSinMarco {
                     visible: openTabsModel.count > 1 && !root._pieCompacto
                     text: (root.currentIndex + 1) + " / " + openTabsModel.count
                     color: theme.ink_faint
-                    font.pixelSize: theme.tiny
+                    font.pixelSize: theme.small
                     font.family: theme.mono
                 }
             }
@@ -5707,6 +5779,118 @@ VentanaSinMarco {
     function ocultarBuscar() {
         if (root.suelto("buscar")) root.ocultarSuelto("buscar");
         else if (root._pestanaIzquierda === "buscar") root.sidebarOpen = false;
+    }
+
+    // ── los menús del pie: sangría, codificación y saltos de línea ──────────────
+    //: Se abren encima de su botón (el pie está pegado al borde de abajo), con el borde derecho
+    //: de los dos alineado. Con el pie compacto, o si el botón no se ve, pegados al borde derecho.
+    function abrirMenuDelPie(menu, boton) {
+        var pane = root._paneEditable();
+        if (!pane || !root.path || root.language === "Imagen") return;
+        var delBoton = boton.visible && boton.width > 0;
+        var referencia = delBoton ? boton : pieFondo;
+        var x = delBoton ? boton.width - menu.menuWidth : pieFondo.width - menu.menuWidth - theme.space_2;
+        menu.popup(referencia, x, -menu.implicitHeight - theme.space_1);
+    }
+    //: Un nombre de la lista de codificaciones, con una frase llana al pararse encima. Un componente
+    //: de archivo no ve los `id` de este: la actual llega por `actual`.
+    component EntradaCodificacion: ThemedMenuItem {
+        required property var modelData
+        property string actual: ""
+        text: modelData.nombre
+        marked: modelData.nombre === actual
+        ToolTip.visible: hovered && modelData.detalle !== ""
+        ToolTip.delay: 500
+        ToolTip.text: modelData.detalle
+    }
+
+    ThemedMenu {
+        id: sangriaMenu
+        menuWidth: 300
+        itemHeight: 26
+        checkColumn: true
+        //: La pestaña de la que se abrió, mirada al abrir (la lista de editores se crea sobre la marcha).
+        property var pane: null
+        onAboutToShow: sangriaMenu.pane = root._activePane()
+        readonly property string estilo: pane ? pane.indentStyle : "espacios"
+        readonly property int ancho: pane ? pane.indentWidth : 4
+
+        ThemedMenuItem { titulo: true; text: "Lo que escribe la tecla Tab" }
+        Repeater {
+            model: [{estilo: "espacios", ancho: 2}, {estilo: "espacios", ancho: 3}, {estilo: "espacios", ancho: 4},
+                    {estilo: "espacios", ancho: 8}, {estilo: "tabs", ancho: 2}, {estilo: "tabs", ancho: 4},
+                    {estilo: "tabs", ancho: 8}]
+            delegate: ThemedMenuItem {
+                required property var modelData
+                text: (modelData.estilo === "tabs" ? "Tabulaciones: " : "Espacios: ") + modelData.ancho
+                marked: modelData.estilo === sangriaMenu.estilo && modelData.ancho === sangriaMenu.ancho
+                onTriggered: { if (sangriaMenu.pane) sangriaMenu.pane.ponerSangria(modelData.estilo, modelData.ancho); }
+            }
+        }
+        MenuLine {}
+        ThemedMenuItem { titulo: true; text: "Lo que ya está escrito" }
+        ThemedMenuItem { text: "Convertir la sangría a espacios"; onTriggered: root.orden("texto.sangriaEspacios") }
+        ThemedMenuItem { text: "Convertir la sangría a tabulaciones"; onTriggered: root.orden("texto.sangriaTabs") }
+        MenuLine {}
+        ThemedMenuItem { text: "Detectar la sangría del archivo"; onTriggered: root.orden("sangria.detectar") }
+    }
+
+    ThemedMenu {
+        id: saltosMenu
+        menuWidth: 300
+        itemHeight: 26
+        checkColumn: true
+        property var pane: null
+        onAboutToShow: saltosMenu.pane = root._activePane()
+
+        ThemedMenuItem { titulo: true; text: "Saltos de línea al guardar" }
+        Repeater {
+            model: [{clave: "LF", texto: "LF  ·  Linux y macOS"}, {clave: "CRLF", texto: "CRLF  ·  Windows"},
+                    {clave: "CR", texto: "CR  ·  Mac antiguo"}]
+            delegate: ThemedMenuItem {
+                required property var modelData
+                text: modelData.texto
+                marked: modelData.clave === root.newline
+                onTriggered: { if (saltosMenu.pane) saltosMenu.pane.ponerSaltos(modelData.clave); }
+            }
+        }
+    }
+
+    ThemedMenu {
+        id: codificacionMenu
+        menuWidth: 300
+        itemHeight: 26
+        checkColumn: true
+        property var pane: null
+        onAboutToShow: codificacionMenu.pane = root._activePane()
+        readonly property var lista: app.encodings()
+
+        ThemedMenu {
+            title: "Reabrir con codificación"
+            menuWidth: 300
+            itemHeight: 26
+            checkColumn: true
+            Repeater {
+                model: codificacionMenu.lista
+                delegate: EntradaCodificacion {
+                    actual: root.encoding
+                    onTriggered: { if (codificacionMenu.pane) codificacionMenu.pane.reabrirConCodificacion(modelData.nombre); }
+                }
+            }
+        }
+        ThemedMenu {
+            title: "Guardar con codificación"
+            menuWidth: 300
+            itemHeight: 26
+            checkColumn: true
+            Repeater {
+                model: codificacionMenu.lista
+                delegate: EntradaCodificacion {
+                    actual: root.encoding
+                    onTriggered: { if (codificacionMenu.pane) codificacionMenu.pane.ponerCodificacion(modelData.nombre); }
+                }
+            }
+        }
     }
 
     //: El de una pestaña: cerrar esa, las demás, las de la derecha, las

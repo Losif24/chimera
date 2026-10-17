@@ -423,7 +423,6 @@ ApplicationWindow {
             id: projectBar
             Layout.fillWidth: true
             onFlash: function(message) { window.flash(message); }
-            onModeRequested: function(mode) { app.graph.setMode(mode); }
             onOpenCode: function(folder) { ipc.send("code", { cmd: "openFolder", folder: folder }); }
             onOpenCodeForCurrentProject: ipc.send("code", { cmd: "openProject", name: app.projects.current })
             onHome: window.returnToLauncher()
@@ -650,6 +649,12 @@ ApplicationWindow {
 
                     onHovered: function(path) {
                         window.hovered = path;
+                        if (path.indexOf("barra::") === 0) {
+                            gracia.stop();
+                            barraCard.info = app.graph.barraInfo(path);
+                            return;
+                        }
+                        if (barraCard.hasInfo) { barraCard.info = ({}); }
                         if (inspector.renaming) return;
                         if (path) {
                             gracia.stop();
@@ -658,12 +663,15 @@ ApplicationWindow {
                             gracia.restart();
                         }
                     }
-                    onPicked: function(path) { app.graph.select(path); files.revealSelected(); }
-                    onActivated: function(path) { window.abrirOEntrar(path); }
+                    onPicked: function(path) { if (path.indexOf("barra::") === 0) return; app.graph.select(path); files.revealSelected(); }
+                    onActivated: function(path) { if (path.indexOf("barra::") === 0) return; window.abrirOEntrar(path); }
                     onCleared: app.graph.clearSelection()
                     onFlash: function(message) { window.flash(message); }
                     onFullscreenToggled: window.graphFullscreen = !window.graphFullscreen
-                    onMenuRequested: function(path, x, y) { window.acciones(path, canvas, x, y); }
+                    onMenuRequested: function(path, x, y) {
+                        if (path.indexOf("barra::") === 0) return;
+                        window.acciones(path, canvas, x, y);
+                    }
                     onZoneMenuRequested: function(folder, x, y) {
                         folderMenu.carpeta = folder;
                         folderMenu.popup(canvas, Qt.point(x, y));
@@ -678,7 +686,7 @@ ApplicationWindow {
                     anchors.bottomMargin: theme.space_3
                     expanded: window.fichaAmpliada
                     // Mientras se lleva un archivo a otra carpeta, la ficha no estorba.
-                    oculta: canvas.carrying !== ""
+                    oculta: canvas.carrying !== "" || barraCard.hasInfo
                     cortado: window.cortado
                     onToggleRequested: window.alternarFicha()
                     onMenuRequested: function(x, y) { window.acciones(info.path, inspector, x, y); }
@@ -691,6 +699,24 @@ ApplicationWindow {
                         && hueco.y + hueco.height > parent.height - height - theme.space_3 - 8
                     x: aLaDerecha ? parent.width - width - 54 : theme.space_3
                     Behavior on x { NumberAnimation { duration: theme.normal; easing.type: Easing.OutCubic } }
+                }
+
+                // La ficha de una barra de gráfica: se queda mientras el ratón está en la barra o en ella.
+                BarraCard {
+                    id: barraCard
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: theme.space_3
+                    x: theme.space_3
+                    onPicked: function(path) { app.graph.select(path); files.revealSelected(); }
+                    onHoveredChanged: if (!hovered && !window.hovered.startsWith("barra::")) barraCierre.restart()
+                }
+                Timer {
+                    id: barraCierre
+                    interval: 350
+                    onTriggered: {
+                        if (barraCard.hovered || window.hovered.startsWith("barra::")) return;
+                        barraCard.info = ({});
+                    }
                 }
 
                 // Al dejar un archivo, la ficha espera un momento: da tiempo a llegar a ella y pulsarla.

@@ -7,6 +7,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import chimera 1.0
+import "DbCifras.js" as Cifras
 
 Item {
     id: grafica
@@ -568,13 +569,16 @@ Item {
                     font.family: theme.ui
                 }
 
-                // Lo que hay bajo el ratón.
+                // Lo que hay bajo el ratón. Va a la derecha y encima del cursor; si no
+                // cabe, salta al otro lado para no tapar el punto que se está mirando.
                 Rectangle {
                     id: pistaCaja
                     readonly property var p: lienzo.pista
+                    readonly property real cx: lienzo.x + (p.x || 0)
+                    readonly property real cy: lienzo.y + (p.y || 0)
                     visible: !!p.titulo
-                    x: Math.min(lienzo.x + (p.x || 0) + 14, marco.width - width - 6)
-                    y: Math.max(4, lienzo.y + (p.y || 0) - height - 10)
+                    x: cx + 14 + width <= marco.width - 6 ? cx + 14 : Math.max(6, cx - 14 - width)
+                    y: cy - 10 - height >= 4 ? cy - 10 - height : Math.min(marco.height - height - 4, cy + 16)
                     width: pistaColumna.implicitWidth + 20
                     height: pistaColumna.implicitHeight + 14
                     radius: theme.radius
@@ -613,22 +617,7 @@ Item {
                 Layout.rightMargin: 8
                 spacing: 8
                 RotuloSeccion { text: "SQL"; bottomPadding: 0 }
-                Rectangle {
-                    visible: grafica.sqlEditado
-                    implicitWidth: editadoTexto.implicitWidth + 14
-                    implicitHeight: 18
-                    radius: 9
-                    color: theme.accent
-                    Text {
-                        id: editadoTexto
-                        anchors.centerIn: parent
-                        text: "EDITADO A MANO"
-                        color: theme.ink_inverse
-                        font.pixelSize: theme.tiny
-                        font.family: theme.ui
-                        font.weight: Font.Bold
-                    }
-                }
+                DbPastilla { visible: grafica.sqlEditado; compacta: true; lleno: true; texto: "EDITADO A MANO" }
                 Text {
                     Layout.fillWidth: true
                     text: grafica.sqlEditado ? "devuelve x y valor (o x, serie y valor); el clic no filtrará"
@@ -720,7 +709,7 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     text: !grafica.modelo ? "" : grafica.modelo.cargando ? "leyendo…"
-                          : (grafica.modelo.total === 1 ? "1 fila" : Number(grafica.modelo.total).toLocaleString(Qt.locale("es_CO"), "f", 0) + " filas")
+                          : Cifras.filas(grafica.modelo.total)
                             + "  ·  se editan aquí o en Datos, con cambios pendientes"
                     elide: Text.ElideRight
                     color: theme.ink_dim
@@ -748,10 +737,10 @@ Item {
         nameFilters: ["Imagen PNG (*.png)"]
         onAccepted: grafica.guardarImagen(app.localPath(selectedFile.toString()))
     }
+    // La gráfica se vuelve a dibujar al doble de resolución (no se amplía la de pantalla),
+    // así el PNG sale nítido.
     function guardarImagen(ruta) {
         if (!/\.png$/i.test(ruta)) ruta += ".png";
-        marco.grabToImage(function(resultado) {
-            grafica.aviso(resultado.saveToFile(ruta) ? "Gráfica guardada" : "No se pudo guardar la imagen");
-        }, Qt.size(marco.width * 2, marco.height * 2));
+        grafica.aviso(lienzo.guardar(ruta) ? "Gráfica guardada" : "No se pudo guardar la imagen");
     }
 }

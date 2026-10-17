@@ -31,6 +31,7 @@ from . import ipc, logs, reservas
 from .bridge import ESCALA_ARRANQUE, Bridge, _load_launcher_prefs, escala_guardada, para_qml
 from .iconprovider import PROVIDER_ID, IconProvider
 from .pantallas import pantallas
+from .ventana_nativa import ventana_nativa
 from .updater import Updater
 
 # Importar el módulo es lo que REGISTRA sus tipos de QML.  Sin esta línea el
@@ -454,6 +455,7 @@ def _contexto_comun(context, role: str, updater: Updater) -> None:
     context.setContextProperty("heroCovers", {r: _file_url(path) for r, path in HERO_COVERS.items()})
     context.setContextProperty("appIcons", {r: _file_url(path) for r, path in APP_IMAGES.items()})
     context.setContextProperty("pantallas", pantallas())
+    context.setContextProperty("ventanaNativa", ventana_nativa())
 
 
 def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None = None,

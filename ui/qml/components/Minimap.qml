@@ -112,8 +112,8 @@ Item {
         height: Math.min(mini.height, Math.max(8, _alto))
         radius: 2
         color: mini.viewportColor
-        opacity: vistaMouse.containsMouse || vistaMouse.pressed ? 0.95 : 0.7
-        border.width: 1
+        opacity: vistaMouse.containsMouse || vistaMouse.pressed ? 0.95 : 0.45
+        border.width: 0
         border.color: mini.borderColor
         Behavior on opacity { NumberAnimation { duration: 120 } }
     }
@@ -123,7 +123,9 @@ Item {
         width: 2
         radius: 1
         color: theme.accent
-        opacity: 0.85
+        //: Sólo al acercar el ratón: en reposo la miniatura no lleva ninguna raya blanca.
+        opacity: vistaMouse.containsMouse || vistaMouse.pressed ? 0.85 : 0
+        Behavior on opacity { NumberAnimation { duration: 120 } }
     }
 
     // Aquí el ratón salta de sitio, no elige texto —por eso no hay

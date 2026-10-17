@@ -174,6 +174,11 @@ VentanaSinMarco {
             dbApp.esquemas = copia;
         }
         function onAviso(texto) { dbApp.avisar(texto); }
+        function onBaseCreada(info) {
+            if (!info.ok) { dbApp.avisar(info.error); return; }
+            dbApp.recientes = app.recientes();
+            dbApp._ponerBase(info);
+        }
         function onServidorApagado(ruta, id, datos) {
             // El MySQL de XAMPP apagado: se ofrece arrancarlo (sin abrir el panel de XAMPP).
             if (dbApp._indiceDe(ruta) >= 0) dbApp._cerrarYa(ruta);
@@ -222,14 +227,46 @@ VentanaSinMarco {
         dbApp.actual = dbApp._indiceDe(ruta);
     }
     function nuevaConsulta(ruta, texto) {
-        ruta = ruta || (dbApp.baseActual ? dbApp.baseActual.ruta : "");
-        if (!ruta) { dbApp.avisar("Abre antes una base de datos."); return; }
+        ruta = ruta || (dbApp.baseActual ? dbApp.baseActual.ruta : "") || dbApp.abrirPizarra();
+        if (!ruta) return;
         dbApp._consultas++;
         pestanas.append({ uid: dbApp._siguiente++, tipo: "consulta", ruta: ruta, tabla: "",
                           titulo: "Consulta " + dbApp._consultas, texto: texto || "", vistaInicial: "", archivo: "" });
         dbApp.pestanaActual = pestanas.count - 1;
         dbApp.actual = dbApp._indiceDe(ruta);
     }
+    //: La pizarra: una SQLite propia de Chimera para crear tablas y probar sin crear
+    //: antes ninguna base. Devuelve su ruta (vacía si no se pudo).
+    function abrirPizarra() {
+        var info = app.abrirPizarra();
+        if (!info.ok) { dbApp.avisar(info.error); return ""; }
+        dbApp._ponerBase(info);
+        return info.ruta;
+    }
+    function consultaEnPizarra() { dbApp.nuevaConsulta(dbApp.abrirPizarra(), ""); }
+    //: Pruebas en SQL que se ejecutan y se deshacen (ver `DbPruebas`). Una pestaña por base.
+    function abrirPruebas(ruta) {
+        ruta = ruta || (dbApp.baseActual ? dbApp.baseActual.ruta : "") || dbApp.abrirPizarra();
+        if (!ruta) return;
+        for (var i = 0; i < pestanas.count; i++) {
+            var p = pestanas.get(i);
+            if (p.tipo === "pruebas" && dbApp._mismaRuta(p.ruta, ruta)) { dbApp.pestanaActual = i; return; }
+        }
+        pestanas.append({ uid: dbApp._siguiente++, tipo: "pruebas", ruta: ruta, tabla: "",
+                          titulo: "Pruebas · " + dbApp.nombreDe(ruta), texto: "", vistaInicial: "", archivo: "" });
+        dbApp.pestanaActual = pestanas.count - 1;
+        dbApp.actual = dbApp._indiceDe(ruta);
+    }
+    function esPizarra(ruta) { return !!ruta && app.esPizarra(ruta); }
+    function vaciarPizarra(ruta) {
+        confirmar.preguntar("Vaciar la pizarra", "Se borran todas sus tablas, vistas e índices.",
+                            "No tiene vuelta atrás.", "Vaciar", "trash", function() { app.vaciarPizarra(ruta); });
+    }
+    function guardarPizarraComo(ruta) {
+        guardarBaseDialogo.origen = ruta;
+        guardarBaseDialogo.open();
+    }
+
     //: Todas las tablas de una base de un vistazo (ver `DbPanorama`): una pestaña por base.
     function abrirPanorama(ruta) {
         ruta = ruta || (dbApp.baseActual ? dbApp.baseActual.ruta : "");
@@ -525,6 +562,32 @@ VentanaSinMarco {
         onAccepted: dbApp.abrir(app.localPath(selectedFile.toString()))
     }
 
+    // Una base SQLite nueva, vacía, donde se diga.
+    FileDialog {
+        id: nuevaBaseDialogo
+        title: "Nueva base SQLite"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "db"
+        nameFilters: ["SQLite (*.db *.sqlite *.sqlite3)", "Todos los archivos (*)"]
+        onAccepted: {
+            var info = app.crearBase(selectedFile.toString());
+            if (!info.ok) { dbApp.avisar(info.error); return; }
+            dbApp.recientes = app.recientes();
+            dbApp._ponerBase(info);
+            dbApp.nuevaConsulta(info.ruta, "");
+        }
+    }
+    // La pizarra (u otra base) copiada a un archivo propio; al acabar se abre la copia.
+    FileDialog {
+        id: guardarBaseDialogo
+        property string origen: ""
+        title: "Guardar la pizarra como base propia"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "db"
+        nameFilters: ["SQLite (*.db *.sqlite *.sqlite3)", "Todos los archivos (*)"]
+        onAccepted: app.guardarComo(guardarBaseDialogo.origen, selectedFile.toString())
+    }
+
     ConfirmarPopup { id: confirmar }
 
     DbConexionVentana {
@@ -734,6 +797,8 @@ VentanaSinMarco {
                         checkColumn: true
 
                         AccionMenu { text: "Abrir base de datos…"; hint: "Ctrl+O"; onTriggered: abrirDialogo.open() }
+                        AccionMenu { text: "Nueva base SQLite…"; onTriggered: nuevaBaseDialogo.open() }
+                        AccionMenu { text: "Pizarra (sin crear base)"; onTriggered: dbApp.consultaEnPizarra() }
                         ThemedMenu {
                             title: "Abrir reciente"
                             menuWidth: 420
@@ -760,8 +825,17 @@ VentanaSinMarco {
                         AccionMenu {
                             text: "Nueva consulta"
                             hint: "Ctrl+T"
-                            enabled: dbApp.bases.length > 0
                             onTriggered: dbApp.nuevaConsulta("", "")
+                        }
+                        AccionMenu {
+                            text: "Guardar la pizarra como base…"
+                            enabled: !!dbApp.baseActual && dbApp.esPizarra(dbApp.baseActual.ruta)
+                            onTriggered: dbApp.guardarPizarraComo(dbApp.baseActual.ruta)
+                        }
+                        AccionMenu {
+                            text: "Vaciar la pizarra…"
+                            enabled: !!dbApp.baseActual && dbApp.esPizarra(dbApp.baseActual.ruta)
+                            onTriggered: dbApp.vaciarPizarra(dbApp.baseActual.ruta)
                         }
                         MenuLine {}
                         AccionMenu {
@@ -806,10 +880,40 @@ VentanaSinMarco {
                         }
                         MenuLine {}
                         AccionMenu {
+                            text: "Plan de la sentencia"
+                            hint: "Ctrl+Mayús+E"
+                            enabled: !!consultaMenu.editor
+                            onTriggered: dbApp.itemVisto().verPlan(true)
+                        }
+                        AccionMenu {
+                            text: "Formatear"
+                            hint: "Ctrl+Mayús+F"
+                            enabled: !!consultaMenu.editor
+                            onTriggered: dbApp.itemVisto().formatear()
+                        }
+                        AccionMenu {
+                            text: "Ensayo (deshacer al final)"
+                            checkable: true
+                            checked: !!consultaMenu.editor && consultaMenu.editor.ensayo
+                            enabled: !!consultaMenu.editor
+                            onTriggered: dbApp.itemVisto().ensayo = !dbApp.itemVisto().ensayo
+                        }
+                        AccionMenu {
+                            text: "Seguir tras un error"
+                            checkable: true
+                            checked: !!consultaMenu.editor && consultaMenu.editor.seguir
+                            enabled: !!consultaMenu.editor
+                            onTriggered: dbApp.itemVisto().seguir = !dbApp.itemVisto().seguir
+                        }
+                        MenuLine {}
+                        AccionMenu {
                             text: "Nueva consulta"
                             hint: "Ctrl+T"
-                            enabled: dbApp.bases.length > 0
                             onTriggered: dbApp.nuevaConsulta("", "")
+                        }
+                        AccionMenu {
+                            text: "Pruebas"
+                            onTriggered: dbApp.abrirPruebas("")
                         }
                     }
                     ThemedMenu {
@@ -1051,6 +1155,7 @@ VentanaSinMarco {
                                     name: ficha.tipo === "consulta" ? "code" : ficha.tipo === "salud" ? "check"
                                           : ficha.tipo === "diagrama" ? "quimera" : ficha.tipo === "usos" ? "search"
                                           : ficha.tipo === "panorama" ? "map" : ficha.tipo === "servidor" ? "database"
+                                          : ficha.tipo === "pruebas" ? "bug"
                                           : (dbApp.tablaDe(ficha.ruta, ficha.titulo) || {}).tipo === "vista" ? "eye" : "table"
                                     size: 12
                                     tint: ficha.vista ? theme.ink : theme.ink_faint
@@ -1124,6 +1229,7 @@ VentanaSinMarco {
                             anchors.fill: parent
                             visible: index === dbApp.pestanaActual
                             sourceComponent: tipo === "consulta" ? consultaComponente : tipo === "salud" ? saludComponente
+                                             : tipo === "pruebas" ? pruebasComponente
                                              : tipo === "diagrama" ? diagramaComponente
                                              : tipo === "usos" ? usosComponente
                                              : tipo === "panorama" ? panoramaComponente
@@ -1151,6 +1257,14 @@ VentanaSinMarco {
                                 copia[ruta] = true;
                                 dbApp.copiadas = copia;
                             }
+                        }
+                    }
+                    Component {
+                        id: pruebasComponente
+                        DbPruebas {
+                            ruta: parent ? parent.ruta : ""
+                            colores: dbApp.colores
+                            onAviso: function(texto) { dbApp.avisar(texto); }
                         }
                     }
                     Component {
@@ -1263,6 +1377,20 @@ VentanaSinMarco {
                                 texto: "Abrir un archivo SQLite…"
                                 atajo: "Ctrl+O"
                                 onClicked: abrirDialogo.open()
+                            }
+                            AccionBienvenida {
+                                Layout.fillWidth: true
+                                iconName: "edit"
+                                texto: "Pizarra"
+                                detalle: "crea tablas y prueba SQL sin crear antes una base"
+                                onClicked: dbApp.consultaEnPizarra()
+                            }
+                            AccionBienvenida {
+                                Layout.fillWidth: true
+                                iconName: "plus"
+                                texto: "Nueva base SQLite…"
+                                detalle: "un archivo vacío, donde digas"
+                                onClicked: nuevaBaseDialogo.open()
                             }
                             AccionBienvenida {
                                 Layout.fillWidth: true
@@ -1423,6 +1551,13 @@ VentanaSinMarco {
                                 texto: "Nueva consulta"
                                 atajo: "Ctrl+T"
                                 onClicked: dbApp.nuevaConsulta("", "")
+                            }
+                            AccionBienvenida {
+                                Layout.fillWidth: true
+                                iconName: "bug"
+                                texto: "Pruebas"
+                                detalle: "SQL que se comprueba y se deshace"
+                                onClicked: dbApp.abrirPruebas("")
                             }
                             AccionBienvenida {
                                 Layout.fillWidth: true

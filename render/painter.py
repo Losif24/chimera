@@ -14,6 +14,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath,
                            QPen)
 
+from .legibilidad import primeros_por_carpeta
 from .scene import Emphasis, Frame, Label, Link, Node, NodeShape, Scene, files_text
 from .theme import THEME
 
@@ -91,6 +92,8 @@ CARPETA_MAX_PX = 20
 #: Una rama que adelgaza (`Link.adelgaza`): a este zoom ya va entera; de lejos, hasta esta fracción.
 ADELGAZA_ZOOM = 0.45
 ADELGAZA_MIN = 0.4
+#: Aristas normales: por debajo de este zoom se aclaran, hasta esta fracción de su opacidad.
+LEJOS_ZOOM, LEJOS_MIN = 0.6, 0.5
 
 #: Lo que el foco ilumina: la capa que se repinta en cada fotograma.
 _LIVE = frozenset({Emphasis.FOCUS, Emphasis.UPSTREAM, Emphasis.DOWNSTREAM})
@@ -383,7 +386,7 @@ class ScenePainter:
                 marcos.setdefault(frame.color, []).append(QRectF(frame.x, frame.y, frame.width, frame.height))
             tarjetas: dict[str, list[QRectF]] = {}
             for node in scene.nodes:
-                if node.fantasma:
+                if node.fantasma or node.shape is NodeShape.BARRA:
                     continue
                 if node.shape in (NodeShape.CARD, NodeShape.MODULE):
                     caja = QRectF(node.left, node.top, node.width, node.height)
@@ -414,6 +417,10 @@ class ScenePainter:
         else:
             painter.drawRoundedRect(rect, 3, 3)
 
+    def _velo_cerca(self) -> float:
+        """De cerca las aristas sueltas se apagan por escalones: dejan de tapar los nombres de las tarjetas."""
+        return 1.0 if self._zoom < 1.0 else max(0.45, 1.0 - 0.2 * round(self._zoom - 1.0, 0) - 0.15)
+
     def _link_style(self, link: Link, emphasis: Emphasis) -> tuple:
         """(color, opacidad, grosor, a trazos) de una arista; lo piden la suelta y la agrupada."""
         trazos = True if link.probable else (link.patron or False)
@@ -424,14 +431,19 @@ class ScenePainter:
             fino = min(1.0, max(ADELGAZA_MIN, round(self._zoom / ADELGAZA_ZOOM, 1)))
             return (link.color, (link.alfa or NORMAL_ALPHA) * (0.4 + 0.6 * fino), link.width * fino, trazos)
         if link.alfa and emphasis is Emphasis.NORMAL:
-            return (link.color, link.alfa, link.width, trazos)
+            return (link.color, link.alfa * self._velo_cerca(), link.width, trazos)
         style = _STYLES[emphasis]
         if link.backward and emphasis is Emphasis.NORMAL:
             style = _STYLES[Emphasis.BACKWARD]
         colour = link.color if emphasis in (Emphasis.NORMAL, Emphasis.MUTED) else style.color
         if emphasis in _LIVE and self._damp < 1.0:
             return (colour, style.alpha * self._damp, link.width * 1.1, trazos)
-        return (colour, style.alpha, link.width * style.width_scale, trazos)
+        alpha = style.alpha
+        if emphasis is Emphasis.NORMAL and not link.backward and self._zoom < LEJOS_ZOOM:
+            # De lejos mil aristas suman una mancha gris: se aclaran por escalones de cinco centésimas
+            # (la pluma va en caché) y las rojas, las que importan, quedan por encima.
+            alpha *= LEJOS_MIN + (1.0 - LEJOS_MIN) * round(self._zoom / LEJOS_ZOOM * 20) / 20
+        return (colour, alpha, link.width * style.width_scale, trazos)
 
     def _links(self, painter: QPainter, links: list[tuple[Link, Emphasis]], arrows: bool) -> None:
         """Las apagadas de golpe: un `QPainterPath` por pluma, de la más tenue a la más viva."""
@@ -509,6 +521,9 @@ class ScenePainter:
             emphasis = node.emphasis
         if node.shape is NodeShape.DOT:
             self._dot(painter, node, emphasis, zoom)
+            return
+        if node.shape is NodeShape.BARRA:
+            self._barra(painter, node, emphasis, zoom)
             return
         if node.shape is NodeShape.MODULE:
             self._modulo(painter, node, emphasis, zoom)
@@ -729,6 +744,15 @@ class ScenePainter:
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(rect.adjusted(-aire, -aire, aire, aire))
 
+    def _barra(self, painter: QPainter, node: Node, emphasis: Emphasis, zoom: float) -> None:
+        """La barra de una gráfica ya está dibujada; esta pieza sólo la subraya cuando se mira."""
+        if emphasis is not Emphasis.FOCUS:
+            return
+        caja = QRectF(node.left, node.top, node.width, node.height).adjusted(-3, -3, 3, 3)
+        painter.setBrush(self.color(THEME.palette.ink, 0.07))
+        painter.setPen(self.pen(THEME.palette.accent, 1.0, 1.4))
+        painter.drawRoundedRect(caja, 4, 4)
+
     def _dot(self, painter: QPainter, node: Node, emphasis: Emphasis, zoom: float) -> None:
         """Un punto de gráfica: redondo, con un aro blanco cuando es el que se mira."""
         style = _STYLES[emphasis]
@@ -836,7 +860,8 @@ class ScenePainter:
     def _px_titulo(label: Label, zoom: float) -> int:
         ceiling = label.max_size or MAX_LABEL_PX
         escena = min(ceiling, max(label.size, MIN_LABEL_PX / zoom))
-        return int(round(min(TITLE_MAX_PX, max(TITLE_MIN_PX, escena * zoom))))
+        extra = label.extra_px
+        return int(round(min(TITLE_MAX_PX + extra, max(TITLE_MIN_PX + extra, escena * zoom + extra))))
 
     @staticmethod
     def _grados(scene: Scene) -> dict[str, int]:
@@ -894,9 +919,12 @@ class ScenePainter:
         if candidatos:
             rejilla = _Rejilla(fondo)
             grados = self._grados(scene)
-            candidatos.sort(key=lambda n: (n.emphasis is Emphasis.FOCUS, n.emphasis in _LIVE,
-                                           n.rank if n.rank >= 0 else grados.get(n.path, 0), -len(n.label)),
-                            reverse=True)
+            peso = lambda n: n.rank if n.rank >= 0 else grados.get(n.path, 0)  # noqa: E731
+            # Lo encendido primero; el resto por turnos entre carpetas, para que cada una tenga su nombre.
+            candidatos = (sorted((n for n in candidatos if n.emphasis in _LIVE),
+                                 key=lambda n: (n.emphasis is Emphasis.FOCUS, peso(n)), reverse=True)
+                          + primeros_por_carpeta([n for n in candidatos if n.emphasis not in _LIVE],
+                                                 lambda n: n.group, peso))
             # De lejos caben unas decenas: probar sitio para once mil costaba 1,5 s y no ponía ni una más.
             for node in candidatos[:MAX_CANDIDATOS]:
                 bold = node.emphasis is Emphasis.FOCUS

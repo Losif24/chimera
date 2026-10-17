@@ -8,7 +8,7 @@ MenuBar {
     background: Item {}
     delegate: MenuBarItem {
         id: menuTitle
-        implicitHeight: 24
+        implicitHeight: 22
         leftPadding: 8
         rightPadding: 8
         topPadding: 0
@@ -16,7 +16,7 @@ MenuBar {
         contentItem: Text {
             text: menuTitle.text
             color: menuTitle.highlighted ? theme.ink : theme.ink_dim
-            font.pixelSize: theme.body
+            font.pixelSize: theme.small
             font.family: theme.ui
             verticalAlignment: Text.AlignVCenter
             horizontalAlignment: Text.AlignHCenter

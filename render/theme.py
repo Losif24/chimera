@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import colorsys
+import os
+import sys
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 
@@ -159,34 +161,61 @@ class Theme:
         data["categorical"] = list(CATEGORICAL)
         # Encendido = bloque invertido (fondo de acento, tinta inversa), también en CODE.
         data["invert"] = True
+        # Sin animaciones: todo lo que usa `fast`/`normal`/`slow` pasa a ser instantáneo, y lo que
+        # se mueve o crece (el hundimiento al pulsar) mira `reducedMotion` para no hacerlo.
+        data["reducedMotion"] = animaciones_reducidas()
+        if data["reducedMotion"]:
+            data.update(fast=0, normal=0, slow=0)
         return data
+
+
+@lru_cache(maxsize=1)
+def animaciones_reducidas() -> bool:
+    """Si quien usa el equipo apagó las animaciones (Windows: «Mostrar animaciones»).
+    `CHIMERA_SIN_ANIMACIONES=1` (o `0`) manda sobre el sistema, para probar y para quien lo quiera así."""
+    forzado = os.environ.get("CHIMERA_SIN_ANIMACIONES", "").strip().lower()
+    if forzado:
+        return forzado not in ("0", "no", "false")
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        encendidas = ctypes.c_int(1)
+        # SPI_GETCLIENTAREAANIMATION
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(encendidas), 0):
+            return not encendidas.value
+    except (OSError, AttributeError):
+        pass
+    return False
 
 
 THEME = Theme()
 
 #: CODE con los grises de un IDE y el blanco de Chimera para lo activo (no el azul de VS Code).
 TEMA_CODE: dict[str, str] = {
-    "canvas": "#1F1F1F",
-    "background": "#1F1F1F",        # el código
-    "surface": "#181818",           # barras, árbol, pestañas, pie
-    "raised": "#2A2A2A",            # al pasar el ratón, la línea activa
-    "overlay": "#252526",           # menús y ventanitas
-    "border": "#2B2B2B",
-    "border_strong": "#3C3C3C",
-    "grid": "#1A1A1A",
-    "ink": "#CCCCCC",
-    "ink_dim": "#9D9D9D",
-    "ink_faint": "#737373",
-    "ink_inverse": "#1F1F1F",       # la tinta sobre un bloque blanco
+    "canvas": "#171717",
+    "background": "#171717",        # el código: un peldaño MÁS CLARO que lo que lo rodea
+    "surface": "#0F0F0F",           # barras, árbol, pestañas, pie: el marco oscuro del código
+    "raised": "#242424",            # al pasar el ratón, la línea activa
+    "overlay": "#1E1E1E",           # menús y ventanitas
+    "border": "#232323",
+    "border_strong": "#3A3A3A",
+    "grid": "#121212",
+    "ink": "#D2D2D2",
+    # Los dos secundarios, medidos: ≥ 4,5:1 sobre el código, las barras, los menús y el fondo
+    # al pasar el ratón (el «#737373» de antes se quedaba en 3,0–3,7:1 y no se leía).
+    "ink_dim": "#AAAAAA",
+    "ink_faint": "#919191",
+    "ink_inverse": "#171717",       # la tinta sobre un bloque blanco
     "accent": "#FFFFFF",
-    "accent_soft": "#383838",
+    "accent_soft": "#303030",
     "accent_alt": "#FFFFFF",
     "positive": "#2EA043",
     "info": "#3794FF",
     "danger": "#F85149",
     "warning": "#CCA700",
     "muted": "#4D4D4D",
-    "selection": "#454545",
+    "selection": "#414141",
 }
 
 #: El resaltado de fábrica de CODE: el de VS Code (Dark Modern).

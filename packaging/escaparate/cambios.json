@@ -212,5 +212,8 @@
   ],
   "1.19.0": [
     "Integracion de Diagrama de flujos y Estructura visual del proyecto en Analisis"
+  ],
+  "1.20.0": [
+    "Mejoras UI/UX"
   ]
 }

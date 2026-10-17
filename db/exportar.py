@@ -45,36 +45,49 @@ def escribir(formato: str, ruta: str, columnas: list[str], filas, tabla: str = "
     if formato not in FORMATOS:
         raise ValueError(f"Formato desconocido: {formato}")
     Path(ruta).parent.mkdir(parents=True, exist_ok=True)
-    n = 0
     if formato == "csv":
         with open(ruta, "w", encoding="utf-8-sig", newline="") as f:
-            escritor = csv.writer(f)
-            escritor.writerow(columnas)
-            for fila in filas:
-                escritor.writerow([_texto(v) for v in fila])
-                n += 1
+            return _volcar(formato, f, columnas, filas, tabla)
+    with open(ruta, "w", encoding="utf-8", newline="\n") as f:
+        return _volcar(formato, f, columnas, filas, tabla)
+
+
+def texto(formato: str, columnas: list[str], filas, tabla: str = "resultado") -> str:
+    """Lo mismo que `escribir`, pero a un texto: para copiarlo al portapapeles."""
+    if formato not in FORMATOS:
+        raise ValueError(f"Formato desconocido: {formato}")
+    salida = io.StringIO(newline="")
+    _volcar(formato, salida, columnas, filas, tabla)
+    return salida.getvalue().replace("\r\n", "\n").rstrip("\n")
+
+
+def _volcar(formato: str, f, columnas: list[str], filas, tabla: str) -> int:
+    n = 0
+    if formato == "csv":
+        escritor = csv.writer(f)
+        escritor.writerow(columnas)
+        for fila in filas:
+            escritor.writerow([_texto(v) for v in fila])
+            n += 1
     elif formato == "json":
-        with open(ruta, "w", encoding="utf-8", newline="\n") as f:
-            f.write("[")
-            for fila in filas:
-                # Decimales, fechas y UUID de PostgreSQL y MySQL, como texto (exacto).
-                f.write(("," if n else "") + "\n  " + json.dumps(
-                    {c: _para_json(v) for c, v in zip(columnas, fila)}, ensure_ascii=False, default=str))
-                n += 1
-            f.write("\n]\n" if n else "]\n")
+        f.write("[")
+        for fila in filas:
+            # Decimales, fechas y UUID de PostgreSQL y MySQL, como texto (exacto).
+            f.write(("," if n else "") + "\n  " + json.dumps(
+                {c: _para_json(v) for c, v in zip(columnas, fila)}, ensure_ascii=False, default=str))
+            n += 1
+        f.write("\n]\n" if n else "]\n")
     elif formato == "insert":
         cabeza = f"INSERT INTO {comillas(tabla)} ({', '.join(comillas(c) for c in columnas)}) VALUES "
-        with open(ruta, "w", encoding="utf-8", newline="\n") as f:
-            for fila in filas:
-                f.write(cabeza + "(" + ", ".join(literal(v) for v in fila) + ");\n")
-                n += 1
+        for fila in filas:
+            f.write(cabeza + "(" + ", ".join(literal(v) for v in fila) + ");\n")
+            n += 1
     else:
-        with open(ruta, "w", encoding="utf-8", newline="\n") as f:
-            f.write("| " + " | ".join(_markdown(c) for c in columnas) + " |\n")
-            f.write("|" + "|".join(" --- " for _ in columnas) + "|\n")
-            for fila in filas:
-                f.write("| " + " | ".join(_markdown(v) for v in fila) + " |\n")
-                n += 1
+        f.write("| " + " | ".join(_markdown(c) for c in columnas) + " |\n")
+        f.write("|" + "|".join(" --- " for _ in columnas) + "|\n")
+        for fila in filas:
+            f.write("| " + " | ".join(_markdown(v) for v in fila) + " |\n")
+            n += 1
     return n
 
 

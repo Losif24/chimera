@@ -43,6 +43,22 @@ Item {
     //: editor trabaja por dentro con `\n` a secas; esto es lo que hay que
     //: devolverle al disco para no reescribir el archivo entero al guardar.
     property string newline: "LF"
+    //: Con qué codificación se lee y se escribe el archivo —la que detectó `readFile`—: abrir
+    //: y guardar un archivo «ANSI» o «Unicode» no le cambia ni un byte. El pie la enseña.
+    property string encoding: "UTF-8"
+    //: Cómo se sangra ESTE archivo: lo que diga su `.editorconfig`, si no lo que enseña el propio
+    //: archivo, si no 4 espacios (ver `_ajustarSangria`). `indentWidth` es también el ancho de una
+    //: tabulación en pantalla. `indentOrigin`: «predeterminada», «detectada», «proyecto» o «elegida».
+    property string indentStyle: "espacios"
+    property int indentWidth: 4
+    property string indentOrigin: "predeterminada"
+    readonly property string indentLabel: (pane.indentStyle === "tabs" ? "Tabulaciones: " : "Espacios: ") + pane.indentWidth
+    //: Por qué se sangra así, en una frase: para el aviso de «Detectar» y para el botón del pie.
+    readonly property string indentPorQue: pane.indentOrigin === "proyecto" ? "la fija el .editorconfig"
+        : pane.indentOrigin === "detectada" ? "es la que usa el archivo"
+        : pane.indentOrigin === "elegida" ? "la elegiste tú" : "el archivo no enseña cuál usa"
+    //: Lo que el `.editorconfig` del proyecto fija para este archivo (`{}` si no hay).
+    property var reglas: ({})
     property bool loadError: false
     property string errorText: ""
     //: La huella del archivo la última vez que se leyó o se guardó.  Si la de
@@ -182,6 +198,8 @@ Item {
     // El minimapa no es lo que se mira mientras se escribe, así que
     // quedarse 200 ms por detrás del todo no lo nota nadie.
     property string _minimapText: ""
+    //: Si esta pestaña lleva minimapa (no si se ve ahora mismo: eso depende de la pestaña).
+    readonly property bool _conMinimapa: pane.minimapVisible && pane.width >= 520
 
     //: Cuántas líneas puede dibujar el minimapa como mucho.
     //:
@@ -215,7 +233,13 @@ Item {
     //: ancho a eso hace que el TextEdit re-maquete el archivo ENTERO en cada tecla
     //: (270 ms por letra en un .cpp de 6.500 líneas; así, 4 ms). La letra es fija: columnas × ancho.
     property real _anchoLineas: 0
-    readonly property real _paradaTab: 80            // la de QTextOption, que el TextEdit no cambia
+    //: Las líneas del archivo entero al abrirlo: el canal de números nace con sus dígitos. Al
+    //: llegar por tramos crecía al pasar de 9.999 o 99.999 líneas, el código encogía y Qt
+    //: re-maquetaba todo el archivo (2,8 s de ventana parada al abrir 100.000 líneas, medido).
+    property int _lineasAlAbrir: 0
+    //: Lo que mide una tabulación en pantalla: tantas columnas como la sangría del archivo
+    //: (antes, 80 px fijos: en un archivo con tabulaciones saltaba unas diez columnas).
+    readonly property real _paradaTab: pane.indentWidth * (ceroMetrics.advanceWidth || 8)
     //: Al abrir (y al cambiar la letra): el archivo entero, por bloques.
     function _recomputeLineOffsets() {
         pane._anchoLineas = tools.anchoMaximo(ceroMetrics.advanceWidth || 8, pane._paradaTab);
@@ -526,6 +550,7 @@ Item {
         pane.cargando = false;
         // El ancho del archivo ENTERO antes de poner nada: cambiarlo después re-maqueta todo.
         pane._anchoLineas = tools.anchoDeTexto(texto, ceroMetrics.advanceWidth || 8, pane._paradaTab);
+        pane._lineasAlAbrir = tools.lineasMedidas();
         // El resto se queda en Python (`EditorTools.primerTramo`) y se pide a trozos.
         var primero = porTramos && texto.length > 60000 ? tools.primerTramo(texto, pane._lineasPrimerTramo) : texto;
         // Se colorea UNA vez: al poner el interlineado (ver `CodeHighlighter.pausar`).
@@ -659,8 +684,12 @@ Item {
         pane.loadError = !result.ok;
         pane.errorText = result.ok ? "" : result.error;
         pane.newline = result.newline || "LF";
+        pane.encoding = result.encoding || "UTF-8";
+        pane.reglas = pane.untitled || pane.esImagen ? ({}) : app.editorconfigDe(pane.diskPath);
         pane.diskStamp = result.stamp || "";
-        pane._cargarTexto(result.ok ? result.text : "", true);
+        var texto = result.ok ? result.text : "";
+        pane._ajustarSangria(texto);
+        pane._cargarTexto(texto, true);
         // Al principio del archivo, no al final.  Cargar con un cursor lo
         // dejaba donde terminaba de escribir: sin esto, abrir un
         // archivo dejaba el cursor en la última línea —la barra de estado
@@ -761,14 +790,22 @@ Item {
             pane.diskConflict = false;
             return;
         }
-        var result = app.readFile(pane.diskPath);
+        pane.releerCon(app.readFile(pane.diskPath));
+    }
+
+    //: Pone en el editor lo que devolvió `readFile` / `readFileAs` (releer, revertir, «Reabrir con
+    //: codificación»): el texto, los saltos de línea, la codificación y la sangría del archivo.
+    function releerCon(result) {
         if (!result.ok) return;
         // Por el mismo camino que al abrir: con el interlineado puesto otra vez.
         pane.newline = result.newline || "LF";
+        pane.encoding = result.encoding || "UTF-8";
+        pane.reglas = pane.untitled ? ({}) : app.editorconfigDe(pane.diskPath);
         pane.diskStamp = result.stamp || "";
         pane.diskConflict = false;
         pane.clearCursors();
         if (pane._hidden > 0) tools.unfoldAll();
+        pane._ajustarSangria(result.text);
         pane._cargarTexto(result.text);
         pane._hidden = 0;
         pane._foldRevision++;
@@ -779,6 +816,167 @@ Item {
         pane._recomputeLineOffsets();
         tools.refrescarPalabras();
         pane.refreshDiagnostics();
+    }
+
+    // ── sangría, codificación, guardado y órdenes de texto ───────────────────
+    //: Cómo se sangra este archivo, por este orden: lo que se eligió a mano, lo que dice su
+    //: `.editorconfig`, lo que enseña el propio archivo y, si no hay nada, 4 espacios. Se llama
+    //: ANTES de poner el texto: lo que mide una tabulación cambia el ancho de cada línea.
+    function _ajustarSangria(texto) {
+        if (pane.indentOrigin === "elegida") return;
+        var propia = texto === undefined ? tools.detectarSangria() : tools.detectarSangriaEn(texto);
+        var dicen = pane.reglas || ({});
+        var estilo = propia.estilo || "espacios", ancho = propia.ancho || 4;
+        var origen = propia.estilo ? "detectada" : "predeterminada";
+        if (dicen.estilo || dicen.ancho) {
+            if (dicen.estilo && dicen.estilo !== estilo) { estilo = dicen.estilo; ancho = 4; }
+            if (dicen.ancho) ancho = dicen.ancho;
+            origen = "proyecto";
+        }
+        pane.indentStyle = estilo;
+        pane.indentWidth = ancho;
+        pane.indentOrigin = origen;
+    }
+
+    //: Con el texto ya puesto, un ancho nuevo cambia lo que mide cada tabulación: se remide todo.
+    function _sangriaCambio() {
+        pane._recomputeLineOffsets();
+        pane._guidesRevision++;
+    }
+
+    //: «Sangría» del pie: de aquí en adelante Tab mete esto, y una tabulación mide `ancho` columnas
+    //: en pantalla. El texto no cambia (para eso está `convertirSangria`).
+    function ponerSangria(estilo, ancho) {
+        pane.indentStyle = estilo;
+        pane.indentWidth = ancho;
+        pane.indentOrigin = "elegida";
+        pane._sangriaCambio();
+    }
+
+    //: Pasa la sangría de TODO el archivo a espacios o a tabulaciones, en un solo paso de deshacer.
+    function convertirSangria(estilo) {
+        var hecho = pane.transformar(estilo === "tabs" ? "sangriaTabs" : "sangriaEspacios", true);
+        if (hecho) pane.ponerSangria(estilo, pane.indentWidth);
+    }
+
+    //: «Detectar la sangría»: olvida lo elegido y vuelve a mirar el archivo (y su `.editorconfig`).
+    function detectarSangriaDeNuevo() {
+        pane.indentOrigin = "predeterminada";
+        pane._ajustarSangria();
+        pane._sangriaCambio();
+        pane.notify(pane.indentLabel + " · " + pane.indentPorQue);
+    }
+
+    //: Los saltos de línea con los que se escribirá el archivo. El texto de dentro no cambia, el
+    //: archivo sí: la pestaña queda «sin guardar».
+    function ponerSaltos(salto) {
+        if (salto === pane.newline) return;
+        pane.newline = salto;
+        pane.dirty = true;
+    }
+
+    //: «Reabrir con codificación»: lee otra vez el archivo de disco como se pide. Lo escrito sin
+    //: guardar se perdería, así que no lo hace si lo hay.
+    function reabrirConCodificacion(nombre) {
+        if (pane.untitled || pane.esImagen || pane.cargando) return;
+        if (pane.dirty) {
+            pane.notify("Hay cambios sin guardar: guárdalos o descártalos antes de reabrir con otra codificación");
+            return;
+        }
+        var leido = app.readFileAs(pane.diskPath, nombre);
+        if (!leido.ok) { pane.notify(leido.error); return; }
+        pane.releerCon(leido);
+        pane.notify("Reabierto como " + pane.encoding);
+    }
+
+    //: «Guardar con codificación»: de aquí en adelante el archivo se escribe así. Cuenta como un
+    //: cambio sin guardar aunque el texto sea el mismo: lo que cambia son los bytes.
+    function ponerCodificacion(nombre) {
+        if (nombre === pane.encoding) return;
+        pane.encoding = nombre;
+        pane.dirty = true;
+    }
+
+    //: Un archivo nuevo (sin título) que se guarda por primera vez toma de su `.editorconfig` los
+    //: saltos de línea y la codificación. Uno que ya existía conserva los suyos.
+    function tomarReglasDeArchivoNuevo(rutaAbsoluta) {
+        var reglasNuevas = app.editorconfigDe(rutaAbsoluta);
+        if (reglasNuevas.saltos) pane.newline = reglasNuevas.saltos;
+        if (reglasNuevas.codificacion) pane.encoding = reglasNuevas.codificacion;
+    }
+    //: Y con la ruta ya puesta, sus reglas de guardado y su sangría.
+    function estrenarRuta() {
+        pane.reglas = app.editorconfigDe(pane.diskPath);
+        pane._ajustarSangria();
+        pane._sangriaCambio();
+    }
+
+    //: Lo que el `.editorconfig` pide al guardar A MANO: sin espacios al final de las líneas y con
+    //: (o sin) salto de línea final. Son cambios de texto de verdad, así que se pueden deshacer;
+    //: el guardado de fondo (autoguardar, antes de ejecutar) nunca los hace. Devuelve las frases
+    //: de lo que cambió, para el aviso de «Guardado».
+    function aplicarReglasDeGuardado() {
+        var dicen = pane.reglas || ({}), hecho = [];
+        if (pane.untitled || pane.esImagen || pane.cargando || editor.readOnly) return hecho;
+        var ordenes = [];
+        if (dicen.recortar === true) ordenes.push("recortarEspacios");
+        if (dicen.saltoFinal === true) ordenes.push("saltoFinalPoner");
+        else if (dicen.saltoFinal === false) ordenes.push("saltoFinalQuitar");
+        if (ordenes.length > 0 && pane._hidden > 0) pane.unfoldAll();
+        for (var i = 0; i < ordenes.length; i++) {
+            var r = tools.transformar(ordenes[i], 0, 0, pane.indentWidth, pane.indentStyle === "tabs");
+            if (r.ok && r.cambiado) hecho.push(r.mensaje);
+        }
+        return hecho;
+    }
+
+    //: El ÚNICO camino de esta pestaña al disco: guardar, guardar todo, guardar como, el autoguardado,
+    //: guardar antes de ejecutar… `ruta` vacía = el archivo de siempre. `aMano`: lo pidió quien
+    //: escribe, y sólo entonces valen las reglas de guardado del proyecto. Devuelve lo de `writeFile`
+    //: más `notas`: las frases para el aviso (lo que se arregló y si hubo que cambiar de codificación).
+    function escribir(ruta, aMano) {
+        var notas = aMano ? pane.aplicarReglasDeGuardado() : [];
+        var r = app.writeFile(ruta || pane.diskPath, pane.text, pane.newline, pane.encoding);
+        if (r.ok) {
+            if (r.encoding && r.encoding !== pane.encoding) pane.encoding = r.encoding;
+            if (r.aviso) notas.push(r.aviso);
+        }
+        r.notas = notas;
+        return r;
+    }
+
+    //: Una orden de texto de Editar → Transformar (ver `ui/transformar.py`) sobre lo elegido, o
+    //: sobre lo que la orden pida si no hay nada elegido. Un solo paso de deshacer. `callada`: sin
+    //: aviso (lo usa «convertir la sangría», que da el suyo). Devuelve si se pudo hacer.
+    function transformar(nombre, callada) {
+        if (pane.esImagen || pane.loadError) return false;
+        if (pane.cargando || editor.readOnly) {
+            pane.notify("Todavía se está abriendo: espera un momento");
+            return false;
+        }
+        if (pane._hidden > 0) pane.unfoldAll();
+        var r = tools.transformar(nombre, editor.selectionStart, editor.selectionEnd,
+                                  pane.indentWidth, pane.indentStyle === "tabs");
+        if (r.cambiado) {
+            pane.clearCursors();
+            if (r.inicio >= 0) editor.select(r.inicio, r.fin);
+        }
+        if (!callada || !r.ok) pane.notify(r.mensaje);
+        return r.ok;
+    }
+
+    //: Ctrl+Mayús+\ : salta a la pareja de la llave que hay junto al cursor; otra vez, y vuelve.
+    function goToMatchingBracket() {
+        var desde = pane.cursorBracket, pareja = pane.matchedBracket;
+        if (desde < 0 || pareja < 0) {
+            pane.notify("No hay ningún paréntesis, corchete o llave con pareja junto al cursor");
+            return;
+        }
+        var abre = pane._open.indexOf(tools.texto(desde, desde + 1)) >= 0;
+        pane.clearCursors();
+        if (pane._hidden > 0 && tools.unfoldAt(pareja)) pane._remaquetar();
+        editor.cursorPosition = abre ? pareja + 1 : pareja;
+        pane.mostrarLinea(tools.lineaDe(pareja));
     }
 
     // El desplazamiento de carácter donde empieza una línea (1-indexada).
@@ -1110,7 +1308,9 @@ Item {
     readonly property string _open: "([{"
     readonly property string _close: ")]}"
     readonly property string _quoteChars: "\"'`"
-    readonly property string _indentUnit: "    "
+    //: Lo que mete Tab y lo que suma una línea nueva tras abrir un bloque: una tabulación o los
+    //: espacios de este archivo (ver `indentStyle`).
+    readonly property string _indentUnit: pane.indentStyle === "tabs" ? "\t" : new Array(pane.indentWidth + 1).join(" ")
     //: Con `EditorTools`, que lee un bloque: leer `editor.text` aquí costaba ~150 ms por tecla
     //: en archivos grandes (el enlace se evalúa en plena pulsación). `length`: borrar con Supr.
     property int cursorBracket: { editor.length; return tools.bracketNear(editor.cursorPosition, _open + _close); }
@@ -1201,8 +1401,9 @@ Item {
         var slice = tools.texto(range.start, range.end);
         var lines = slice.split("\n");
         var cutFirst = 0;
+        var quitar = new RegExp("^(?: {1," + pane.indentWidth + "}|\\t)");
         var out = lines.map(function(l, i) {
-            var m = l.match(/^(?: {1,4}|\t)/);
+            var m = l.match(quitar);
             var cut = m ? m[0].length : 0;
             if (i === 0) cutFirst = cut;
             return l.slice(cut);
@@ -2060,6 +2261,45 @@ Item {
         if (extras.length > 0) pane.notify((extras.length + 1) + " cursores");
     }
 
+    //: Ctrl+Alt+D: sin nada elegido, elige la palabra del cursor; con ella elegida, suma un cursor
+    //: en la SIGUIENTE aparición (dando la vuelta al llegar al final). Una palabra entera sólo
+    //: casa con palabras enteras; un trozo elegido a mano, con cualquier trozo igual.
+    function addNextOccurrence() {
+        var texto = editor.selectedText;
+        if (!texto) {
+            var s = pane._wordStart(editor.cursorPosition), e = pane._wordEnd(editor.cursorPosition);
+            if (s === e) return;
+            pane._moviendoCursores = true;
+            editor.select(s, e);
+            pane._moviendoCursores = false;
+            return;
+        }
+        if (texto.indexOf(" ") >= 0 || texto.indexOf("\n") >= 0) return;
+        var entera = pane._wordStart(editor.selectionStart) === editor.selectionStart
+                  && pane._wordEnd(editor.selectionStart) === editor.selectionEnd;
+        var lista = tools.occurrences(texto, true).filter(function(m) {
+            return !entera || (pane._wordStart(m[0]) === m[0] && pane._wordEnd(m[0]) === m[1]);
+        });
+        var todos = pane._todos(), tomadas = {}, tope = 0, i;
+        for (i = 0; i < todos.length; i++) {
+            tomadas[Math.min(todos[i].a, todos[i].p)] = true;
+            tope = Math.max(tope, todos[i].a, todos[i].p);
+        }
+        var elegida = null;
+        for (i = 0; i < lista.length && elegida === null; i++)          // desde el último cursor…
+            if (lista[i][0] >= tope && !tomadas[lista[i][0]]) elegida = lista[i];
+        for (i = 0; i < lista.length && elegida === null; i++)          // …y vuelta al principio
+            if (!tomadas[lista[i][0]]) elegida = lista[i];
+        if (elegida === null) {
+            pane.notify(lista.length > 1 ? "Ya tienes cursor en las " + lista.length + " apariciones"
+                                         : "No hay más apariciones");
+            return;
+        }
+        pane.extraCursors = pane.extraCursors.concat([{a: elegida[0], p: elegida[1]}]);
+        pane.mostrarLinea(tools.lineaDe(elegida[0]));
+        pane.notify((pane.extraCursors.length + 1) + " de " + lista.length + " apariciones");
+    }
+
     // ── selección en columna (Alt+arrastre) ────────────────────────────
     //: Un cursor por fila entre `desde` y `hasta` (coordenadas del texto), cada uno con el tramo
     //: entre las dos x: en píxeles, así una tabulación cuenta lo que ocupa en pantalla. Las filas
@@ -2296,7 +2536,7 @@ Item {
             readonly property int _markerWidth: 13
             //: El ancho sale de cuántos dígitos tiene la última línea, no de
             //: medir un texto con diecisiete mil números dentro.
-            readonly property int _digits: String(Math.max(1, editor.lineCount + pane._hidden)).length
+            readonly property int _digits: String(Math.max(1, editor.lineCount + pane._hidden, pane._lineasAlAbrir)).length
             readonly property real _numbersWidth: _digits * ceroMetrics.advanceWidth + 8
             //: Detrás de los números: la raya de git y la flecha de plegar.
             readonly property real _gitX: _markerWidth + _numbersWidth + 4
@@ -2334,8 +2574,8 @@ Item {
                 // junto a `caret`): sin esto la franja salta de golpe a la
                 // línea nueva mientras el caret todavía va deslizándose
                 // hacia allá, y las dos cosas que deberían leerse como una
-                // sola —«aquí estoy»— se separan.
-                Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+                // sola —«aquí estoy»— se separan. Con animaciones reducidas, sin deslizar.
+                Behavior on y { NumberAnimation { duration: theme.reducedMotion === true ? 0 : 70; easing.type: Easing.OutQuad } }
             }
 
             // El aviso: un cuadrado si rompe `chimera.reglas`, un triángulo si
@@ -2633,7 +2873,7 @@ Item {
                 // animación a propósito: ese sigue al scroll horizontal, y
                 // un scroll que se retrasa detrás del dedo en el trackpad
                 // se nota mal, no bien.
-                Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+                Behavior on y { NumberAnimation { duration: theme.reducedMotion === true ? 0 : 70; easing.type: Easing.OutQuad } }
             }
 
             // La línea donde está parado el programa: ámbar, o roja si es un error.
@@ -2795,6 +3035,7 @@ Item {
                 topPadding: 8
                 rightPadding: 8 + _empuje
                 readOnly: pane.esImagen || pane.cargando
+                tabStopDistance: pane._paradaTab
                 selectByMouse: true
                 // La selección de un IDE: un azul oscuro con el texto de siempre encima.
                 selectionColor: theme.selection ? theme.selection : pane.accentColor
@@ -3004,6 +3245,7 @@ Item {
                     functionColor: pane.functionColorValue
                     decoratorColor: pane.decoratorColorValue
                     indentRainbow: pane.indentRainbow
+                    indentWidth: pane.indentWidth
                     //: Más prieto que el 140 % de antes: caben más líneas, como en un IDE.
                     lineSpacing: 122
                 }
@@ -3188,8 +3430,9 @@ Item {
                 property color _fondo: theme.surface
                 color: _fondo.hslLightness < 0.5 ? "#FFFFFF" : theme.ink
 
-                Behavior on x { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
-                Behavior on y { NumberAnimation { duration: 70; easing.type: Easing.OutQuad } }
+                // Con animaciones reducidas, el caret salta sin deslizarse.
+                Behavior on x { NumberAnimation { duration: theme.reducedMotion === true ? 0 : 70; easing.type: Easing.OutQuad } }
+                Behavior on y { NumberAnimation { duration: theme.reducedMotion === true ? 0 : 70; easing.type: Easing.OutQuad } }
 
                 SequentialAnimation {
                     id: blink
@@ -3481,8 +3724,11 @@ Item {
             }
         }
 
+        //: Con la condición del minimapa y no con `minimap.visible`, que es falso con la pestaña oculta:
+        //: la raya salía del layout, el código ganaba 1 px y Qt re-maquetaba el archivo entero al
+        //: cambiar de pestaña (3 s con 100.000 líneas, medido).
         Rectangle {
-            visible: minimap.visible
+            visible: pane._conMinimapa
             Layout.preferredWidth: 1
             Layout.fillHeight: true
             color: theme.border
@@ -3490,7 +3736,7 @@ Item {
 
         Minimap {
             id: minimap
-            visible: pane.minimapVisible && pane.width >= 520
+            visible: pane._conMinimapa
             Layout.preferredWidth: Math.round(Math.max(64, Math.min(104, pane.width * 0.075)))
             Layout.fillHeight: true
             sourceText: pane._minimapText

@@ -51,6 +51,16 @@ Item {
 
     Rectangle { anchors.fill: parent; color: theme.canvas }
 
+    Text {
+        z: 4
+        anchors.centerIn: parent
+        visible: root.dibujando
+        text: "Dibujando…"
+        color: theme.ink_dim
+        font.pixelSize: theme.medium
+        font.family: theme.ui
+    }
+
     // Maquetando en otro hilo (proyectos grandes): una raya fina que corre por arriba; la ventana sigue viva.
     Item {
         id: progreso
@@ -76,9 +86,24 @@ Item {
         }
     }
 
+    // Si la escena nueva tarda (más de 180 ms), la anterior se apaga y un rótulo dice qué pasa:
+    // ver el dibujo de otra gráfica con la nueva elegida parecía un error. Lo rápido no parpadea.
+    property bool dibujando: false
+    Timer {
+        interval: 180
+        running: app.graph.construyendo
+        onTriggered: root.dibujando = app.graph.construyendo
+    }
+    Connections {
+        target: app.graph
+        function onConstruyendoChanged() { if (!app.graph.construyendo) root.dibujando = false; }
+    }
+
     GraphItem {
         id: canvas
         anchors.fill: parent
+        opacity: root.dibujando ? 0.18 : 1
+        Behavior on opacity { NumberAnimation { duration: theme.fast } }
         insetTop: cabecera.y + cabecera.height + (migas.visible ? migas.height + 8 : 0)
         insetRight: tools.width + theme.space_3
 
@@ -149,15 +174,17 @@ Item {
                         }
                         Item {
                             id: modeTab
+                            objectName: "modo_" + celda.modelData.id
                             readonly property var modelData: celda.modelData
                             readonly property bool current: app.graph.mode === modelData.id
-                            width: current ? modeLabel.width + 20 : (theme.mode_h || 28)
+                            // Ancho fijo: si la pulsada se ensanchara, las vecinas se correrían y un clic en
+                            // cola (la ventana va ocupada al cambiar) caería en otra vista. El nombre va fuera.
+                            width: theme.mode_h || 28
                             height: theme.mode_h || 28
                             // Encendida = bloque invertido; sin invertir (otro tema), el acento de siempre.
                             readonly property color ink: current
                                 ? (theme.invert ? theme.ink_inverse : theme.accent)
                                 : modeMouse.containsMouse ? theme.ink : theme.ink_faint
-                            Behavior on width { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
 
                             Rectangle {
                                 anchors.fill: parent
@@ -176,15 +203,6 @@ Item {
                                     tint: modeTab.ink
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
-                                Text {
-                                    visible: modeTab.current
-                                    text: modeTab.modelData.label
-                                    color: modeTab.ink
-                                    font.pixelSize: theme.small
-                                    font.family: theme.ui
-                                    font.weight: Font.DemiBold
-                                    anchors.verticalCenter: parent.verticalCenter
-                                }
                             }
                             MouseArea {
                                 id: modeMouse
@@ -200,6 +218,23 @@ Item {
                         }
                     }
                 }
+            }
+        }
+
+        // El nombre de la vista actual, fuera de la barra: así las pestañas no cambian de sitio al pulsar.
+        Rectangle {
+            height: modeBar.height
+            width: nombreVista.implicitWidth + 24
+            radius: theme.radius
+            color: theme.invert ? theme.accent : theme.accent_soft
+            Text {
+                id: nombreVista
+                anchors.centerIn: parent
+                text: app.modes.filter(function(m) { return m.id === app.graph.mode; }).map(function(m) { return m.label; })[0] || ""
+                color: theme.invert ? theme.ink_inverse : theme.accent
+                font.pixelSize: theme.small
+                font.family: theme.ui
+                font.weight: Font.DemiBold
             }
         }
 
@@ -304,6 +339,13 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: app.graph.abrirCarpeta(modelData.ruta)
                     }
+                }
+                Text {
+                    text: modelData.archivos + (modelData.archivos === 1 ? " archivo" : " archivos")
+                    color: theme.ink_faint
+                    font.pixelSize: theme.small
+                    font.family: theme.ui
+                    anchors.verticalCenter: parent.verticalCenter
                 }
             }
         }

@@ -6,6 +6,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "DbCifras.js" as Cifras
 
 Flickable {
     id: perfil
@@ -30,12 +31,6 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ThinScrollBar {}
 
-    function _numero(n) { return Number(n).toLocaleString(Qt.locale("es_CO"), "f", 0); }
-    function _porcentaje(parte, total) {
-        if (!total || !parte) return "0 %";
-        var p = 100 * parte / total;
-        return p < 1 ? "<1 %" : Math.round(p) + " %";
-    }
     function _esClave(nombre) {
         var cols = perfil.info ? perfil.info.columnas : [];
         for (var i = 0; i < cols.length; i++) if (cols[i].nombre === nombre) return cols[i].pk > 0;
@@ -66,39 +61,10 @@ Flickable {
                 font.family: theme.mono
             }
         }
-        Rectangle {
-            id: pista
+        DbBarraParte {
             Layout.fillWidth: true
-            implicitHeight: 3
-            radius: 1.5
-            color: theme.border
-            Rectangle {
-                // Un valor pequeño pero no nulo se ve: nunca menos de 2 px.
-                width: medida.total > 0 ? Math.max(medida.valor > 0 ? 2 : 0, pista.width * medida.valor / medida.total) : 0
-                height: pista.height
-                radius: 1.5
-                color: theme.ink_dim
-            }
-        }
-    }
-    //: Una marca en contorno, o en bloque si destaca.
-    component Marca: Rectangle {
-        property string texto: ""
-        property bool lleno: false
-        implicitWidth: marcaTexto.implicitWidth + 12
-        implicitHeight: 18
-        radius: 9
-        color: lleno ? theme.accent : "transparent"
-        border.width: lleno ? 0 : 1
-        border.color: theme.border_strong
-        Text {
-            id: marcaTexto
-            anchors.centerIn: parent
-            text: parent.texto
-            color: parent.lleno ? theme.ink_inverse : theme.ink_dim
-            font.pixelSize: theme.tiny
-            font.family: theme.ui
-            font.weight: Font.DemiBold
+            valor: medida.valor
+            total: medida.total
         }
     }
     component Dato: RowLayout {
@@ -140,8 +106,8 @@ Flickable {
                 text: perfil.cargando ? "estudiando las columnas…"
                       : !perfil.datos || perfil.datos.error ? ""
                       : (perfil.datos.columnas.length === 1 ? "1 columna" : perfil.datos.columnas.length + " columnas") + "  ·  "
-                        + (perfil.datos.muestra ? "sobre las primeras " + perfil._numero(perfil.datos.limite) + " filas (la tabla tiene más)"
-                           : perfil._filas === 1 ? "1 fila" : perfil._numero(perfil._filas) + " filas")
+                        + (perfil.datos.muestra ? "sobre las primeras " + Cifras.numero(perfil.datos.limite) + " filas (la tabla tiene más)"
+                           : Cifras.filas(perfil._filas))
                 color: theme.ink_faint
                 font.pixelSize: theme.small
                 font.family: theme.ui
@@ -218,10 +184,10 @@ Flickable {
                             Layout.fillWidth: true
                             spacing: 6
                             visible: tarjeta.esClave || tarjeta.todoNull || tarjeta.sinRepetidos || tarjeta.unValor
-                            Marca { visible: tarjeta.esClave; texto: "CLAVE"; lleno: true }
-                            Marca { visible: tarjeta.todoNull; texto: "TODO NULL"; lleno: true }
-                            Marca { visible: tarjeta.sinRepetidos; texto: "SIN REPETIDOS" }
-                            Marca { visible: tarjeta.unValor; texto: "UN SOLO VALOR" }
+                            DbPastilla { compacta: true; visible: tarjeta.esClave; texto: "CLAVE"; lleno: true }
+                            DbPastilla { compacta: true; visible: tarjeta.todoNull; texto: "TODO NULL"; lleno: true }
+                            DbPastilla { compacta: true; visible: tarjeta.sinRepetidos; texto: "SIN REPETIDOS" }
+                            DbPastilla { compacta: true; visible: tarjeta.unValor; texto: "UN SOLO VALOR" }
                         }
 
                         Medida {
@@ -229,7 +195,7 @@ Flickable {
                             etiqueta: "Nulos"
                             valor: tarjeta.modelData.nulos
                             total: perfil._filas
-                            texto: perfil._numero(tarjeta.modelData.nulos) + "  ·  " + perfil._porcentaje(tarjeta.modelData.nulos, perfil._filas)
+                            texto: Cifras.numero(tarjeta.modelData.nulos) + "  ·  " + Cifras.porcentaje(tarjeta.modelData.nulos, perfil._filas)
                         }
                         Medida {
                             Layout.fillWidth: true
@@ -237,7 +203,7 @@ Flickable {
                             etiqueta: "Distintos"
                             valor: tarjeta.modelData.distintos || 0
                             total: tarjeta.noNulas
-                            texto: tarjeta.modelData.distintos === null ? "" : perfil._numero(tarjeta.modelData.distintos)
+                            texto: tarjeta.modelData.distintos === null ? "" : Cifras.numero(tarjeta.modelData.distintos)
                         }
 
                         ColumnLayout {
@@ -308,7 +274,7 @@ Flickable {
                                             font.family: theme.mono
                                         }
                                         Text {
-                                            text: perfil._numero(repetido.modelData.veces)
+                                            text: Cifras.numero(repetido.modelData.veces)
                                             color: theme.ink_dim
                                             font.pixelSize: theme.small
                                             font.family: theme.mono

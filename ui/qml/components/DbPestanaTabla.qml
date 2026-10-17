@@ -170,34 +170,46 @@ Item {
                 anchors.rightMargin: 8
                 spacing: 6
 
-                // Datos | Estructura | Perfil | Gráfica: la elegida en bloque invertido.
-                Row {
-                    spacing: 2
-                    Repeater {
-                        model: [{ id: "datos", t: "Datos" }, { id: "estructura", t: "Estructura" }, { id: "perfil", t: "Perfil" },
-                                { id: "grafica", t: "Gráfica" }]
-                        delegate: Rectangle {
-                            required property var modelData
-                            readonly property bool elegida: pestana.vista === modelData.id
-                            width: vistaTexto.implicitWidth + 22
-                            height: theme.db_vista || 26
-                            radius: theme.radius_small
-                            color: elegida ? theme.accent : vistaRaton.containsMouse ? theme.raised : "transparent"
-                            Text {
-                                id: vistaTexto
-                                anchors.centerIn: parent
-                                text: modelData.t
-                                color: parent.elegida ? theme.ink_inverse : theme.ink_dim
-                                font.pixelSize: theme.small
-                                font.family: theme.ui
-                                font.weight: Font.DemiBold
-                            }
-                            MouseArea {
-                                id: vistaRaton
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: pestana.vista = modelData.id
+                // Datos | Estructura | Perfil | Gráfica: carril segmentado, la elegida en bloque invertido.
+                Rectangle {
+                    implicitWidth: vistas.implicitWidth + 4
+                    implicitHeight: vistas.implicitHeight + 4
+                    radius: theme.radius_small + 2
+                    color: theme.raised
+                    border.width: 1
+                    border.color: theme.border
+                    Row {
+                        id: vistas
+                        anchors.centerIn: parent
+                        spacing: 2
+                        Repeater {
+                            model: [{ id: "datos", t: "Datos" }, { id: "estructura", t: "Estructura" }, { id: "perfil", t: "Perfil" },
+                                    { id: "grafica", t: "Gráfica" }]
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property bool elegida: pestana.vista === modelData.id
+                                width: vistaTexto.implicitWidth + 22
+                                height: theme.db_vista || 26
+                                radius: theme.radius_small
+                                color: elegida ? theme.accent
+                                     : vistaRaton.containsMouse ? Qt.rgba(theme.ink.r, theme.ink.g, theme.ink.b, 0.07) : "transparent"
+                                Behavior on color { ColorAnimation { duration: theme.fast } }
+                                Text {
+                                    id: vistaTexto
+                                    anchors.centerIn: parent
+                                    text: modelData.t
+                                    color: parent.elegida ? theme.ink_inverse : theme.ink_dim
+                                    font.pixelSize: theme.small
+                                    font.family: theme.ui
+                                    font.weight: Font.DemiBold
+                                }
+                                MouseArea {
+                                    id: vistaRaton
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: pestana.vista = modelData.id
+                                }
                             }
                         }
                     }

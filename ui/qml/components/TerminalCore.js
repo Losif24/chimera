@@ -79,6 +79,13 @@ function Emulator(cols, rows) {
     this.title = "";
     this.cwdReport = "";
     this.replies = [];
+    this.cursorShape = "block";              // DECSCUSR: block · underline · bar
+    // Los comandos que marca la shell (OSC 133): líneas con `trimmed`, como las marcas de `resize`.
+    this.promptStart = null;                 // {line, col} del último 133;A
+    this.inputStart = null;                  // {line, col} del último 133;B: ahí empieza lo tecleado
+    this.atPrompt = false;
+    this.commands = [];
+    this.finished = [];                      // los que acaban de terminar, para el panel
 }
 
 Emulator.prototype._blankCell = function (bg) {
@@ -209,7 +216,9 @@ Emulator.prototype.reset = function () {
     this.primary = this._blankScreen();
     this.screen = this.primary;
     this.altActive = false;
-    this.scrollback = [];
+    this.clearScrollback();
+    this.commands = [];
+    this.cursorShape = "block";
     this.cx = 0; this.cy = 0; this.wrapPending = false;
     this.top = 0; this.bottom = this.rows - 1;
     this.autowrap = true; this.cursorVisible = true; this.appCursor = false;
@@ -332,7 +341,12 @@ Emulator.prototype._csi = function (raw, final) {
     for (var i = 0; i < parts.length; i++) p.push(parts[i] === "" ? NaN : parseInt(parts[i], 10));
     var n = (p.length && !isNaN(p[0]) && p[0] > 0) ? p[0] : 1;
 
-    if (inter !== "") return;   // DECSCUSR y demás: sin efecto visible aquí
+    if (inter === " " && final === "q") {       // DECSCUSR: la forma del cursor que pide el programa
+        var ps = (p.length && !isNaN(p[0])) ? p[0] : 0;
+        this.cursorShape = ps <= 2 ? "block" : ps <= 4 ? "underline" : "bar";
+        return;
+    }
+    if (inter !== "") return;
     if (priv === "?") { this._decPrivate(p, final); return; }
     if (priv === ">") {
         if (final === "c") this.replies.push("\x1b[>0;10;1c");
@@ -364,7 +378,8 @@ Emulator.prototype._csi = function (raw, final) {
             this._eraseCells(this.cy, 0, this.cx);
         } else {
             for (var r2 = 0; r2 < this.rows; r2++) this._eraseCells(r2, 0, this.cols - 1);
-            if (mode === 3 && !this.altActive) { this.scrollback = []; }
+            // cls / Clear-Host / clear: con el historial se van también sus comandos.
+            if (mode === 3 && !this.altActive) { this.clearScrollback(); this.commands = []; this.promptStart = null; this.inputStart = null; }
         }
         break;
     }
@@ -511,7 +526,81 @@ Emulator.prototype._osc = function (body) {
         if (m) this.cwdReport = decodeURIComponent(m[1]).replace(/^([A-Za-z]:)/, "$1");
     } else if (code === "9" && arg.indexOf("9;") === 0) {
         this.cwdReport = arg.slice(2).replace(/^"|"$/g, "");
+    } else if (code === "133" && !this.altActive) {
+        var here = { line: this.trimmed + this.scrollback.length + this.cy, col: this.cx };
+        var kind = arg.charAt(0), last = this.commands.length ? this.commands[this.commands.length - 1] : null;
+        if (kind === "A") { this.promptStart = here; this.atPrompt = true; }
+        else if (kind === "B") { this.inputStart = here; this.atPrompt = true; }
+        else if (kind === "C") { this.atPrompt = false; }
+        else if (kind === "D" && last && !last.done) {
+            // Sin código (cmd): sin veredicto, salvo que conhost avisara de que no existe.
+            var v = parseInt(arg.slice(2), 10);
+            last.done = true;
+            last.t1 = Date.now();
+            last.code = !isNaN(v) ? v : (last.notFound ? 1 : null);
+            last.endLine = here.line;
+            this.finished.push(last);
+        }
+    } else if (code === "9001") {
+        // conhost: `9001;CmdNotFound;nombre` cuando cmd no encuentra el comando.
+        var bits = arg.split(";"), pend = this.commands.length ? this.commands[this.commands.length - 1] : null;
+        if (bits[0] === "CmdNotFound" && pend && !pend.done) pend.notFound = bits[1] || "?";
     }
+};
+
+// ── los comandos (OSC 133) ──────────────────────────────────────────────────
+//: El historial se vacía sin mover la numeración: lo que había queda «recortado».
+Emulator.prototype.clearScrollback = function () {
+    this.trimmed += this.scrollback.length;
+    this.scrollback = [];
+};
+
+//: El panel lo llama al pulsar Intro en el prompt: desde dónde se tecleó, hasta qué fila
+//: llega (si la línea no cupo) y el texto. Lo cierra el 133;D siguiente.
+Emulator.prototype.markCommand = function (command) {
+    if (this.altActive) return null;
+    var base = this.trimmed + this.scrollback.length, cur = base + this.cy;
+    var start = this.inputStart;
+    if (!start || start.line > cur || cur - start.line > 40) start = { line: cur, col: 0 };
+    var head = this.promptStart && this.promptStart.line <= start.line && start.line - this.promptStart.line <= 6
+               ? this.promptStart.line : start.line;
+    var end = start.line - this.trimmed;
+    while (this.rowAt(end) && this.rowAt(end).wrapped && this.rowAt(end + 1)) end++;
+    var prev = this.commands.length ? this.commands[this.commands.length - 1] : null;
+    if (prev && !prev.done) { prev.done = true; prev.t1 = Date.now(); prev.endLine = head; }
+    var rec = { line: head, inputLine: start.line, inputCol: start.col, inputEnd: end + this.trimmed,
+                endLine: -1, command: command, t0: Date.now(), t1: 0, done: false, code: null, notFound: "" };
+    this.commands.push(rec);
+    if (this.commands.length > 400) this.commands.shift();
+    this.atPrompt = false;
+    return rec;
+};
+
+Emulator.prototype.takeFinished = function () {
+    var f = this.finished;
+    this.finished = [];
+    return f;
+};
+
+//: Los comandos con alguna fila entre `from` y `to` (índices de `rowAt`, sin `trimmed`).
+Emulator.prototype.commandsBetween = function (from, to) {
+    var out = [];
+    if (this.altActive) return out;
+    for (var i = 0; i < this.commands.length; i++) {
+        var r = this.commands[i], at = r.line - this.trimmed;
+        if (r.line >= this.trimmed && at >= from && at <= to) out.push(r);
+    }
+    return out;
+};
+
+//: Lo que escribió el comando, sin la línea tecleada; las últimas `maxLines` líneas.
+Emulator.prototype.commandOutput = function (rec, maxLines) {
+    if (!rec || rec.inputEnd < this.trimmed) return "";
+    var from = rec.inputEnd + 1 - this.trimmed;
+    var to = (rec.endLine >= 0 ? rec.endLine : this.trimmed + this.scrollback.length + this.cy) - this.trimmed - 1;
+    if (to - from + 1 > (maxLines || 400)) from = to - (maxLines || 400) + 1;
+    if (to < from) return "";
+    return this.selectionText({ line: from, col: 0 }, { line: to, col: 100000 });
 };
 
 // ── tamaño ──────────────────────────────────────────────────────────────────
@@ -520,7 +609,29 @@ Emulator.prototype.resize = function (cols, rows, marks) {
     cols = Math.max(2, cols); rows = Math.max(2, rows);
     if (cols === this.cols && rows === this.rows) return;
     // La pantalla alternativa (vim, less) la repinta su programa: ahí basta con recortar.
-    if (cols !== this.cols && !this.altActive) this._reflow(cols, marks || []);
+    if (cols !== this.cols && !this.altActive) {
+        // Los comandos y el prompt se recolocan con su texto, como las marcas del panel.
+        var own = [], fields = ["line", "inputLine", "inputEnd", "endLine"];
+        for (var ci = 0; ci < this.commands.length; ci++) {
+            var rec = this.commands[ci];
+            for (var fi = 0; fi < fields.length; fi++)
+                if (rec[fields[fi]] >= 0)
+                    own.push({ line: rec[fields[fi]], col: fields[fi] === "inputLine" ? rec.inputCol : 0,
+                               rec: rec, field: fields[fi] });
+        }
+        if (this.promptStart) own.push({ line: this.promptStart.line, col: this.promptStart.col, rec: this, field: "promptStart" });
+        if (this.inputStart) own.push({ line: this.inputStart.line, col: this.inputStart.col, rec: this, field: "inputStart" });
+        this._reflow(cols, (marks || []).concat(own));
+        var keep = [];
+        for (var oi = 0; oi < own.length; oi++) {
+            var o = own[oi];
+            if (o.rec === this) { this[o.field] = o.line >= 0 ? { line: o.line, col: o.col } : null; continue; }
+            o.rec[o.field] = o.line;
+            if (o.field === "inputLine") o.rec.inputCol = o.col;
+        }
+        for (var ck = 0; ck < this.commands.length; ck++) if (this.commands[ck].line >= 0) keep.push(this.commands[ck]);
+        this.commands = keep;
+    }
     var screens = this.altActive ? [this.screen, this.primary] : [this.screen];
     for (var si = 0; si < screens.length; si++) {
         var scr = screens[si];
@@ -570,7 +681,7 @@ function _split(cells, cols) {
 //: (ConPTY sólo tiene la pantalla), y en ella sólo hasta la última fila escrita o la del cursor.
 Emulator.prototype._reflow = function (cols, marks) {
     var oldCols = this.cols, sb = this.scrollback, scr = this.screen, self = this;
-    var watch = [];
+    var watch = [], byRow = {};
     for (var m = 0; m < marks.length; m++) {
         var idx = marks[m].line - this.trimmed;
         if (idx >= 0) watch.push({ i: idx, col: marks[m].col, mark: marks[m] });
@@ -578,15 +689,17 @@ Emulator.prototype._reflow = function (cols, marks) {
     }
     var cursor = { i: sb.length + this.cy, col: this.cx + (this.wrapPending ? 1 : 0), cursor: true };
     watch.push(cursor);
+    // Por fila: con cientos de comandos marcados, recorrer todas las marcas en cada fila pesaba.
+    for (var wi = 0; wi < watch.length; wi++) (byRow[watch[wi].i] = byRow[watch[wi].i] || []).push(watch[wi]);
     var out = [];
 
     // La línea lógica de las filas viejas `first`..`last` (índices del conjunto historial+pantalla).
     function place(first, last, cells, starts, wrappedEnd) {
         var parts = _split(cells, cols), base = out.length, need = parts.rows.length;
-        var where = [];
-        for (var w = 0; w < watch.length; w++) {
-            var it = watch[w];
-            if (it.i < first || it.i > last) continue;
+        var where = [], here = [];
+        for (var ri = first; ri <= last; ri++) if (byRow[ri]) here = here.concat(byRow[ri]);
+        for (var w = 0; w < here.length; w++) {
+            var it = here[w];
             var off = starts[it.i - first] + it.col, k = parts.starts.length - 1;
             while (k > 0 && parts.starts[k] > off) k--;
             var col = off - parts.starts[k];
@@ -606,10 +719,7 @@ Emulator.prototype._reflow = function (cols, marks) {
         }
     }
 
-    function watched(i) {
-        for (var w = 0; w < watch.length; w++) if (watch[w].i === i) return true;
-        return false;
-    }
+    function watched(i) { return byRow[i] !== undefined; }
 
     function range(rows, offset, count, compacted) {
         var r = 0;
@@ -766,7 +876,11 @@ Emulator.prototype.linkAt = function (abs, col) {
             if (target >= m.index && target < m.index + m[0].length) {
                 var path = m[1].replace(/^\s+|\s+$/g, "");
                 if (path.length < 3 || /^\d+(\.\d+)*$/.test(path)) return null;
-                return { path: path, line: m[2] ? parseInt(m[2], 10) : 0 };
+                // Las columnas que ocupa en ESTA fila: el panel lo subraya al pasar con Ctrl.
+                var from = -1, to = -1;
+                for (var q = m.index; q < m.index + m[0].length; q++)
+                    if (map[q] >= 0) { if (from < 0) from = map[q]; to = map[q]; }
+                return { path: path, line: m[2] ? parseInt(m[2], 10) : 0, from: from, to: to };
             }
             if (m[0].length === 0) re.lastIndex++;
         }

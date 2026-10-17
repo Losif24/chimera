@@ -83,25 +83,70 @@ def available_shells() -> list[dict]:
 # ── la carpeta actual: cada shell la avisa con OSC 9;9 ─────────────────────
 # El autocompletado necesita saber dónde está la shell DE VERDAD, no dónde se
 # abrió. `TerminalCore.js` ya lee el aviso; aquí se le enseña a cada shell a
-# mandarlo. En PowerShell 7 con `LocationChangedAction`, sin tocar el prompt
-# (oh-my-posh sigue leyendo bien el código de salida del último comando).
+# mandarlo. En PowerShell 7 con `LocationChangedAction` (avisa también a mitad de
+# un script); en la 5.1, desde el prompt (ver `_PWSH_MARCAS`).
 _PWSH_CARPETA = r"""
 function global:__ChimeraCarpeta {
     $l = $ExecutionContext.SessionState.Path.CurrentLocation
     if ($l.Provider.Name -eq 'FileSystem') { [Console]::Write("$([char]27)]9;9;`"$($l.ProviderPath)`"$([char]27)\") }
 }
-if ($ExecutionContext.InvokeCommand.PSObject.Properties['LocationChangedAction']) {
+$global:__ChimeraConAviso = [bool]$ExecutionContext.InvokeCommand.PSObject.Properties['LocationChangedAction']
+if ($global:__ChimeraConAviso) {
     $global:__ChimeraAntes = $ExecutionContext.InvokeCommand.LocationChangedAction
     $ExecutionContext.InvokeCommand.LocationChangedAction = {
         param($origen, $cambio)
         if ($global:__ChimeraAntes) { & $global:__ChimeraAntes $origen $cambio }
         __ChimeraCarpeta
     }
-} else {
-    $global:__ChimeraPrompt = $function:prompt
-    function global:prompt { $texto = & $global:__ChimeraPrompt; __ChimeraCarpeta; $texto }
 }
 __ChimeraCarpeta
+"""
+
+# Dónde empieza y acaba cada comando, con su código (OSC 133, como VS Code): la terminal pone
+# un punto por comando y, si falla, busca el error en su salida. `$?` se lee lo primero y se
+# repone antes del prompt de siempre, así oh-my-posh sigue viendo el fallo del último comando.
+_PWSH_MARCAS = r"""
+$global:__ChimeraPrompt = $function:prompt
+$global:__ChimeraHistoria = -1
+$global:__ChimeraSalida = $global:LASTEXITCODE
+function global:prompt {
+    $fallo = [int]!$global:?
+    $e = [char]27
+    $ultimo = Get-History -Count 1
+    $id = if ($ultimo) { $ultimo.Id } else { 0 }
+    $texto = ""
+    if ($global:__ChimeraHistoria -ge 0 -and $id -ne $global:__ChimeraHistoria) {
+        $codigo = $fallo
+        if ($fallo -and $global:LASTEXITCODE -and $global:LASTEXITCODE -ne $global:__ChimeraSalida) { $codigo = $global:LASTEXITCODE }
+        $texto += "$e]133;D;$codigo$e\"
+    }
+    $global:__ChimeraHistoria = $id
+    $global:__ChimeraSalida = $global:LASTEXITCODE
+    $texto += "$e]133;A$e\"
+    if (-not $global:__ChimeraConAviso) { __ChimeraCarpeta }
+    if ($fallo) { Write-Error "fallo" -ErrorAction Ignore }
+    $texto + (& $global:__ChimeraPrompt) + "$e]133;B$e\"
+}
+"""
+
+# Los colores de lo que se escribe, los del editor (Dark+), sólo si siguen los de fábrica de
+# PSReadLine: el comando en amarillo chillón (93) no se leía sobre el gris. Uno propio se respeta.
+_PWSH_COLORES = r"""
+if (Get-Module PSReadLine) {
+    $e = [char]27
+    $o = Get-PSReadLineOption
+    if ($o.CommandColor -eq "$e[93m") {
+        try {
+            Set-PSReadLineOption -Colors @{
+                Command = "$e[38;2;220;220;170m"; Keyword = "$e[38;2;197;134;192m"; String = "$e[38;2;206;145;120m"
+                Number = "$e[38;2;181;206;168m"; Variable = "$e[38;2;156;220;254m"; Comment = "$e[38;2;106;153;85m"
+                Operator = "$e[38;2;212;212;212m"; Parameter = "$e[38;2;170;170;170m"; Type = "$e[38;2;78;201;176m"
+                Member = "$e[38;2;204;204;204m"; Default = "$e[38;2;204;204;204m"; Error = "$e[38;2;248;81;73m"
+            }
+        } catch {}
+        try { Set-PSReadLineOption -Colors @{ ListPrediction = "$e[38;2;170;170;170m" } } catch {}
+    }
+}
 """
 
 # PowerShell no ejecuta lo que hay en la carpeta actual sin `.\` delante: `run_release.bat` a
@@ -138,16 +183,20 @@ def _entorno_carpeta(shell_argv: list[str], env: dict) -> list[str]:
     env.pop("NoDefaultCurrentDirectoryInExePath", None)
     nombre = Path(shell_argv[0]).name.lower()
     if nombre in ("pwsh.exe", "powershell.exe"):
-        script = _PWSH_CARPETA + _PWSH_DESDE_AQUI
+        script = _PWSH_CARPETA + _PWSH_MARCAS + _PWSH_COLORES + _PWSH_DESDE_AQUI
         codificado = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         return shell_argv + ["-NoExit", "-EncodedCommand", codificado]
     if nombre == "bash.exe":
+        # `$?` lo primero; el fin de la entrada (133;B) se pega al PS1 que dejó el perfil.
         anterior = env.get("PROMPT_COMMAND", "")
-        env["PROMPT_COMMAND"] = ("printf '\\033]9;9;%s\\033\\\\' \"$(pwd -W)\""
+        env["PROMPT_COMMAND"] = ("__ch_s=$?; printf '\\033]133;D;%s\\007\\033]133;A\\007' \"$__ch_s\"; "
+                                 "[[ \"$PS1\" == *'133;B'* ]] || PS1=\"$PS1\"'\\[\\033]133;B\\007\\]'; "
+                                 "printf '\\033]9;9;%s\\033\\\\' \"$(pwd -W)\""
                                  + (f"; {anterior}" if anterior else ""))
         return shell_argv
-    # cmd.exe: `$E]9;9;$P$E\` delante de su prompt de siempre.
-    env["PROMPT"] = "$E]9;9;$P$E\\" + env.get("PROMPT", "$P$G")
+    # cmd.exe: fin del anterior e inicio del prompt, la carpeta, su prompt de siempre y el
+    # inicio de la entrada. cmd no da el código de salida: el comando queda sin veredicto.
+    env["PROMPT"] = "$E]133;D$E\\$E]133;A$E\\$E]9;9;$P$E\\" + env.get("PROMPT", "$P$G") + "$E]133;B$E\\"
     return shell_argv
 
 

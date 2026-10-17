@@ -32,26 +32,6 @@ Flickable {
         font.pixelSize: theme.small
         font.family: mono ? theme.mono : theme.ui
     }
-    //: Una marca en bloque (clave) o en contorno (el resto).
-    component Marca: Rectangle {
-        property string texto: ""
-        property bool lleno: false
-        implicitWidth: marcaTexto.implicitWidth + 12
-        implicitHeight: 18
-        radius: 9
-        color: lleno ? theme.accent : "transparent"
-        border.width: lleno ? 0 : 1
-        border.color: theme.border_strong
-        Text {
-            id: marcaTexto
-            anchors.centerIn: parent
-            text: parent.texto
-            color: parent.lleno ? theme.ink_inverse : theme.ink_dim
-            font.pixelSize: theme.tiny
-            font.family: theme.ui
-            font.weight: Font.DemiBold
-        }
-    }
 
     function _foranea(nombreColumna) {
         var fks = estructura.info ? estructura.info.claves_foraneas : [];
@@ -97,9 +77,9 @@ Flickable {
                         Row {
                             Layout.preferredWidth: 150
                             spacing: 6
-                            Marca { visible: modelData.pk > 0; texto: "CLAVE"; lleno: true }
-                            Marca { visible: !modelData.nula; texto: "NOT NULL" }
-                            Marca { visible: modelData.generada; texto: "GENERADA" }
+                            DbPastilla { compacta: true; visible: modelData.pk > 0; texto: "CLAVE"; lleno: true }
+                            DbPastilla { compacta: true; visible: !modelData.nula; texto: "NOT NULL" }
+                            DbPastilla { compacta: true; visible: modelData.generada; texto: "GENERADA" }
                         }
                         Celda {
                             Layout.fillWidth: true
@@ -144,8 +124,9 @@ Flickable {
                     spacing: 12
                     Celda { Layout.preferredWidth: 220; text: modelData.nombre; mono: true }
                     Celda { Layout.fillWidth: true; text: modelData.columnas.join(", ") }
-                    Marca { visible: modelData.unico; texto: "ÚNICO" }
-                    Marca {
+                    DbPastilla { compacta: true; visible: modelData.unico; texto: "ÚNICO" }
+                    DbPastilla {
+                        compacta: true
                         visible: modelData.origen !== ""
                         texto: modelData.origen === "pk" ? "DE LA CLAVE" : "DE UN UNIQUE"
                     }

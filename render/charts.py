@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from ..core.analysis import GIANT_LINES, ProjectView
 from ..core.model import ROLE_ORDER, ZONE_ORDER
-from .scene import Frame, Label, Link, Node, NodeShape, Scene, files_text, text_width
+from .scene import BARRA_PREFIJO, Frame, Label, Link, Node, NodeShape, Scene, files_text, text_width
 from .theme import ROLE_COLORS, THEME
 
 if TYPE_CHECKING:                       # pragma: no cover - sólo para tipos
@@ -167,6 +167,26 @@ def _heading(scene: Scene, title: str, subtitle: str, units: str, width: float =
             y -= PARA_LINE
 
 
+#: Archivos que enseña la ficha de una barra al pasar el ratón.
+FICHA_ARCHIVOS = 10
+
+
+def _barra_viva(scene: Scene, gid: str, titulo: str, resumen: str, color: str,
+                x: float, y: float, ancho: float, alto: float, filas, nombre) -> None:
+    """Hace sensible una barra ya dibujada: al señalarla sale su ficha con los archivos más grandes
+    (`filas`, de mayor a menor) y al pulsar uno se elige.  Una barra fina conserva un alto mínimo
+    para poder acertarla."""
+    alto = max(alto, 22.0)
+    ruta = BARRA_PREFIJO + gid
+    scene.add_node(Node(path=ruta, label="", x=x + ancho / 2, y=y + alto / 2, color=color,
+                        shape=NodeShape.BARRA, width=max(ancho, 6.0), height=alto, detail=resumen))
+    scene.grupos[ruta] = {
+        "titulo": titulo, "resumen": resumen, "color": color, "total": len(filas),
+        "archivos": [{"path": f.path, "name": nombre(f.path), "detalle": f"{f.lines} líneas"}
+                     for f in filas[:FICHA_ARCHIVOS]],
+    }
+
+
 def _grid_line(scene: Scene, x: float, y: float, width: float, height: float, color: str = "") -> None:
     """Una raya de rejilla: un `Frame` de un pelo (un `Link` diría «A depende de B»)."""
     scene.frames.append(Frame(x=x, y=y, width=width, height=height,
@@ -285,13 +305,25 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
     x_title = ("veces que ha cambiado  ·  commits que lo tocan" if by_commits else
                "cuántos archivos dependen de él  ·  el historial de git no los distingue" if historial else
                "cuántos archivos dependen de él  ·  sin historial de git a mano")
+    # Las medianas parten el mapa en cuatro: arriba a la derecha, sombreado, es lo que importa.
+    medio_x = sorted(_x_of(f.path) for f in files)[len(files) // 2]
+    medio_y = sorted(f.lines for f in files)[len(files) // 2]
+    separan = x_bottom < medio_x < x_top and y_bottom < medio_y < y_top
+    calientes = sorted((f for f in files if _x_of(f.path) > medio_x and f.lines > medio_y),
+                       key=lambda f: (-_log_pos(_x_of(f.path), x_top) * _log_pos(f.lines, y_top), f.path))
+    eje = "cambia más" if by_commits else "tiene más dependientes"
+    if separan and calientes:
+        uno = len(calientes) == 1
+        lectura = (f"{files_text(len(calientes))} {'es' if uno else 'son'} a la vez "
+                   f"{'grande' if uno else 'grandes'} y de los que más se {'toca' if uno else 'tocan'} "
+                   f"(zona sombreada); el primero, {view.nombre(calientes[0].path)}.")
+    else:
+        lectura = f"Arriba = más líneas; a la derecha = {eje}. Ninguno destaca en las dos cosas a la vez."
     _heading(
         scene, "MAPA DE CALOR",
-        "Los dos ejes van en potencias de diez: con escala lineal, dos "
-        "archivos de diecisiete mil líneas aplastan a los otros trescientos "
-        "contra el suelo y no se ve nada. Las dos rayas son las medianas.",
-        "cada punto es un archivo, en su valor  ·  el resplandor, más claro donde se amontonan  ·  "
-        "azul = está en un grupo enredado  ·  rojo = tiene una dependencia contra las capas",
+        lectura + " Pasa el ratón por un punto para ver su ficha.",
+        "ejes en potencias de diez (si no, dos gigantes aplastan al resto)  ·  rayas = medianas  ·  "
+        "azul = grupo enredado  ·  rojo = contra las capas  ·  resplandor = amontonados",
         width=caja.w if size is None else size[0] - 40.0, lift=8.0)
 
     _axes(scene, caja, x_top, y_top, x_title, "líneas del archivo ↑", log=True,
@@ -311,9 +343,6 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
     cyclic = view.graph.cyclic_nodes
     breaking = {v.src for v in view.architecture.violations}
 
-    # Las medianas parten el mapa en cuatro: arriba a la derecha, sombreado, es lo que importa.
-    medio_x = sorted(_x_of(f.path) for f in files)[len(files) // 2]
-    medio_y = sorted(f.lines for f in files)[len(files) // 2]
     qx, qy = px_de(medio_x), py_de(medio_y)
     if 0 < medio_x < x_top:
         _grid_line(scene, qx, 0.0, 1.0, caja.h, THEME.palette.border_strong)
@@ -321,7 +350,7 @@ def hotspot_map(view: ProjectView, painter: ColorScheme,
         _grid_line(scene, 0.0, qy, caja.w, 1.0, THEME.palette.border_strong)
     # Sólo si las dos medianas separan de verdad: con la mitad de los archivos en 1 commit, la
     # mediana es el mínimo y la «zona caliente» era medio mapa.
-    if x_bottom < medio_x < x_top and y_bottom < medio_y < y_top:
+    if separan:
         scene.frames.append(Frame(x=qx, y=0.0, width=caja.w - qx, height=qy, color=THEME.palette.danger,
                                   fill=0.05, borde=False))
         rotulo = "sombreado: más grande y más movido que la mitad"
@@ -479,14 +508,16 @@ def zone_bars(view: ProjectView, painter: ColorScheme,
             lines = sum(f.lines for f in group)
             share = lines / total_lines
             por_zona.append((zone, painter.group(zone, ZONE_ORDER), share,
-                             f"{files_text(len(group))} · {lines} líneas · {round(share * 100)} %"))
+                             f"{files_text(len(group))} · {lines} líneas · {round(share * 100)} %",
+                             sorted(group, key=lambda f: (-f.lines, f.path))))
     por_papel = []
     for role in ROLE_ORDER:
         count = counts.get(role, 0)
         if count:
             share = count / total_files
             por_papel.append((role.value, ROLE_COLORS.get(role, THEME.palette.ink_faint), share,
-                              f"{files_text(count)} · {round(share * 100)} %"))
+                              f"{files_text(count)} · {round(share * 100)} %",
+                              sorted((f for f in files if f.role is role), key=lambda f: (-f.lines, f.path))))
 
     bar_max, row_h, gap = BAR_MAX, ROW_H, BLOCK_GAP
     if size is not None:
@@ -496,11 +527,17 @@ def zone_bars(view: ProjectView, painter: ColorScheme,
         row_h = _clamp((size[1] - 250.0) / max(1, len(por_zona) + len(por_papel)), 40.0, ROW_H)
         gap = row_h * 1.5
 
+    mayor = max(por_zona, key=lambda z: z[2])
+    lectura = (f"{mayor[0]} concentra el {round(mayor[2] * 100)} % de las líneas "
+               f"({files_text(len(mayor[4]))}).")
+    if len(por_zona) > 1:
+        resto = sorted((z for z in por_zona if z is not mayor), key=lambda z: -z[2])[0]
+        lectura += f" Le sigue {resto[0]} con el {round(resto[2] * 100)} %."
     _heading(
         scene, "REPARTO",
-        "Clasificado por lo que hace cada archivo por dentro, no por la "
-        "carpeta donde está. La barra mide líneas; el número, archivos.",
-        "arriba, el corte gordo (zonas)  ·  abajo, el papel exacto de cada archivo",
+        lectura + " Pasa el ratón por una barra para ver sus archivos más grandes.",
+        "por lo que hace cada archivo, no por su carpeta  ·  zonas: la barra mide líneas  ·  "
+        "papeles: la barra mide archivos",
         width=bar_max)
 
     tiny = THEME.typography.tiny
@@ -511,8 +548,10 @@ def zone_bars(view: ProjectView, painter: ColorScheme,
         scene.labels.append(Label(
             text=titulo, x=-14.0, y=y - 26.0, color=THEME.palette.ink_faint, size=tiny,
             bold=True, align="right", max_width=text_width(titulo, tiny, True), grow=True))
-        for nombre, color, share, cifra in filas:
+        for nombre, color, share, cifra, grupo in filas:
             _fila_reparto(scene, y, nombre, color, share, cifra, bar_max)
+            _barra_viva(scene, f"{titulo}/{nombre}", nombre, cifra, color, 0.0, y - 4.0,
+                        bar_max, BAR_H + 26.0, grupo, view.nombre)
             y += row_h
     return scene.index()
 
@@ -549,12 +588,14 @@ def size_histogram(view: ProjectView, painter: ColorScheme,
     ancho = len(names) * step - col_gap
 
     columns: list[dict[str, int]] = [{} for _ in names]
+    en_columna: list[list] = [[] for _ in names]
     for row in files:
         index = len(edges)
         for i, edge in enumerate(edges):
             if row.lines <= edge:
                 index = i
                 break
+        en_columna[index].append(row)
         bucket = columns[index]
         bucket[row.role.zone] = bucket.get(row.role.zone, 0) + 1
 
@@ -578,11 +619,20 @@ def size_histogram(view: ProjectView, painter: ColorScheme,
                 text=texto, x=lx, y=UNITS_Y - HEAD_LINE * (len(renglones) - 1 - i),
                 color=color, size=tiny, align="left", max_width=text_width(texto, tiny) * 1.3))
 
+    gigantes = en_columna[-1]
+    mediana = sorted(f.lines for f in files)[len(files) // 2]
+    todas = sum(f.lines for f in files) or 1
+    if gigantes:
+        uno = len(gigantes) == 1
+        parte = round(100 * sum(f.lines for f in gigantes) / todas)
+        lectura = (f"{files_text(len(gigantes))} de {len(files)} pasa{'' if uno else 'n'} de "
+                   f"{GIANT_LINES} líneas y guarda{'' if uno else 'n'} el {parte} % del código.")
+    else:
+        lectura = f"Ninguno pasa de {GIANT_LINES} líneas: todo se lee de una vez."
     _heading(
         scene, "TAMAÑOS",
-        f"Cuántos archivos hay de cada tamaño. La última columna son los que "
-        f"ya no se leen de una vez: más de {GIANT_LINES} líneas.", "",
-        width=ancho, lift=HEAD_LINE * (len(renglones) - 1))
+        f"{lectura} La mitad mide {mediana} líneas o menos. Pasa el ratón por una columna para ver sus archivos.",
+        "", width=ancho, lift=HEAD_LINE * (len(renglones) - 1))
 
     for i, (name, bucket) in enumerate(zip(names, columns)):
         total = sum(bucket.values())
@@ -599,6 +649,11 @@ def size_histogram(view: ProjectView, painter: ColorScheme,
             cursor += slice_h
         # La columna vacía también: una raya al ras dice «aquí no hay ninguno».
         _grid_line(scene, x, max_h, col_w, 1.0)
+        if total:
+            grupo = sorted(en_columna[i], key=lambda f: (-f.lines, f.path))
+            _barra_viva(scene, f"tamano/{name}", f"{name} líneas",
+                        f"{files_text(total)} · {round(100 * total / len(files))} % de los archivos",
+                        THEME.palette.ink, x, top, col_w, max_h - top, grupo, view.nombre)
         scene.labels.append(Label(
             text=str(total), x=x + col_w / 2, y=top - 20.0,
             color=THEME.palette.ink if total else THEME.palette.ink_faint,

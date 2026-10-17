@@ -19,7 +19,23 @@ ApplicationWindow {
     // de la barra de tareas si la ventana tiene WS_MINIMIZEBOX, y una ventana
     // sin marco no lo lleva salvo que se pida. Maximizada a mano respeta la
     // barra de tareas (comprobado, Qt 6.10).
-    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
+    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint
+
+    //: Win+flecha, arrastrar a un borde y los diseños de Windows 11 piden estilos que Qt no
+    //: pone a una ventana sin marco (ver `ventana_nativa.py`). Una vez, al verse por primera vez.
+    property bool _nativaLista: false
+    onVisibleChanged: {
+        if (!visible || ventana._nativaLista) return;
+        ventana._nativaLista = true;
+        ventanaNativa.preparar(ventana);
+    }
+    //: Cambiar las banderas (siempre encima) puede rehacer los estilos de Windows.
+    onFlagsChanged: if (visible && ventana._nativaLista) Qt.callLater(function() { ventanaNativa.preparar(ventana); })
+
+    //: Los avisos al pararse encima (`ToolTip`) con los colores del tema: sin esto salen con los del
+    //: sistema, blancos dentro de una ventana oscura. Sólo esos dos papeles de la paleta.
+    palette.toolTipBase: theme.overlay
+    palette.toolTipText: theme.ink
 
     // ── maximizar a mano ─────────────────────────────────────────────────────
     // El maximizado nativo sobre una ventana sin marco falla en Qt 6.10

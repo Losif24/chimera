@@ -11,11 +11,10 @@ ScrollBar {
         implicitWidth: 6
         implicitHeight: 6
         radius: 3
+        //: Siempre invisible: sigue ahí (se arrastra y se desplaza igual) pero no se pinta.
         color: bar.pressed ? theme.accent
-             : bar.hovered ? theme.border_strong : theme.border
-        // Sin nada que desplazar no se pinta: a opacidad fija era una raya
-        // gris a todo lo alto de cada panel corto.
-        opacity: bar.size >= 1.0 ? 0 : (bar.active || bar.hovered ? 1 : 0.4)
+             : bar.hovered ? Qt.lighter(theme.muted, 1.5) : theme.muted
+        opacity: 0
         Behavior on opacity { NumberAnimation { duration: theme.normal } }
         Behavior on color { ColorAnimation { duration: theme.fast } }
     }

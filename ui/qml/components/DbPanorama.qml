@@ -9,6 +9,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "DbCifras.js" as Cifras
 
 Item {
     id: pano
@@ -92,13 +93,6 @@ Item {
     }
 
     // ── cómo se escribe ──
-    function miles(n) { return n === null || n === undefined ? "—" : Number(n).toLocaleString(Qt.locale("es_CO"), "f", 0); }
-    function tamano(b) {
-        if (b === null || b === undefined) return "—";
-        var u = ["B", "KB", "MB", "GB", "TB"], v = b, i = 0;
-        while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-        return (i === 0 || v >= 100 ? String(Math.round(v)) : v.toFixed(1).replace(".", ",")) + " " + u[i];
-    }
     //: Lo más reciente que se sabe de una tabla: la fecha de sus datos o cuándo la modificó el servidor.
     function ultima(t) {
         var a = t.fecha ? t.fecha.valor : "", b = t.modificada || "";
@@ -153,24 +147,6 @@ Item {
     }
     readonly property real _maxFilas: Math.max(1, Math.max.apply(null, pano.tablas.map(function(t) { return t.filas || 0; }).concat([1])))
 
-    component Cifra: Rectangle {
-        property string texto: ""
-        implicitWidth: cifraTexto.implicitWidth + 16
-        implicitHeight: 22
-        radius: 11
-        color: "transparent"
-        border.width: 1
-        border.color: theme.border_strong
-        Text {
-            id: cifraTexto
-            anchors.centerIn: parent
-            text: parent.texto
-            color: theme.ink_dim
-            font.pixelSize: theme.tiny
-            font.family: theme.ui
-            font.weight: Font.DemiBold
-        }
-    }
     component Bloque: Rectangle {
         property string texto: ""
         property bool elegido: false
@@ -254,16 +230,16 @@ Item {
                 Row {
                     visible: !!pano.datos && !pano.datos.error && pano.width > 640
                     spacing: 6
-                    Cifra { texto: pano.datos && pano.datos.resumen ? pano.datos.resumen.tablas + " tablas" : "" }
-                    Cifra {
+                    DbPastilla { texto: pano.datos && pano.datos.resumen ? pano.datos.resumen.tablas + " tablas" : "" }
+                    DbPastilla {
                         texto: pano.datos && pano.datos.resumen
-                               ? (pano.datos.resumen.aproximadas ? "≈ " : "") + pano.miles(pano.datos.resumen.filas) + " filas" : ""
+                               ? (pano.datos.resumen.aproximadas ? "≈ " : "") + Cifras.numero(pano.datos.resumen.filas) + " filas" : ""
                     }
-                    Cifra {
+                    DbPastilla {
                         visible: pano.width > 860 && !!pano.datos && !!pano.datos.resumen && pano.datos.resumen.bytes != null
-                        texto: pano.datos && pano.datos.resumen ? pano.tamano(pano.datos.resumen.bytes) : ""
+                        texto: pano.datos && pano.datos.resumen ? Cifras.tamano(pano.datos.resumen.bytes) : ""
                     }
-                    Cifra {
+                    DbPastilla {
                         visible: pano.width > 760
                         texto: pano.datos && pano.datos.resumen
                                ? (pano.datos.resumen.declaradas + pano.datos.resumen.deducidas) + " relaciones" : ""
@@ -345,22 +321,18 @@ Item {
                                 readonly property bool encendida: !!pano._resalte && !!pano._resalte[modelData.nombre]
                                 readonly property bool apagada: (!!pano._resalte && !celda.encendida) || !pano.coincide(modelData)
                                 readonly property int nivel: pano.nivel(modelData)
+                                readonly property var ultima: pano.ultima(modelData)
                                 x: r[0] + 1
                                 y: r[1] + 1
                                 width: Math.max(0, r[2] - 2)
                                 height: Math.max(0, r[3] - 2)
                                 opacity: celda.apagada ? 0.3 : 1
+                                Behavior on opacity { NumberAnimation { duration: 120 } }
 
                                 Rectangle {
                                     anchors.fill: parent
                                     radius: 2
-                                    color: celda.elegida ? theme.accent : theme.ink
-                                    opacity: celda.elegida ? 1 : pano._tonos[celda.nivel]
-                                }
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: 2
-                                    color: "transparent"
+                                    color: celda.elegida ? theme.accent : Qt.alpha(theme.ink, pano._tonos[celda.nivel])
                                     border.width: celda.encendida && !celda.elegida ? 2 : 1
                                     border.color: celda.encendida ? theme.ink : celda.nivel === 0 ? theme.border_strong : theme.border
                                 }
@@ -384,8 +356,8 @@ Item {
                                     Text {
                                         width: parent.width
                                         visible: celda.height > 36
-                                        text: pano.miles(celda.modelData.filas) + (celda.modelData.filas === 1 ? " fila" : " filas")
-                                              + (pano.ultima(celda.modelData) && celda.width > 130 ? "  ·  " + pano.hace(pano.ultima(celda.modelData)) : "")
+                                        text: Cifras.filas(celda.modelData.filas)
+                                              + (celda.ultima && celda.width > 130 ? "  ·  " + pano.hace(celda.ultima) : "")
                                         elide: Text.ElideRight
                                         color: celda.elegida ? theme.ink_inverse : theme.ink_dim
                                         font.pixelSize: theme.tiny
@@ -416,7 +388,7 @@ Item {
                                 }
                                 ToolTip.visible: pano.encima === celda.modelData.nombre && (celda.width < 110 || celda.height < 38)
                                 ToolTip.delay: 300
-                                ToolTip.text: celda.modelData.nombre + " · " + pano.miles(celda.modelData.filas) + " filas"
+                                ToolTip.text: celda.modelData.nombre + " · " + Cifras.numero(celda.modelData.filas) + " filas"
                             }
                         }
                     }
@@ -533,7 +505,7 @@ Item {
                                         x: 78
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: filaLista.modelData.tipo === "vista" ? "vista"
-                                              : (filaLista.modelData.exactas ? "" : "≈ ") + pano.miles(filaLista.modelData.filas)
+                                              : (filaLista.modelData.exactas ? "" : "≈ ") + Cifras.numero(filaLista.modelData.filas)
                                         color: theme.ink_dim
                                         font.pixelSize: theme.small
                                         font.family: theme.mono
@@ -542,7 +514,7 @@ Item {
                                 Text {
                                     Layout.preferredWidth: 70
                                     visible: pano._listaAncha && pano._conTamanos
-                                    text: pano.tamano(filaLista.modelData.bytes)
+                                    text: Cifras.tamano(filaLista.modelData.bytes)
                                     color: theme.ink_dim
                                     font.pixelSize: theme.small
                                     font.family: theme.mono
@@ -639,9 +611,9 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     visible: !!contenidoFicha.t
-                    text: !contenidoFicha.t ? "" : (contenidoFicha.t.exactas ? "" : "≈ ") + pano.miles(contenidoFicha.t.filas) + " filas"
+                    text: !contenidoFicha.t ? "" : (contenidoFicha.t.exactas ? "" : "≈ ") + Cifras.numero(contenidoFicha.t.filas) + " filas"
                           + "  ·  " + contenidoFicha.t.columnas + " columnas  ·  " + contenidoFicha.t.indices + " índices"
-                          + (contenidoFicha.t.bytes != null ? "  ·  " + pano.tamano(contenidoFicha.t.bytes) : "")
+                          + (contenidoFicha.t.bytes != null ? "  ·  " + Cifras.tamano(contenidoFicha.t.bytes) : "")
                     wrapMode: Text.WordWrap
                     color: theme.ink_dim
                     font.pixelSize: theme.small
@@ -675,7 +647,7 @@ Item {
                         var partes = [];
                         if (t.fecha) partes.push("Lo más reciente: " + t.fecha.valor.substring(0, 10) + " (" + t.fecha.columna + "), " + pano.hace(t.fecha.valor));
                         if (t.modificada) partes.push("El servidor la modificó " + pano.hace(t.modificada) + ".");
-                        if (t.escrituras !== null && t.escrituras !== undefined) partes.push(pano.miles(t.escrituras) + " escrituras desde que se reiniciaron las estadísticas.");
+                        if (t.escrituras !== null && t.escrituras !== undefined) partes.push(Cifras.numero(t.escrituras) + " escrituras desde que se reiniciaron las estadísticas.");
                         if (t.filas === 0) partes.push("Vacía.");
                         return partes.length ? partes.join("\n") : "Sin fechas en sus columnas.";
                     }
@@ -757,7 +729,7 @@ Item {
                     delegate: Enlace {
                         required property var modelData
                         Layout.fillWidth: true
-                        text: modelData.nombre + "  ·  " + pano.miles(modelData.filas) + " filas"
+                        text: modelData.nombre + "  ·  " + Cifras.numero(modelData.filas) + " filas"
                         onPulsado: pano.elegida = modelData.nombre
                     }
                 }

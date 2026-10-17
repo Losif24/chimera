@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
@@ -21,8 +22,14 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from ..core.store import registry
 from ..db import (archivo, conexiones, copias, credenciales, destinos, estudio, graficas, historial, recientes,
                   servidor_propio, servidores_locales, usos)
+from ..db import completar as dbcompletar
 from ..db import diagrama as dbdiagrama
+from ..db import formato as dbformato
+from ..db import medir as dbmedir
 from ..db import panorama as dbpanorama
+from ..db import pizarra
+from ..db import plan as dbplan
+from ..db import pruebas as dbpruebas
 from ..db import sql as dbsql
 from ..db.esquema import Esquema
 from ..db.motores.base import ErrorDeBase
@@ -125,12 +132,23 @@ class DbBridge(QObject):
     servidorApagado = Signal(str, str, "QVariantMap")
     #: Todas las tablas de un vistazo (ver `db/panorama.py`), o {"error"}.
     panoramaListo = Signal(str, "QVariantMap")
+    #: «Guardar como» de la pizarra terminó: lo que devolvería `abrirBase` del archivo nuevo.
+    baseCreada = Signal("QVariantMap")
+    #: Un script largo va diciendo por dónde va: (petición, hechas, total).
+    progreso = Signal(int, int, int)
+    #: El plan de una sentencia (ver `db/plan.py`) o {"error"}.
+    planListo = Signal(int, "QVariantMap")
+    #: Lo que dieron las pruebas (ver `db/pruebas.py`) o {"error"}.
+    pruebasListas = Signal(int, "QVariantMap")
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
         self._conexiones: dict[str, Conexion] = {}
         self._esquemas: dict[str, dict] = {}
+        #: Para completar: el catálogo se rehace sólo cuando llega un esquema nuevo.
+        self._catalogos: dict[str, tuple[int, dbcompletar.Catalogo]] = {}
         self._modelos: list[ModeloDatos] = []
+        self._versiones: dict[str, str] = {}     # «PostgreSQL 16.2» por base, para la Salida
         self._pruebas: list[Conexion] = []
         self._peticion = 0
         self._tareas = Tareas(self)
@@ -306,11 +324,83 @@ class DbBridge(QObject):
             self.recargarEsquema(info["ruta"])
         return info
 
+    # ── la pizarra: SQL sin crear antes ninguna base ────────────────────────
+    @Slot(result="QVariantMap")
+    def abrirPizarra(self) -> dict:
+        """La base de la pizarra, creada la primera vez; no va a recientes."""
+        try:
+            ruta = pizarra.asegurar()
+        except OSError as e:
+            return {"ok": False, "error": f"No se pudo crear la pizarra: {e.strerror or e}"}
+        info = archivo.que_es(ruta)
+        if not info["ok"]:
+            return info
+        info["nombre"] = pizarra.NOMBRE
+        info["pizarra"] = True
+        info["tamanoTexto"] = archivo.tamano_legible(info["tamano"])
+        if _clave(info["ruta"]) not in self._conexiones:
+            self._conexiones[_clave(info["ruta"])] = Conexion(Sqlite(info["ruta"]), self)
+            self.recargarEsquema(info["ruta"])
+        return info
+
+    @Slot(str, result=bool)
+    def esPizarra(self, ruta: str) -> bool:
+        return pizarra.es_pizarra(ruta)
+
+    @Slot(str)
+    def vaciarPizarra(self, ruta: str) -> None:
+        conexion = self._conexiones.get(_clave(ruta))
+        if conexion is None or not pizarra.es_pizarra(ruta):
+            return
+
+        def hecho(_nada, error):
+            self.aviso.emit(f"No se pudo vaciar la pizarra: {error.mensaje}" if error is not None
+                            else "Pizarra vacía.")
+            self.recargarEsquema(ruta)
+
+        conexion.pedir(pizarra.vaciar, hecho)
+
+    @Slot(str, str)
+    def guardarComo(self, ruta: str, destino: str) -> None:
+        """Una copia de la base (la pizarra, normalmente) en un archivo propio, y se abre."""
+        conexion = self._conexiones.get(_clave(ruta))
+        destino = str(_local_path(destino) or "")
+        if conexion is None or not destino:
+            return
+        if Path(destino).exists():
+            self.aviso.emit(f"Ya existe {Path(destino).name}: elige otro nombre.")
+            return
+
+        def hecho(_nada, error):
+            if error is not None:
+                self.aviso.emit(f"No se pudo guardar: {error.mensaje}")
+                return
+            self.aviso.emit(f"Guardada en {destino}")
+            self.baseCreada.emit(self.abrirBase(destino))
+
+        conexion.pedir(lambda m: m.copia(destino), hecho)
+
+    @Slot(str, result="QVariantMap")
+    def crearBase(self, destino: str) -> dict:
+        """Un archivo SQLite nuevo y vacío, ya abierto."""
+        destino = str(_local_path(destino) or "")
+        if not destino:
+            return {"ok": False, "error": "Falta el nombre del archivo."}
+        if Path(destino).exists():
+            return {"ok": False, "error": f"Ya existe {Path(destino).name}: elige otro nombre o ábrelo."}
+        try:
+            Path(destino).parent.mkdir(parents=True, exist_ok=True)
+            pizarra.crear(destino)
+        except Exception as e:
+            return {"ok": False, "error": f"No se pudo crear: {getattr(e, 'strerror', None) or e}"}
+        return self.abrirBase(destino)
+
     @Slot(str)
     def cerrarBase(self, ruta: str) -> None:
         conexion = self._conexiones.pop(_clave(ruta), None)
         self._por_anotar.pop(_clave(ruta), None)
         self._esquemas.pop(_clave(ruta), None)
+        self._catalogos.pop(_clave(ruta), None)
         for modelo in [m for m in self._modelos if m._con is conexion]:
             self._soltar(modelo)
         if conexion is not None:
@@ -589,8 +679,13 @@ class DbBridge(QObject):
 
     @Slot(str, "QVariantList", result=int)
     def ejecutar(self, ruta: str, sentencias: list) -> int:
-        """Ejecuta, en orden y en el hilo de la base, [{texto, inicio, fin}]; se para en el
-        primer error. Llega por `ejecutado(peticion, resultados)`."""
+        return self.ejecutarCon(ruta, sentencias, {})
+
+    @Slot(str, "QVariantList", "QVariantMap", result=int)
+    def ejecutarCon(self, ruta: str, sentencias: list, opciones: dict) -> int:
+        """Ejecuta, en orden y en el hilo de la base, [{texto, inicio, fin}] y mide cada una.
+        Opciones: `seguir` (no pararse en un error) y `ensayo` (todo dentro de una transacción
+        que se deshace al final). Llega por `ejecutado(peticion, resultados)`."""
         conexion = self._conexiones.get(_clave(ruta))
         self._peticion += 1
         peticion = self._peticion
@@ -598,47 +693,210 @@ class DbBridge(QObject):
             self.ejecutado.emit(peticion, [{"tipo": "error", "mensaje": "La base no está abierta."}])
             return peticion
         lista = [(str(s["texto"]), int(s.get("inicio", 0)), int(s.get("fin", 0))) for s in sentencias]
+        clave = _clave(ruta)
+        seguir, ensayo = bool(opciones.get("seguir")), bool(opciones.get("ensayo"))
+        if ensayo and any(dbsql.clasificar(t) == dbsql.TRANSACCION for t, *_ in lista):
+            self.ejecutado.emit(peticion, [{"tipo": "error", "sql": "", "inicio": 0, "fin": 0,
+                                            "mensaje": "En un ensayo no caben BEGIN, COMMIT ni ROLLBACK: "
+                                                       "ya va todo en una transacción que se deshace sola."}])
+            return peticion
 
         def trabajo(motor):
-            hechos = []
-            for texto, inicio, fin in lista:
+            hechos, aviso = [], ""
+            dentro = motor.en_transaccion
+            if ensayo:
+                if motor.nombre == "mysql" and any(dbsql.clasificar(t) == dbsql.ESTRUCTURA for t, *_ in lista):
+                    aviso = ("Ojo: en MySQL, CREATE, ALTER y DROP confirman la transacción por su cuenta; "
+                             "eso NO se deshace al terminar el ensayo.")
+                motor.ejecutar("SAVEPOINT chimera_ensayo" if dentro else
+                               ("START TRANSACTION" if motor.nombre == "mysql" else "BEGIN"), 1)
+            try:
+                for i, (texto, inicio, fin) in enumerate(lista):
+                    medidor = dbmedir.Medidor(motor)
+                    reloj = time.perf_counter()
+                    try:
+                        medidor.antes()
+                        resultado = motor.ejecutar(texto, PAGINA)
+                        medida = medidor.despues(resultado)
+                        if ensayo and resultado.cursor:
+                            # Al deshacer se cierran los cursores: se queda la primera página.
+                            motor.soltar(resultado.cursor)
+                            resultado.cursor, resultado.mas = 0, False
+                        hechos.append((texto, inicio, fin, resultado, None, medida))
+                    except Exception as e:      # ErrorDeBase y el «una sentencia cada vez» de sqlite3
+                        # Lo que tardó en fallar también cuenta (como en dbfiddle).
+                        hechos.append((texto, inicio, fin, None, getattr(e, "mensaje", str(e)),
+                                       {"total_ms": round((time.perf_counter() - reloj) * 1000, 3)}))
+                        if getattr(e, "cancelada", False) or not seguir:
+                            break
+                        if dentro or ensayo:
+                            # En PostgreSQL una transacción con un error no admite nada más.
+                            if motor.nombre == "postgres" and motor.en_transaccion:
+                                break
+                    if len(lista) > 1:
+                        self.progreso.emit(peticion, i + 1, len(lista))
+            finally:
+                if ensayo:
+                    try:
+                        if dentro:
+                            motor.ejecutar("ROLLBACK TO SAVEPOINT chimera_ensayo", 1)
+                            motor.ejecutar("RELEASE SAVEPOINT chimera_ensayo", 1)
+                        else:
+                            motor.ejecutar("ROLLBACK", 1)
+                    except Exception:
+                        pass
+            if clave not in self._versiones:
                 try:
-                    hechos.append((texto, inicio, fin, motor.ejecutar(texto, PAGINA), None))
-                except Exception as e:      # ErrorDeBase y el «una sentencia cada vez» de sqlite3
-                    hechos.append((texto, inicio, fin, None, getattr(e, "mensaje", str(e))))
-                    break
-            return hechos
+                    self._versiones[clave] = motor.version()
+                except Exception:
+                    self._versiones[clave] = ""
+            return hechos, aviso
 
-        def hecho(hechos, error):
+        def hecho(salida_trabajo, error):
+            hechos, aviso = salida_trabajo or ([], "")
+            servidor = self._versiones.get(clave, "")
             salida = []
             if error is not None:
                 salida.append({"tipo": "error", "mensaje": error.mensaje, "sql": "", "inicio": 0, "fin": 0})
-            for texto, inicio, fin, resultado, fallo in hechos or []:
-                base = {"sql": texto, "inicio": inicio, "fin": fin}
+            for texto, inicio, fin, resultado, fallo, medida in hechos:
+                base = {"sql": texto, "inicio": inicio, "fin": fin, "ensayo": ensayo, "servidor": servidor}
                 if fallo is not None:
-                    historial.anotar(ruta, texto, 0, error=fallo)
-                    salida.append({**base, "tipo": "error", "mensaje": fallo})
+                    if not ensayo:
+                        historial.anotar(ruta, texto, 0, error=fallo)
+                    salida.append({**base, "tipo": "error", "mensaje": fallo,
+                                   "msExacto": (medida or {}).get("total_ms", 0)})
                     continue
                 ms = int(resultado.duracion * 1000)
+                base["medida"] = medida or {}
+                base["msExacto"] = (medida or {}).get("total_ms", resultado.duracion * 1000)
                 if resultado.columnas:
                     modelo = ModeloDatos(conexion, ruta, self)
                     self._modelos.append(modelo)
                     modelo.abrir_resultado(texto, resultado)
-                    historial.anotar(ruta, texto, ms, len(resultado.filas))
+                    if not ensayo:
+                        historial.anotar(ruta, texto, ms, len(resultado.filas))
                     salida.append({**base, "tipo": "filas", "modelo": modelo, "ms": ms,
                                    "filas": len(resultado.filas), "mas": resultado.mas,
-                                   "transaccion": resultado.transaccion})
+                                   "transaccion": resultado.transaccion and not ensayo})
                 else:
-                    historial.anotar(ruta, texto, ms, resultado.afectadas)
+                    if not ensayo:
+                        historial.anotar(ruta, texto, ms, resultado.afectadas)
                     salida.append({**base, "tipo": "hecho", "ms": ms, "afectadas": resultado.afectadas,
-                                   "clase": dbsql.clasificar(texto), "transaccion": resultado.transaccion})
+                                   "clase": dbsql.clasificar(texto),
+                                   "transaccion": resultado.transaccion and not ensayo})
+            if ensayo and hechos:
+                salida.append({"tipo": "ensayo", "sql": "", "inicio": 0, "fin": 0,
+                               "mensaje": "Ensayo: todo se deshizo, la base sigue como estaba." +
+                                          (" " + aviso if aviso else "")})
             # Algo cambió la estructura: el navegador tiene que verlo.
-            if any(dbsql.clasificar(t) == dbsql.ESTRUCTURA for t, *_ in hechos or []):
+            if any(dbsql.clasificar(t) == dbsql.ESTRUCTURA for t, *_ in hechos):
                 self.recargarEsquema(ruta)
             self.ejecutado.emit(peticion, salida)
 
         conexion.pedir(trabajo, hecho)
         return peticion
+
+    # ── formato, completar, plan y pruebas ──────────────────────────────────
+    def _catalogo(self, ruta: str) -> dbcompletar.Catalogo | None:
+        datos = self._esquemas.get(_clave(ruta))
+        if datos is None:
+            return None
+        guardado = self._catalogos.get(_clave(ruta))
+        if guardado is None or guardado[0] != id(datos):
+            guardado = (id(datos), dbcompletar.Catalogo(datos))
+            self._catalogos[_clave(ruta)] = guardado
+        return guardado[1]
+
+    @Slot(str, str, result=str)
+    def formatear(self, texto: str, ruta: str) -> str:
+        """El SQL ordenado (ver `db/formato.py`); los nombres de la base no se pasan a mayúsculas."""
+        nombres = set()
+        for t in self._esquemas.get(_clave(ruta), {}).get("tablas", []):
+            nombres.add(t["nombre"].lower())
+            nombres.update(c["nombre"].lower() for c in t.get("columnas", []))
+        return dbformato.formatear(texto, 4, nombres)
+
+    @Slot(str, str, int, bool, result="QVariantMap")
+    def completar(self, ruta: str, texto: str, posicion: int, forzado: bool) -> dict:
+        """Sugerencias para el cursor: {lista: [{texto, insertar, tipo, detalle}], largo}."""
+        try:
+            return dbcompletar.completar(texto, posicion, self._catalogo(ruta), forzado)
+        except Exception:
+            return {"lista": [], "largo": 0}
+
+    @Slot(str, str, bool, result=int)
+    def analizarPlan(self, ruta: str, sql: str, ejecutar: bool) -> int:
+        """El plan de una sentencia (`ejecutar`: medirla de verdad, deshaciéndola). Llega por `planListo`."""
+        conexion = self._conexiones.get(_clave(ruta))
+        self._peticion += 1
+        peticion = self._peticion
+        if conexion is None:
+            self.planListo.emit(peticion, {"error": "La base no está abierta."})
+            return peticion
+
+        def hecho(plan, error):
+            self.planListo.emit(peticion, {"error": error.mensaje} if error is not None else plan)
+
+        conexion.pedir(lambda m: dbplan.analizar(m, sql, ejecutar), hecho)
+        return peticion
+
+    @Slot(str, str, int, result=int)
+    def ejecutarPruebas(self, ruta: str, texto: str, posicion: int) -> int:
+        """Todas las pruebas del texto, o sólo la del cursor si `posicion` ≥ 0. Llega por `pruebasListas`."""
+        conexion = self._conexiones.get(_clave(ruta))
+        self._peticion += 1
+        peticion = self._peticion
+        if conexion is None:
+            self.pruebasListas.emit(peticion, {"error": "La base no está abierta."})
+            return peticion
+        if posicion >= 0:
+            texto = dbpruebas.prueba_en(texto, posicion)
+
+        def hecho(salida, error):
+            self.pruebasListas.emit(peticion, {"error": error.mensaje} if error is not None else salida)
+
+        conexion.pedir(lambda m: dbpruebas.ejecutar(m, texto, lambda h, t: self.progreso.emit(peticion, h, t)),
+                       hecho)
+        return peticion
+
+    @Slot(result=str)
+    def ayudaPruebas(self) -> str:
+        return dbpruebas.AYUDA
+
+    @Slot(str, result="QVariantMap")
+    def leerSql(self, url: str) -> dict:
+        """Un archivo .sql para el editor: {ok, texto, ruta, nombre} o {ok: False, error}."""
+        ruta = _local_path(url)
+        if ruta is None:
+            return {"ok": False, "error": "Falta el archivo."}
+        try:
+            if ruta.stat().st_size > 20 * 1024 * 1024:
+                return {"ok": False, "error": f"{ruta.name} pasa de 20 MB: demasiado para el editor."}
+            datos = ruta.read_bytes()
+        except OSError as e:
+            return {"ok": False, "error": f"No se pudo leer {ruta.name}: {e.strerror or e}"}
+        for codificacion in ("utf-8-sig", "cp1252"):
+            try:
+                texto = datos.decode(codificacion)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            texto = datos.decode("utf-8", "replace")
+        return {"ok": True, "texto": texto.replace("\r\n", "\n"), "ruta": str(ruta), "nombre": ruta.name}
+
+    @Slot(str, str, result="QVariantMap")
+    def guardarSql(self, url: str, texto: str) -> dict:
+        ruta = _local_path(url)
+        if ruta is None:
+            return {"ok": False, "error": "Falta el archivo."}
+        if not ruta.suffix:
+            ruta = ruta.with_suffix(".sql")
+        try:
+            ruta.write_text(texto, encoding="utf-8")
+        except OSError as e:
+            return {"ok": False, "error": f"No se pudo guardar {ruta.name}: {e.strerror or e}"}
+        return {"ok": True, "ruta": str(ruta), "nombre": ruta.name}
 
     @Slot(str, result="QVariantList")
     def historial(self, ruta: str) -> list:

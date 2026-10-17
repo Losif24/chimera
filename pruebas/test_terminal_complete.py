@@ -129,6 +129,53 @@ class Completar(unittest.TestCase):
         self.assertEqual(self.comandos(""), [])
         self.assertEqual(tc.completar("cd ", str(self.base / "no_existe")), [])
 
+    # ── la primera palabra, las opciones y lo demás ─────────────────────────
+    def _catalogo_fijo(self) -> None:
+        """Sin el PATH ni el perfil de esta máquina: git y python, y lo que trae cada shell."""
+        from chimera.ui import terminal_comandos as tcmd
+        tcmd._CATALOGOS.clear()
+        self.addCleanup(tcmd._CATALOGOS.clear)
+        programas = {"git": ("git", r"C:\Git\cmd"), "python": ("python", r"C:\Python")}
+        for p in (mock.patch.object(tcmd, "programas", lambda estilo: programas),
+                  mock.patch.object(tcmd, "sondeados", lambda sid: None),
+                  mock.patch("chimera.ui.terminal_suggest.first_words", lambda raiz: {})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def limpios(self, linea: str, shell: str = "pwsh") -> list[str]:
+        return [c.rstrip() for c in self.comandos(linea, shell=shell)]
+
+    def test_primera_palabra_comandos_cmdlets_y_programas(self):
+        self._catalogo_fijo()
+        self.assertEqual(self.limpios("gi")[0], "git")
+        self.assertEqual(self.limpios("Get-Ch")[0], "Get-ChildItem")
+        self.assertIn("dir", self.limpios("di", "cmd"))
+        self.assertNotIn("Get-ChildItem", self.limpios("Get-Ch", "cmd"))
+
+    def test_opciones_del_comando(self):
+        self._catalogo_fijo()
+        self.assertIn("git commit --amend", self.limpios("git commit --am"))
+        self.assertTrue(any(c.startswith("dir /s") for c in self.limpios("dir /", "cmd")))
+        self.assertTrue(any(c.startswith("ls -l") for c in self.limpios("ls -", "bash")))
+
+    def test_tras_una_tuberia_completa_el_ultimo_comando(self):
+        self._catalogo_fijo()
+        sugerencias = self.limpios("git status | Select-O")
+        self.assertIn("git status | Select-Object", sugerencias)
+        self.assertTrue(all(c.startswith("git status | ") for c in sugerencias))
+        self.assertIn("git status 2>&1 | Select-Object", self.limpios("git status 2>&1 | Select-O"))
+
+    def test_git_push_remotos_y_stash(self):
+        (self.raiz / ".git" / "config").write_text('[remote "origin"]\n\turl = x\n', encoding="utf-8")
+        self.assertEqual(self.limpios("git push ")[0], "git push origin")
+        stash = self.limpios("git stash p")
+        self.assertIn("git stash pop", stash)
+        self.assertIn("git stash push", stash)
+
+    def test_lo_demas_cae_en_los_archivos(self):
+        self.assertIn("type notas.md", self.limpios("type no"))
+        self.assertEqual(self.comandos("echo hola "), [])
+
     def test_puntuar(self):
         self.assertGreater(tc.puntuar("ser", "servicios")[0], tc.puntuar("vic", "servicios")[0])
         self.assertGreater(tc.puntuar("vic", "servicios")[0], tc.puntuar("svc", "servicios")[0])
@@ -138,19 +185,30 @@ class Completar(unittest.TestCase):
 class AvisoDeCarpeta(unittest.TestCase):
     """Cada shell avisa de su carpeta con OSC 9;9 (lo lee `TerminalCore.js`)."""
 
-    def test_powershell_con_comando_codificado_sin_tocar_el_prompt_en_pwsh7(self):
+    def test_powershell_con_comando_codificado_y_marcas_de_comando(self):
         argv = terminal._entorno_carpeta(["C:/x/pwsh.exe", "-NoLogo"], {})
         self.assertEqual(argv[:4], ["C:/x/pwsh.exe", "-NoLogo", "-NoExit", "-EncodedCommand"])
         script = base64.b64decode(argv[4]).decode("utf-16-le")
         self.assertIn("LocationChangedAction", script)
         self.assertIn("]9;9;", script)
+        # Inicio y fin de cada comando; `$?` se lee antes que nada y se repone para el prompt de siempre.
+        for marca in ("]133;A", "]133;B", "]133;D;$codigo"):
+            self.assertIn(marca, script)
+        cuerpo = script.split("function global:prompt {", 1)[1]
+        self.assertTrue(cuerpo.lstrip().startswith("$fallo = [int]!$global:?"))
+        self.assertIn('Write-Error "fallo" -ErrorAction Ignore', cuerpo)
+        # Los colores del editor sólo si PSReadLine sigue con los de fábrica.
+        self.assertIn('$o.CommandColor -eq "$e[93m"', script)
 
     def test_cmd_y_bash_por_el_entorno(self):
         env = {"PROMPT": "$P$S$G"}
         self.assertEqual(terminal._entorno_carpeta(["cmd.exe"], env), ["cmd.exe"])
-        self.assertEqual(env["PROMPT"], "$E]9;9;$P$E\\$P$S$G")
+        self.assertEqual(env["PROMPT"], "$E]133;D$E\\$E]133;A$E\\$E]9;9;$P$E\\$P$S$G$E]133;B$E\\")
         env = {"PROMPT_COMMAND": "history -a"}
         terminal._entorno_carpeta(["C:/Git/bin/bash.exe", "--login", "-i"], env)
+        self.assertTrue(env["PROMPT_COMMAND"].startswith("__ch_s=$?;"))
+        self.assertIn("133;D;%s", env["PROMPT_COMMAND"])
+        self.assertIn("133;B", env["PROMPT_COMMAND"])
         self.assertIn("9;9;%s", env["PROMPT_COMMAND"])
         self.assertTrue(env["PROMPT_COMMAND"].endswith("; history -a"))
 

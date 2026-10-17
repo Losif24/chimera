@@ -380,6 +380,20 @@ def history_log(root: str, limit: int = 200) -> list[dict]:
     return out
 
 
+def first_words(root: str) -> dict[str, int]:
+    """Cuántas veces empezó un comando por cada palabra en esa carpeta: lo que ya has
+    usado (un alias de tu perfil, un script tuyo) no es un nombre mal escrito."""
+    if not root:
+        return {}
+    salida: dict[str, int] = {}
+    for cmd, datos in _entry(_load_history(), root)["cmds"].items():
+        palabra = cmd.split(None, 1)[0].lower() if cmd.strip() else ""
+        if palabra:
+            veces = datos[0] if isinstance(datos, list) and datos and isinstance(datos[0], int) else 1
+            salida[palabra] = salida.get(palabra, 0) + veces
+    return salida
+
+
 def _hace(when: float) -> str:
     secs = max(0, time.time() - when)
     if secs < 60:

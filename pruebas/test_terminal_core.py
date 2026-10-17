@@ -112,7 +112,7 @@ class Core(unittest.TestCase):
     def test_ruta_de_error_bajo_el_cursor(self):
         self.feed('  File "C:\\p\\app.py", line 12, in <module>')
         link = self.ev("emu.linkAt(emu.scrollback.length, 12)")
-        self.assertEqual(link, {"path": "C:\\p\\app.py", "line": 12})
+        self.assertEqual((link["path"], link["line"]), ("C:\\p\\app.py", 12))
 
     def test_seleccion_une_lineas_partidas(self):
         self.js.evaluate("emu = create(5, 3);")
@@ -191,6 +191,71 @@ class Redimensionar(Core):
         self.feed("\x1b[?1049h" + "q" * 20)
         self.ev("emu.resize(10, 5)")
         self.assertEqual(self.ev("emu.lineText(0)").rstrip(), "q" * 10)
+
+    # ── los comandos que marca la shell (OSC 133) ──────────────────────────
+    def prompt(self, code: str | None = None) -> None:
+        fin = "" if code is None else f"\x1b]133;D{';' + code if code else ''}\x07"
+        self.feed(fin + "\x1b]133;A\x07PS> \x1b]133;B\x07")
+
+    def test_un_comando_con_su_codigo_y_su_salida(self):
+        self.prompt()
+        self.assertTrue(self.ev("emu.atPrompt"))
+        self.assertEqual(self.ev("emu.inputStart.col"), 4)
+        self.feed("python x.py")
+        self.ev("emu.markCommand('python x.py')")
+        self.assertFalse(self.ev("emu.atPrompt"))
+        self.feed("\r\nTraceback\r\nNameError: x\r\n")
+        self.prompt("1")
+        hecho = self.ev("emu.takeFinished()")
+        self.assertEqual(len(hecho), 1)
+        self.assertEqual((hecho[0]["command"], hecho[0]["code"], hecho[0]["done"]), ("python x.py", 1, True))
+        self.assertEqual(self.ev("emu.commandOutput(emu.commands[0], 50)"), "Traceback\r\nNameError: x")
+        self.assertEqual(self.ev("emu.takeFinished()"), [])
+
+    def test_fin_sin_comando_no_cuenta_y_cmd_sin_codigo(self):
+        self.prompt("0")                         # el primer prompt: nada que cerrar
+        self.assertEqual(self.ev("emu.commands.length"), 0)
+        self.ev("emu.markCommand('dir')")
+        self.prompt("")                          # cmd: 133;D sin código
+        self.assertIsNone(self.ev("emu.commands[0].code"))
+        self.ev("emu.markCommand('nosuchcmd')")
+        self.feed("\x1b]9001;CmdNotFound;nosuchcmd\x1b\\no se reconoce\r\n")
+        self.prompt("")
+        self.assertEqual(self.ev("emu.commands[1].notFound"), "nosuchcmd")
+        self.assertEqual(self.ev("emu.commands[1].code"), 1)
+
+    def test_los_comandos_se_recolocan_al_cambiar_el_ancho_y_se_van_con_cls(self):
+        self.ev("emu = create(20, 6);")
+        for i in range(3):
+            self.prompt(None if i == 0 else "0")
+            self.feed("x" * 14)                  # «PS> » + 14 = 18 de 20
+            self.ev("emu.markCommand('x')")
+            self.feed("\r\n")
+        self.prompt("0")
+        antes = self.ev("emu.commands.map(function(c){return c.line})")
+        self.ev("emu.resize(10, 6)")             # cada prompt ocupa ahora dos filas
+        despues = self.ev("emu.commands.map(function(c){return c.line})")
+        self.assertEqual(len(despues), 3)
+        self.assertEqual([despues[k + 1] - despues[k] for k in range(2)], [2, 2])
+        self.assertNotEqual(antes, despues)
+        self.assertEqual(self.ev("emu.commands[1].inputCol"), 4)
+        self.feed("\x1b[2J\x1b[3J\x1b[H")
+        self.assertEqual(self.ev("emu.commands.length"), 0)
+
+    def test_forma_del_cursor(self):
+        self.feed("\x1b[5 q")
+        self.assertEqual(self.ev("emu.cursorShape"), "bar")
+        self.feed("\x1b[4 q")
+        self.assertEqual(self.ev("emu.cursorShape"), "underline")
+        self.feed("\x1b[0 q")
+        self.assertEqual(self.ev("emu.cursorShape"), "block")
+
+    def test_enlace_con_sus_columnas(self):
+        self.ev("emu = create(60, 4);")
+        self.feed('  File "C:\\p\\main.py", line 12, in <module>')
+        enlace = self.ev("emu.linkAt(emu.scrollback.length, 10)")
+        self.assertEqual((enlace["path"], enlace["line"]), ("C:\\p\\main.py", 12))
+        self.assertEqual((enlace["from"], enlace["to"]), (2, 29))
 
 
 if __name__ == "__main__":

@@ -26,10 +26,14 @@ class NodeShape(str, Enum):
     HUB = "hub"             # el nodo central del proyecto
     DOT = "dot"             # un punto de gráfica, sin texto
     MODULE = "module"       # una carpeta entera en la rama por módulos: nombre, cifras y reparto
+    BARRA = "barra"         # la zona sensible de una barra/columna de gráfica: no dibuja, sólo responde al ratón
 
 
 #: Las formas que se tocan y se ocupan como rectángulo (no como círculo).
-RECTANGULARES = (NodeShape.CARD, NodeShape.MODULE)
+RECTANGULARES = (NodeShape.CARD, NodeShape.MODULE, NodeShape.BARRA)
+
+#: El camino de una barra interactiva: «barra::<id>». No es un archivo; su ficha vive en `Scene.grupos`.
+BARRA_PREFIJO = "barra::"
 
 
 class Emphasis(str, Enum):
@@ -163,6 +167,8 @@ class Label:
     prioridad: float = 0.0
     #: Cuadradito de color delante del título ("" = ninguno): el grupo, cuando las tarjetas llevan su color.
     marca: str = ""
+    #: Píxeles de pantalla que se suman a la letra (carpetas muy pobladas: se leen antes desde lejos).
+    extra_px: int = 0
 
 
 @dataclass
@@ -180,6 +186,8 @@ class Scene:
     #: El nombre que no cabe en su tarjeta sale fuera, en una etiqueta; la Estructura lo apaga (son
     #: miles de archivos) y sólo saca el del que se mira.
     nombres_fuera: bool = True
+    #: La ficha de cada barra interactiva (id → título, resumen, color y sus archivos más grandes).
+    grupos: dict = field(default_factory=dict)
 
     _by_path: dict[str, Node] = field(default_factory=dict, repr=False)
     _grid: dict[tuple[int, int], list[Node]] = field(default_factory=dict, repr=False)

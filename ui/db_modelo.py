@@ -12,6 +12,7 @@ pide. Una tabla sin clave (y toda vista o consulta) es de sólo lectura.
 """
 from __future__ import annotations
 
+import base64
 import decimal
 import json
 
@@ -53,11 +54,72 @@ def _como_texto(valor) -> str:
     return str(valor)
 
 
+def imagen_de(valor) -> tuple[str, int, int] | None:
+    """(formato, ancho, alto) si el binario es una imagen conocida; 0 × 0 si no se leen sus medidas."""
+    if not isinstance(valor, (bytes, bytearray, memoryview)):
+        return None
+    b = bytes(valor[:65536])
+    try:
+        if b.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "PNG", int.from_bytes(b[16:20], "big"), int.from_bytes(b[20:24], "big")
+        if b[:6] in (b"GIF87a", b"GIF89a"):
+            return "GIF", int.from_bytes(b[6:8], "little"), int.from_bytes(b[8:10], "little")
+        if b.startswith(b"BM") and len(b) > 26:
+            return "BMP", int.from_bytes(b[18:22], "little", signed=True), \
+                abs(int.from_bytes(b[22:26], "little", signed=True))
+        if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+            if b[12:16] == b"VP8X":
+                return "WEBP", int.from_bytes(b[24:27], "little") + 1, int.from_bytes(b[27:30], "little") + 1
+            if b[12:16] == b"VP8 ":
+                return "WEBP", int.from_bytes(b[26:28], "little") & 0x3FFF, int.from_bytes(b[28:30], "little") & 0x3FFF
+            if b[12:16] == b"VP8L":
+                bits = int.from_bytes(b[21:25], "little")
+                return "WEBP", (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+            return "WEBP", 0, 0
+        if b.startswith(b"\xff\xd8\xff"):
+            # Las medidas van en el marcador SOF; se salta de segmento en segmento hasta él.
+            i = 2
+            while i + 9 < len(b):
+                if b[i] != 0xFF:
+                    i += 1
+                    continue
+                marca = b[i + 1]
+                if marca in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    return "JPEG", int.from_bytes(b[i + 7:i + 9], "big"), int.from_bytes(b[i + 5:i + 7], "big")
+                if marca in (0xD8, 0x01) or 0xD0 <= marca <= 0xD7 or marca == 0xFF:
+                    i += 2 if marca != 0xFF else 1
+                    continue
+                i += 2 + int.from_bytes(b[i + 2:i + 4], "big")
+            return "JPEG", 0, 0
+    except (IndexError, ValueError):
+        return None
+    return None
+
+
+def volcado(valor, tope: int = 4096) -> str:
+    """Hexadecimal con posiciones y el texto al lado, 16 bytes por línea, como un editor binario."""
+    b = bytes(valor[:tope])
+    lineas = []
+    for i in range(0, len(b), 16):
+        trozo = b[i:i + 16]
+        hexa = " ".join(f"{x:02X}" for x in trozo[:8]) + "  " + " ".join(f"{x:02X}" for x in trozo[8:])
+        texto = "".join(chr(x) if 32 <= x < 127 else "." for x in trozo)
+        lineas.append(f"{i:08X}  {hexa:<49} {texto}")
+    if len(valor) > tope:
+        lineas.append(f"… y {_tamano(len(valor) - tope)} más")
+    return "\n".join(lineas)
+
+
 def texto_de(valor) -> str:
     """Lo que se ve en la celda."""
     if valor is None:
         return "NULL"
     if isinstance(valor, (bytes, bytearray, memoryview)):
+        imagen = imagen_de(valor)
+        if imagen:
+            formato, ancho, alto = imagen
+            medidas = f" · {ancho}×{alto}" if ancho and alto else ""
+            return f"Imagen {formato}{medidas} · {_tamano(len(valor))}"
         return f"BLOB · {_tamano(len(valor))}"
     texto = _como_texto(valor)
     if len(texto) > _CORTE:
@@ -71,7 +133,7 @@ def tipo_de(valor) -> str:
     if isinstance(valor, (bool, int, float, decimal.Decimal)):
         return "numero"
     if isinstance(valor, (bytes, bytearray, memoryview)):
-        return "blob"
+        return "imagen" if imagen_de(valor) else "blob"
     return "texto"
 
 
@@ -526,7 +588,33 @@ class ModeloDatos(QAbstractTableModel):
 
         self._con.pedir(trabajo, hecho)
 
+    @Slot(str, result=int)
+    def copiarComo(self, formato: str) -> int:
+        """Lo cargado, al portapapeles en CSV, Markdown, JSON o INSERT; sin ir a la base,
+        así vale también para lo que devolvió una sentencia que escribe (RETURNING).
+        Devuelve cuántas filas; -1 si no hay nada que copiar."""
+        if not self._columnas or formato not in exportar.FORMATOS:
+            return -1
+        filas = [[self._valor(f, c)[0] for c in range(len(self._columnas))] for f in range(self.rowCount())]
+        QGuiApplication.clipboard().setText(
+            exportar.texto(formato, list(self._columnas), filas, tabla=self._tabla or "resultado"))
+        return len(filas)
+
     # ── para la vista ───────────────────────────────────────────────────────
+    @Slot(int, result="QVariantMap")
+    def muestra(self, n: int) -> dict:
+        """Las primeras `n` filas ya en texto, para la tabla fija de la pestaña Salida.
+        {columnas: [{nombre, tipo, ancho}], filas: [[{t, k}]], cargadas, total}."""
+        filas = self._filas[:max(0, n)]
+        columnas = []
+        for c, nombre in enumerate(self._columnas):
+            largos = [len(nombre)] + [len(texto_de(f[c])) for f in filas]
+            columnas.append({"nombre": nombre, "tipo": self._tipos[c] if self._tabla and c < len(self._tipos) else "",
+                             "ancho": max(4, min(max(largos), 40))})
+        return {"columnas": columnas,
+                "filas": [[{"t": texto_de(v), "k": tipo_de(v)} for v in f] for f in filas],
+                "cargadas": len(self._filas), "total": self._total}
+
     @Slot(int, result=int)
     def ancho(self, col: int) -> int:
         """Cuántos caracteres pide la columna (cabecera y primeras filas), acotado."""
@@ -550,6 +638,36 @@ class ModeloDatos(QAbstractTableModel):
         if isinstance(valor, (bytes, bytearray, memoryview)):
             return "0x" + bytes(valor[:4096]).hex().upper() + ("…" if len(valor) > 4096 else "")
         return "NULL" if valor is None else str(valor)
+
+    @Slot(int, int, result="QVariantMap")
+    def ficha(self, fila: int, col: int) -> dict:
+        """Todo del valor para la ventana de detalle: texto, imagen (data URL) y volcado binario."""
+        if not 0 <= fila < self.rowCount() or not 0 <= col < len(self._columnas):
+            return {}
+        valor = self._valor(fila, col)[0]
+        salida = {"tipo": tipo_de(valor), "texto": "", "imagen": "", "formato": "", "ancho": 0, "alto": 0,
+                  "bytes": 0, "hex": "", "resumen": texto_de(valor) if valor is not None else "NULL"}
+        if isinstance(valor, (bytes, bytearray, memoryview)):
+            salida["bytes"] = len(valor)
+            salida["hex"] = volcado(valor)
+            imagen = imagen_de(valor)
+            if imagen:
+                formato, salida["ancho"], salida["alto"] = imagen
+                salida["formato"] = formato
+                if len(valor) <= 16 * 1024 * 1024:
+                    mime = "image/" + formato.lower()
+                    salida["imagen"] = f"data:{mime};base64," + base64.b64encode(bytes(valor)).decode("ascii")
+            return salida
+        salida["texto"] = "NULL" if valor is None else _como_texto(valor)
+        if isinstance(valor, (dict, list)):
+            salida["texto"] = json.dumps(valor, ensure_ascii=False, indent=2, default=str)
+        elif isinstance(valor, str) and valor[:1] in "[{":
+            try:
+                salida["texto"] = json.dumps(json.loads(valor), ensure_ascii=False, indent=2)
+                salida["tipo"] = "json"
+            except ValueError:
+                pass
+        return salida
 
     @Slot(int)
     def ordenarPor(self, col: int) -> None:

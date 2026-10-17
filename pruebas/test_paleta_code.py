@@ -90,6 +90,30 @@ class Ordenes(unittest.TestCase):
         faltan = sorted(o["id"] for o in ORDENES if o["id"] not in casos)
         self.assertEqual(faltan, [], "órdenes de la paleta sin `case` en CodeEditor.orden")
 
+    def test_las_de_texto_estan_en_la_paleta_y_en_el_menu_editar(self):
+        from ..ui import transformar
+        ids = {o["id"] for o in ORDENES}
+        menu = (Path(__file__).resolve().parents[1] / "ui" / "qml" / "components" / "MenusCode.qml").read_text(encoding="utf-8")
+        for nombre, orden in transformar.ORDENES.items():
+            with self.subTest(nombre=nombre):
+                self.assertEqual("texto." + nombre in ids, orden.menu)
+                self.assertEqual('root.orden("texto.' + nombre + '")' in menu, orden.menu)
+
+    def test_sin_archivo_abierto_las_de_texto_se_ocultan_con_un_comodin(self):
+        todas = P.buscar_ordenes("ordenar", ORDENES)
+        self.assertTrue(any(f["clave"].startswith("texto.") for f in todas))
+        self.assertEqual([f for f in P.buscar_ordenes("ordenar", ORDENES, ocultas=["texto.*"])
+                          if f["clave"].startswith("texto.")], [])
+        # el comodín sólo quita lo que empieza así: lo demás sigue
+        self.assertTrue(any(f["clave"] == "archivo.guardar" for f in P.buscar_ordenes("guardar", ORDENES, ocultas=["texto.*"])))
+
+    def test_la_sangria_y_la_codificacion_se_encuentran_por_su_nombre(self):
+        claves = lambda q: [f["clave"] for f in P.buscar_ordenes(q, ORDENES)][:3]      # noqa: E731
+        self.assertIn("sangria.cambiar", claves("sangria"))
+        self.assertIn("archivo.codificacion", claves("codificacion"))
+        self.assertIn("archivo.saltos", claves("saltos de linea"))
+        self.assertIn("codigo.parejaLlave", claves("llave pareja"))
+
 
 class Prefijos(unittest.TestCase):
     SIMBOLOS = [{"name": "iniciar", "kind": "función", "line": 3}, {"name": "Calculadora.doble", "kind": "método", "line": 9}]

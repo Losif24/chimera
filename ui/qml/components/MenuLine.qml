@@ -3,10 +3,10 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 MenuSeparator {
-    topPadding: 4
-    bottomPadding: 4
-    leftPadding: 10
-    rightPadding: 10
+    topPadding: 3
+    bottomPadding: 3
+    leftPadding: 8
+    rightPadding: 8
     contentItem: Rectangle {
         implicitHeight: 1
         color: theme.border

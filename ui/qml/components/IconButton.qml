@@ -53,12 +53,15 @@ Button {
              : control.chromed ? theme.surface : "transparent"
         // Sin invertir (CODE), la acción principal conserva su degradado de dos tonos.
         gradient: (control.accent && !control.down && !control.solid) ? accentWash : null
-        border.width: control.chromed && !control.solid ? 1 : 0
-        border.color: control.edge
+        //: Con el foco del teclado, un marco de 2 px que se ve sobre cualquier fondo (en el bloque
+        //: macizo, de la tinta inversa); con el ratón no sale.
+        border.width: control.visualFocus ? 2 : (control.chromed && !control.solid ? 1 : 0)
+        border.color: control.visualFocus ? (control.solid ? theme.ink_inverse : theme.ink) : control.edge
         opacity: control.enabled ? 1 : 0.45
-        // Un punto de hundimiento al pulsar: el clic se nota en el propio botón.
-        scale: control.down ? 0.93 : 1.0
-        Behavior on scale { NumberAnimation { duration: theme.fast; easing.type: Easing.OutQuad } }
+        // Un punto de hundimiento al pulsar: el clic se nota en el propio botón. Nunca desactivado;
+        // con animaciones reducidas queda el cambio de fondo, que no se mueve.
+        scale: (control.down && control.enabled && theme.reducedMotion !== true) ? 0.96 : 1.0
+        Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
         Behavior on color { ColorAnimation { duration: theme.fast } }
         Behavior on border.color { ColorAnimation { duration: theme.fast } }
 

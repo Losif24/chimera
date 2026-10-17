@@ -45,6 +45,7 @@ from ..core.scan.walker import walk
 from ..core.store import Repository, registry
 from ..render import ColorScheme
 from ..render.charts import evolucion
+from ..render.scene import BARRA_PREFIJO
 from ..render.layout import (LAYOUTS, RESPONSIVE, concept_map, layers, marcar_probables,
                              marcar_reglas, neighbourhood)
 from ..render.modulos import carpeta_de, es_modulo, rama_de
@@ -58,9 +59,10 @@ from ..report.html import HtmlRenderer
 from ..report.ipynb import como_ipynb, nombre_archivo, texto_ipynb
 from . import archivos_proyecto as archivos
 from . import arbol_cache
-from . import git_lineas, ipc, paleta, paleta_code, reemplazar, sesion_code, tareas
+from . import codificacion, editorconfig, git_lineas, ipc, paleta, paleta_code, reemplazar, sesion_code, tareas
 from .vigia_carpeta import Vigia
 from .models import FileListModel, role_options
+from .calentador import NO_CALENTAR, Calentador, orden
 from .turnos import cediendo
 
 #: Las vistas del lienzo, en el orden en el que salen en su barra.  `group`
@@ -176,6 +178,8 @@ def _guardar_arbol_aparte(raiz: Path | str, filas: list[dict]) -> None:
     """Para el árbol al instante de la próxima vez, sin que la ventana espere al disco."""
     threading.Thread(target=arbol_cache.guardar, args=(raiz, filas), name="arbol-guardar", daemon=True).start()
 
+
+_MODOS_DE_ESCENA = frozenset({"rama", "capas", "vecindario", "peso", "estructura", "calor", "historia"})
 
 MODES = [
     {"id": "rama", "label": "Rama completa", "icon": "quimera", "group": "grafo",
@@ -336,9 +340,9 @@ class _IndexWorker(QObject):
 #: sirve de ejemplo— sin dejar media docena de índices agarrados.
 OPEN_PROJECTS = 3
 
-#: Desde cuántos archivos las escenas se maquetan en otro hilo (y se precalientan las demás vistas):
-#: en Qt Creator una vista tardaba hasta 1,7 s y congelaba la ventana. Por debajo, al instante y sin hilos.
-ASINCRONO_DESDE = 1500
+#: Desde cuántos archivos una escena sin hacer se maqueta en otro hilo: en Qt Creator una vista tardó
+#: 1,7 s y congelaba la ventana; con 318 archivos Calor ya pasaba de 180 ms. Todas se precalientan.
+ASINCRONO_DESDE = 200
 #: Las vistas que se maquetan en otro hilo y se precalientan sea cual sea el tamaño del proyecto:
 #: el Flujo y la Estructura de un proyecto mediano ya paraban la ventana al cambiar de gráfica.
 VISTAS_PESADAS = frozenset({"flujo", "estructura"})
@@ -786,6 +790,8 @@ class GraphBridge(QObject):
         #: La historia por proyecto (raíz → fotos, o el texto de por qué no hay), y la que se calcula.
         self._fotos: dict[str, object] = {}
         self._historia_en_marcha: set[str] = set()
+        self._historia_callada: set[str] = set()           # calculándose de fondo, sin velo
+        self._fotos_parcial: dict[str, list] = {}
         self._historia_texto = ""
         self._historiaProgreso.connect(self._al_progresar_historia, Qt.QueuedConnection)
         self._historiaLista.connect(self._al_estar_la_historia, Qt.QueuedConnection)
@@ -801,6 +807,8 @@ class GraphBridge(QObject):
         #: Las escenas que algún hilo está maquetando ahora mismo (clave → aviso de que acabó).
         self._maquetas: dict[tuple, threading.Event] = {}
         self._maqueta_cerrojo = threading.Lock()
+        self._calentador = Calentador()
+        self._medida_calentada: tuple | None = None   # la medida con la que se calentó lo último
 
     # ── enganche con el lienzo ──────────────────────────────────────────────
     @Slot(QObject)
@@ -815,6 +823,9 @@ class GraphBridge(QObject):
             scene = self._item.scene
             if scene is None or getattr(scene, "_medida", None) != self._medida():
                 self.rebuild(keep_view=False)
+        # Las demás vistas eran de la medida vieja: se vuelven a calentar para que el cambio siga siendo instantáneo.
+        if self._item is not None and self._session.view is not None and self._medida() != self._medida_calentada:
+            self._precalentar()
 
     def _medida(self) -> tuple[int, int] | None:
         """El hueco útil del lienzo redondeado a 24 px, para no rehacer por cada píxel."""
@@ -1008,11 +1019,19 @@ class GraphBridge(QObject):
         escena = self._item.scene if self._item is not None else None
         if self._mode != "rama" or escena is None or not hasattr(escena, "_raiz"):
             return []
-        migas = [{"nombre": self._session.name, "ruta": ""}]
+        # QML la lee varias veces por cambio: se calcula una vez por (vista, carpeta abierta).
+        clave = (id(self._session.view), self._session.name, self._rama_raiz)
+        memo = self.__dict__.get("_migas_memo")
+        if memo is not None and memo[0] == clave:
+            return memo[1]
+        rutas = [f.path for f in self._session.view.files] if self._session.view is not None else []
+        migas = [{"nombre": self._session.name, "ruta": "", "archivos": len(rutas)}]
         partes = [p for p in (self._rama_raiz or "").split("/") if p]
         for i, parte in enumerate(partes):
-            migas.append({"nombre": "archivos sueltos" if parte == "*" else parte,
-                          "ruta": "/".join(partes[:i + 1])})
+            ruta = "/".join(partes[:i + 1])
+            migas.append({"nombre": "archivos sueltos" if parte == "*" else parte, "ruta": ruta,
+                          "archivos": sum(1 for r in rutas if r.startswith(ruta + "/"))})
+        self._migas_memo = (clave, migas)
         return migas
 
     ramaMigas = Property("QVariantList", _get_migas, notify=modeChanged)
@@ -1307,9 +1326,15 @@ class GraphBridge(QObject):
         return {"path": archivo, "line": int(linea) if linea.isdigit() else 0}
 
     # ── selección ───────────────────────────────────────────────────────────
+    @Slot(str, result="QVariantMap")
+    def barraInfo(self, path: str) -> dict:
+        """La ficha de una barra de gráfica («barra::id»): título, resumen y sus archivos más grandes."""
+        escena = self._item.scene if self._item is not None else None
+        return dict(escena.grupos.get(path, {})) if escena is not None else {}
+
     @Slot(str)
     def select(self, path: str) -> None:
-        if path == self._selected:
+        if path == self._selected or path.startswith(BARRA_PREFIJO):
             return
         self._selected = path
         if path and not self._navigating:
@@ -1456,6 +1481,11 @@ class GraphBridge(QObject):
         if generacion != self._generacion:
             return                                  # llegó tarde: ya se pidió otra (queda en la caché)
         self._set_construyendo(False)
+        if escena is None and self._item is not None:
+            # Un fallo al maquetar no deja la vista anterior bajo la pestaña nueva: se dice.
+            escena = self._aviso_flujo(self._session.view, None, "No se pudo dibujar esta vista "
+                                                                 "(el detalle está en la consola).")
+            escena.mode = self._mode
         if escena is not None and self._item is not None:
             self._poner(escena, keep_view)
         if self.__dict__.pop("_calentar", False):
@@ -1463,6 +1493,15 @@ class GraphBridge(QObject):
 
     def _poner(self, escena, keep_view: bool) -> None:
         # La rama por módulos dice a qué carpeta llegó (al abrir se saltan los envoltorios).
+        modo = getattr(escena, "mode", self._mode)
+        if modo != self._mode and modo in _MODOS_DE_ESCENA and not self.__dict__.get("_rehaciendo"):
+            # Llegó la escena de otra pestaña: no se enseña bajo ésta, se rehace la que toca.
+            self._rehaciendo = True
+            try:
+                self.rebuild(keep_view=False)
+            finally:
+                self._rehaciendo = False
+            return
         raiz = getattr(escena, "_raiz", None)
         if self._mode == "rama" and raiz is not None and raiz != self._rama_raiz:
             self._rama_raiz = raiz
@@ -1494,33 +1533,31 @@ class GraphBridge(QObject):
             self.construyendoChanged.emit()
 
     def _precalentar(self) -> None:
-        """Las demás vistas se maquetan de fondo, una tras otra: cambiar de vista pasa a ser
-        instantáneo. En un proyecto grande, todas; en los demás, las pesadas (Estructura). El Flujo
-        se lee callado si su caché ya vale y se maqueta al llegar. Se para si cambia el proyecto."""
+        """Las demás vistas se maquetan de fondo (`ui.calentador`), las vecinas primero: cambiar de
+        vista pasa a ser mostrar una escena ya hecha. El Flujo se lee callado si su caché ya vale y se
+        maqueta al llegar. Se para si cambia el proyecto o la medida del lienzo."""
         view = self._session.view
         if view is None:
             return
-        grande = len(view.files) >= ASINCRONO_DESDE
-        self._proyecto_gen += 1
         propia = self._proyecto_gen
-        estados = [self._estado(modo=m["id"]) for m in MODES
-                   if m["id"] not in (self._mode, "vecindario", "historia", "flujo")
-                   and (grande or m["id"] in VISTAS_PESADAS)]
+        medida = self._medida_calentada = self._medida()
+        modos = orden([m["id"] for m in MODES], self._mode)
+        estados = [self._estado(modo=m) for m in modos if m not in NO_CALENTAR]
         if self._mode != "flujo" and self._get_flujo_disponible():
             self._pedir_flujo(callado=True)
+        self._calentador.calentar(
+            estados, lambda estado: self._maquetar_y_pintar(view, estado),
+            lambda: propia == self._proyecto_gen and medida == self._medida())
+        if self._mode != "historia" and str(view.root) not in self._fotos:
+            self._pedir_historia(view, callado=True)
 
-        def trabajo() -> None:
-            with cediendo():
-                for estado in estados:
-                    if propia != self._proyecto_gen:
-                        return
-                    try:
-                        self._scene_for(view, estado=estado)
-                    except Exception:  # noqa: BLE001
-                        return
-
-        if estados:
-            threading.Thread(target=trabajo, name="precalentar", daemon=True).start()
+    def _maquetar_y_pintar(self, view: ProjectView, estado: dict):
+        """Una vista del precalentado: su escena y, ya hecha, su fondo con el encuadre que tendrá."""
+        escena = self._scene_for(view, estado=estado)
+        item = self._item
+        if item is not None and escena is not None and estado["medida"] in (None, self._medida_calentada):
+            item.fondo_previo(escena)
+        return escena
 
     def _calentar_flujo(self) -> None:
         """El recorrido acaba de llegar sin estar en el Flujo: su escena se maqueta ya, de fondo."""
@@ -1674,25 +1711,36 @@ class GraphBridge(QObject):
         if isinstance(fotos, str):                           # el error, dicho una vez
             return evolucion([], view.name, size=medida, aviso=fotos)
         self._pedir_historia(view)
-        return evolucion([], view.name, size=medida,
-                         aviso=self._historia_texto or "Leyendo el historial de git…")
+        aviso = self._historia_texto or "Leyendo el historial de git…"
+        return evolucion(self._fotos_parcial.get(clave, []), view.name, size=medida, aviso=aviso)
 
-    def _pedir_historia(self, view: ProjectView) -> None:
+    def _pedir_historia(self, view: ProjectView, callado: bool = False) -> None:
+        """Calcula la historia de fondo. `callado`: al abrir el proyecto, sin velo, para que llegue hecha."""
         clave = str(view.root)
         if clave in self._historia_en_marcha:
+            if not callado and clave in self._historia_callada:    # ya la pide la vista: ahora sí, velo
+                self._historia_callada.discard(clave)
+                self._set_construyendo(True)
             return
         self._historia_en_marcha.add(clave)
-        self._set_construyendo(True)
+        if callado:
+            self._historia_callada.add(clave)
+        else:
+            self._set_construyendo(True)
         raiz = Path(view.root)
+
+        def parcial(fotos: list) -> None:
+            self._fotos_parcial[clave] = fotos
 
         def trabajo() -> None:
             from .. import __version__
             from ..core import tiempo
             from ..core.store import registry
             try:
-                fotos = tiempo.historia(raiz, HISTORIA_COMMITS,
-                                        registry.HOME / "tiempo" / registry.slug(raiz), __version__,
-                                        log=self._historiaProgreso.emit)
+                with cediendo():
+                    fotos = tiempo.historia(raiz, HISTORIA_COMMITS,
+                                            registry.HOME / "tiempo" / registry.slug(raiz), __version__,
+                                            log=self._historiaProgreso.emit, parcial=parcial)
             except tiempo.ErrorDeGit:
                 fotos = "Este proyecto no tiene historial de git: no hay commits que comparar."
             except Exception:  # noqa: BLE001 — un commit ilegible no tumba la ventana
@@ -1706,15 +1754,22 @@ class GraphBridge(QObject):
     @Slot(str)
     def _al_progresar_historia(self, texto: str) -> None:
         self._historia_texto = texto
-        if self._mode == "historia":
+        # Un mensaje por commit: rehacer la escena en cada uno la dejaba sin aire. Dos por segundo bastan.
+        ahora = time.monotonic()
+        if self._mode == "historia" and ahora - self.__dict__.get("_historia_pintada", 0.0) >= 0.5:
+            self._historia_pintada = ahora
             self.rebuild(keep_view=False)
 
     @Slot(str, object)
     def _al_estar_la_historia(self, clave: str, fotos) -> None:
         self._historia_en_marcha.discard(clave)
+        callada = clave in self._historia_callada
+        self._historia_callada.discard(clave)
+        self._fotos_parcial.pop(clave, None)
         self._fotos[clave] = fotos
         self._historia_texto = ""
-        self._set_construyendo(False)
+        if not callada:
+            self._set_construyendo(False)
         if self._mode == "historia":
             self.rebuild(keep_view=False)
 
@@ -2559,14 +2614,14 @@ class Bridge(QObject):
 
     @Slot(str, result="QVariantMap")
     def readFile(self, path: str) -> dict:
-        """El texto de un archivo, para el editor.
+        """El texto de un archivo, para el editor, con la codificación que traiga.
 
         A diferencia del escáner —que lee con `errors="replace"` porque sólo
-        mira símbolos y un carácter roto no le cambia nada—, aquí un archivo
-        que no es UTF-8 de verdad se rechaza en vez de abrirse: guardarlo
-        después escribiría el reemplazo en el sitio del byte original, y
-        eso es corromper un archivo que no tenía nada malo, sólo otra
-        codificación.
+        mira símbolos y un carácter roto no le cambia nada—, aquí el texto se
+        lee con la codificación de verdad del archivo (UTF-8 con o sin marca,
+        UTF-16, el ANSI de Windows: ver `codificacion.leer`) y `encoding` dice
+        cuál fue, para que `writeFile` la devuelva tal cual: abrir y guardar no
+        cambia ni un byte.  Sólo se rechaza lo que no es texto.
 
         Devuelve además `newline`, que es la convención de saltos que el
         archivo trae de casa.  Dentro el editor trabaja siempre con `\n`
@@ -2575,32 +2630,59 @@ class Bridge(QObject):
         """
         absolute = self._resolve_editable_path(path)
         if absolute is None:
-            return {"ok": False, "text": "", "error": "Sin proyecto abierto.",
-                    "newline": "LF", "stamp": ""}
+            return _lectura_fallida("Sin proyecto abierto.")
         # La huella ANTES de leer, no después: si el archivo cambia entre
         # las dos cosas, quedarse con la de antes hace que la próxima
         # comprobación lo note. Con la de después, el texto sería el viejo
         # y la huella la nueva, y el cambio no se vería nunca.
         stamp = _file_stamp(absolute)
         try:
-            raw = absolute.read_bytes().decode("utf-8")
-        except UnicodeDecodeError:
-            return {"ok": False, "text": "", "newline": "LF", "stamp": stamp,
-                   "error": "No es texto UTF-8: abrirlo aquí podría "
-                            "cambiarle la codificación al guardar."}
+            crudo = absolute.read_bytes()
         except OSError as error:
-            return {"ok": False, "text": "", "error": str(error),
-                    "newline": "LF", "stamp": ""}
-        newline = _dominant_newline(raw)
-        text = raw.replace("\r\n", "\n").replace("\r", "\n")
-        return {"ok": True, "text": text, "error": "", "newline": newline,
-                "stamp": stamp}
+            return _lectura_fallida(str(error))
+        leido = _decodificar(absolute, crudo)
+        if leido is None:
+            return _lectura_fallida("No parece un archivo de texto (es binario): no se abre aquí.", stamp)
+        return _lectura(leido[0], leido[1], stamp)
+
+    @Slot(str, str, result="QVariantMap")
+    def readFileAs(self, path: str, encoding: str) -> dict:
+        """Lo mismo que `readFile`, pero leyendo con la codificación que se pide
+        («Reabrir con codificación»).  Si los bytes no cuadran con ella, no abre nada
+        y lo dice; la elegida se recuerda para esa ruta mientras CODE siga abierto."""
+        absolute = self._resolve_editable_path(path)
+        if absolute is None:
+            return _lectura_fallida("Sin proyecto abierto.")
+        stamp = _file_stamp(absolute)
+        try:
+            crudo = absolute.read_bytes()
+            elegida = codificacion.por_nombre(encoding)
+            raw = codificacion.leer_como(crudo, elegida.nombre)
+        except OSError as error:
+            return _lectura_fallida(str(error))
+        except ValueError:
+            return _lectura_fallida(f"Ese archivo no se puede leer como {encoding}: hay bytes que no encajan.", stamp)
+        _recordar_codificacion(absolute, elegida.nombre, a_mano=True)
+        return _lectura(raw, elegida.nombre, stamp)
+
+    @Slot(result="QVariantList")
+    def encodings(self) -> list:
+        """Las codificaciones del menú del pie: `nombre` y una frase llana de cada una."""
+        return codificacion.opciones()
+
+    @Slot(str, result="QVariantMap")
+    def editorconfigDe(self, path: str) -> dict:
+        """Lo que el `.editorconfig` del proyecto dice de este archivo (`{}` si no dice nada):
+        `estilo`, `ancho`, `saltos`, `codificacion`, `recortar` y `saltoFinal`."""
+        absolute = self._resolve_editable_path(path)
+        return editorconfig.para_el_editor(absolute) if absolute is not None else {}
 
     @Slot(str, str, result="QVariantMap")
     @Slot(str, str, str, result="QVariantMap")
-    def writeFile(self, path: str, text: str, newline: str = "LF") -> dict:
+    @Slot(str, str, str, str, result="QVariantMap")
+    def writeFile(self, path: str, text: str, newline: str = "LF", encoding: str = "") -> dict:
         """Guarda el texto editado, con los saltos de línea que el archivo
-        tenía —no con los que el editor usa por dentro.
+        tenía —no con los que el editor usa por dentro— y con su codificación.
 
         **Esto se hacía mal y se comía archivos enteros.**  `readFile` leía
         con traducción automática (`read_text`), así que un archivo Windows
@@ -2613,6 +2695,10 @@ class Bridge(QObject):
         `newline=""` sigue estando, y ahora sí quiere decir lo que parece:
         la traducción la hace esta función a propósito, con la convención
         que `readFile` leyó del archivo, y Python no vuelve a meter mano.
+
+        `encoding` es la que dijo `readFile` (vacía = la que se recuerda de esa ruta, o UTF-8).
+        Si el texto lleva algo que esa codificación no puede guardar, se guarda en UTF-8 antes
+        que perder el carácter, y `aviso` lo cuenta; `encoding` devuelve la que quedó.
         """
         absolute = self._resolve_editable_path(path)
         if absolute is None:
@@ -2622,17 +2708,32 @@ class Bridge(QObject):
         salto = _NEWLINES.get(newline, "\n")
         if salto != "\n":
             text = text.replace("\n", salto)
+        previa = _CODIFICACION_DE.get(_clave_de(absolute))
+        nombre = encoding or (previa[0] if previa else codificacion.UTF8)
+        aviso = ""
         try:
-            with open(absolute, "w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
+            try:
+                datos = codificacion.codificar(text, nombre)
+            except codificacion.NoCabe as error:
+                nombre, aviso = codificacion.UTF8, f"«{error.caracter}» no cabe en {error.nombre}: se guardó en UTF-8."
+                datos = codificacion.codificar(text, nombre)
+            except ValueError:                                # un nombre que no existe
+                nombre = codificacion.UTF8
+                datos = codificacion.codificar(text, nombre)
+        except codificacion.NoCabe as error:
+            return {"ok": False, "error": f"El texto lleva un carácter que no se puede guardar («{error.caracter}»)."}
+        try:
+            absolute.write_bytes(datos)
         except OSError as error:
             return {"ok": False, "error": str(error)}
+        _recordar_codificacion(absolute, nombre, a_mano=bool(previa and previa[1] and previa[0] == nombre))
         # La huella de lo que acaba de quedar escrito: sin esto, el propio
         # guardado se vería como «alguien tocó el archivo por fuera».
-        return {"ok": True, "error": "", "stamp": _file_stamp(absolute)}
+        return {"ok": True, "error": "", "stamp": _file_stamp(absolute), "encoding": nombre, "aviso": aviso}
 
     @Slot(str, str, str, result=bool)
-    def igualQueEnDisco(self, path: str, text: str, newline: str = "LF") -> bool:
+    @Slot(str, str, str, str, result=bool)
+    def igualQueEnDisco(self, path: str, text: str, newline: str = "LF", encoding: str = "") -> bool:
         """Si guardar `text` dejaría el archivo tal cual está (mismo texto, mismos saltos).
         Al cerrar: una pestaña marcada «sin guardar» donde se escribió y se borró lo mismo
         no tiene nada que perder, y no se pregunta por ella."""
@@ -2640,8 +2741,15 @@ class Bridge(QObject):
         if absolute is None:
             return False
         try:
-            raw = absolute.read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError):
+            crudo = absolute.read_bytes()
+            if encoding:
+                raw = codificacion.leer_como(crudo, encoding)
+            else:
+                leido = codificacion.leer(crudo)
+                if leido is None:
+                    return False
+                raw = leido[0]
+        except (OSError, ValueError):
             return False
         return raw.replace("\r\n", "\n").replace("\r", "\n") == text and _dominant_newline(raw) == newline
 
@@ -3032,6 +3140,36 @@ class Bridge(QObject):
             return terminal_complete.completar(line, cwd, root, shell, editor_dir)
         except Exception:        # completar nunca debe romper la terminal
             return []
+
+    @Slot(str, str, str, str, result="QVariantMap")
+    def terminalProblems(self, line: str, cwd: str, root: str, shell: str) -> dict:
+        """Los errores de la línea antes de Intro (ver `terminal_revisar.py`); sin motor."""
+        from . import terminal_revisar
+        try:
+            return terminal_revisar.revisar(line, shell, cwd, root)
+        except Exception:
+            return {"problemas": [], "tokens": []}
+
+    @Slot(str, str, str, str, result="QVariantMap")
+    def terminalErrorDe(self, text: str, cwd: str, command: str, shell: str) -> dict:
+        """El error que acaba de escribir un comando que falló (ver `terminal_errores.py`):
+        dónde está, qué significa y, si el comando no existe, a qué se parece."""
+        from . import terminal_comandos, terminal_errores
+        try:
+            hallado = terminal_errores.analizar(text, cwd, command)
+        except Exception:
+            return {}
+        if not hallado:
+            return {}
+        if hallado.get("ruta"):
+            hallado["visible"] = terminal_errores.ruta_visible(hallado["ruta"], cwd)
+        if hallado.get("tipo") == "comando desconocido":
+            try:
+                nombres = {d[0] for k, d in terminal_comandos.catalogo(shell).items() if d[1] != "programa" or "." not in k}
+                hallado["parecidos"] = terminal_comandos.parecidos(hallado.get("nombre", ""), nombres, 3)
+            except Exception:
+                hallado["parecidos"] = []
+        return hallado
 
     @Slot(str, str)
     def recordTerminalDir(self, root: str, folder: str) -> None:
@@ -3672,6 +3810,8 @@ class Bridge(QObject):
     @Slot(str, result="QVariantMap")
     def fileInfo(self, path: str) -> dict:
         """La ficha corta de un archivo, para la tarjeta flotante (de un paso del flujo: la de su archivo)."""
+        if path.startswith(BARRA_PREFIJO):
+            return {}
         if "::" in path:
             sitio = self._graph.ubicarNodo(path)
             ficha = self.fileInfo(sitio["path"])
@@ -4083,6 +4223,49 @@ def _dominant_newline(raw: str) -> str:
     if cr > lf:
         return "CR"
     return "LF"
+
+
+#: Con qué codificación se leyó cada archivo y si la eligió el usuario a mano («Reabrir con…»).
+#: Por ruta y en memoria: un `writeFile` sin codificación no se la cambia, y una elección a mano
+#: vale al volver a abrir ese archivo mientras CODE siga abierto.
+_CODIFICACION_DE: dict[str, tuple[str, bool]] = {}
+_CODIFICACION_TOPE = 400
+
+
+def _clave_de(absolute: Path) -> str:
+    return os.path.normcase(os.path.abspath(absolute))
+
+
+def _recordar_codificacion(absolute: Path, nombre: str, a_mano: bool = False) -> None:
+    if len(_CODIFICACION_DE) >= _CODIFICACION_TOPE:
+        _CODIFICACION_DE.pop(next(iter(_CODIFICACION_DE)))
+    _CODIFICACION_DE[_clave_de(absolute)] = (nombre, a_mano)
+
+
+def _decodificar(absolute: Path, crudo: bytes) -> tuple[str, str] | None:
+    """(texto, codificación) de los bytes de un archivo, o None si es binario. La que el usuario
+    eligió a mano para esa ruta gana mientras los bytes sigan cuadrando con ella."""
+    previa = _CODIFICACION_DE.get(_clave_de(absolute))
+    if previa and previa[1]:
+        try:
+            return codificacion.leer_como(crudo, previa[0]), previa[0]
+        except ValueError:
+            pass
+    leido = codificacion.leer(crudo)
+    if leido is not None:
+        _recordar_codificacion(absolute, leido[1])
+    return leido
+
+
+def _lectura(raw: str, nombre: str, stamp: str) -> dict:
+    """La respuesta de `readFile`: el texto ya con `\\n` por dentro y la convención de saltos aparte."""
+    return {"ok": True, "text": raw.replace("\r\n", "\n").replace("\r", "\n"), "error": "",
+            "newline": _dominant_newline(raw), "stamp": stamp, "encoding": nombre}
+
+
+def _lectura_fallida(error: str, stamp: str = "") -> dict:
+    return {"ok": False, "text": "", "error": error, "newline": "LF", "stamp": stamp,
+            "encoding": codificacion.UTF8}
 
 
 def _local_path(url: str) -> Path | None:

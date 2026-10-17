@@ -5,10 +5,16 @@ terminal_complete.py — completar lo que va DETRÁS de un comando en la termina
 la línea que se está escribiendo y la carpeta donde está la shell de verdad
 (la avisa al cambiar, ver `terminal.py`) y completa el argumento:
 
+    la 1.ª palabra    cmdlets, alias, internos de la shell y programas del PATH
+                      (ver `terminal_comandos.py`), antes los ya usados aquí
+    -…  /…            las opciones de ese comando (y subcomando), con qué hacen
     cd …              subcarpetas, .., ../.., la raíz del proyecto, la carpeta
                       del archivo abierto, las recientes y, con dos letras o
                       más, cualquier carpeta del proyecto que encaje
-    git checkout …    ramas (y subcomandos, y archivos cambiados para git add)
+    git checkout …    ramas (y subcomandos, y archivos cambiados para git add);
+                      git push origin main: remoto y rama; git stash pop
+    lo demás          con algo escrito, carpetas y archivos de esa ruta
+    a | b && c        siempre el último comando de la línea
     npm run …         scripts de package.json
     python -m …       paquetes y módulos del proyecto
     python / node …   archivos de ese tipo
@@ -31,6 +37,7 @@ from pathlib import Path
 
 from ..core.store import registry
 from ..db.archivo import EXTENSIONES as EXTENSIONES_DB
+from . import terminal_comandos as tcmd
 
 #: Carpetas que no se proponen (salvo que se empiece a escribir con un punto).
 IGNORADAS = frozenset({".git", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".venv",
@@ -52,7 +59,17 @@ _GIT_SUB = (("status", "estado del repositorio"), ("add", "preparar cambios"), (
             ("branch", "listar o crear ramas"), ("merge", "fusionar una rama"), ("rebase", "reorganizar commits"),
             ("log", "historial"), ("diff", "ver diferencias"), ("stash", "guardar cambios aparte"),
             ("restore", "descartar cambios"), ("reset", "deshacer commits"), ("tag", "etiquetas"),
-            ("remote", "remotos"), ("show", "ver un commit"), ("clone", "clonar"), ("init", "crear repositorio"))
+            ("remote", "remotos"), ("show", "ver un commit"), ("clone", "clonar"), ("init", "crear repositorio"),
+            ("cherry-pick", "copiar un commit aquí"), ("revert", "deshacer un commit con otro"),
+            ("clean", "borrar lo no seguido"), ("blame", "quién cambió cada línea"), ("reflog", "dónde estuvo HEAD"),
+            ("config", "ajustes"), ("submodule", "submódulos"),
+            ("mv", "mover o renombrar"), ("rm", "quitar archivos"), ("grep", "buscar en el repo"),
+            ("bisect", "buscar el commit que lo rompió"))
+_GIT_HIJOS = {"stash": "git stash", "remote": "git remote"}
+_GIT_REMOTOS = frozenset({"push", "pull", "fetch"})
+_TIPOS = {"programa": ("program", "programa"), "cmdlet": ("cmdlet", "cmdlet"), "alias": ("alias", "alias"),
+          "palabra": ("keyword", "palabra del lenguaje"), "interno": ("builtin", "de la shell"),
+          "función": ("function", "función del perfil")}
 _GIT_RAMAS = frozenset({"checkout", "switch", "merge", "rebase", "branch", "log", "diff", "cherry-pick"})
 _GIT_ARCHIVOS = frozenset({"add", "restore", "rm", "diff", "checkout"})
 _PY_M = (("unittest", "pruebas unitarias"), ("pytest", "pruebas con pytest"), ("pip", "gestor de paquetes"),
@@ -297,6 +314,15 @@ def ramas(repo: Path) -> list[tuple[str, str]]:
     return [(r, "local") for r in sorted(locales)] + [(r, "remota") for r in sorted(remotas)]
 
 
+def remotos(repo: Path) -> list[str]:
+    """Los remotos de .git/config («origin»…), sin lanzar git."""
+    try:
+        texto = (repo / ".git" / "config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return re.findall(r'^\s*\[remote "([^"]+)"\]', texto, re.M)
+
+
 def _rama_actual(repo: Path) -> str:
     try:
         cabeza = (repo / ".git" / "HEAD").read_text(encoding="utf-8").strip()
@@ -328,10 +354,28 @@ def _git(palabras: list[str], antes: str, actual: str, cwd: Path, shell: str) ->
     if len(palabras) == 1:
         return [_item(antes + sub, f"git {sub}", detalle, "git", [[a + 4, b + 4] for a, b in encaje[1]], True, encaje[0])
                 for sub, detalle in _GIT_SUB if (encaje := puntuar(actual, sub))]
+    sub = palabras[1].lower()
+    if sub in _GIT_HIJOS and len(palabras) == 2 and not actual.startswith("-"):
+        return [_item(antes + s, f"git {sub} {s}", d, "git", [[a + len(sub) + 5, b + len(sub) + 5] for a, b in e[1]],
+                      s in ("add", "push", "show", "apply", "pop", "drop"), e[0])
+                for s, d in tcmd.OPCIONES[_GIT_HIJOS[sub]] if not s.startswith("-") and (e := puntuar(actual, s))]
     if repo is None:
         return []
-    sub = palabras[1].lower()
     salida = []
+    # git push origin main: primero el remoto, luego la rama.
+    sueltas = [p for p in palabras[2:] if not p.startswith("-")]
+    if sub in _GIT_REMOTOS and not actual.startswith("-"):
+        if not sueltas:
+            for remoto in remotos(repo):
+                if (e := puntuar(actual, remoto)):
+                    salida.append(_item(antes + remoto, remoto, "remoto", "git", e[1], True, e[0] + 300))
+        elif len(sueltas) == 1 and sub != "fetch":
+            actual_rama = _rama_actual(repo)
+            for nombre, tipo in ramas(repo):
+                if tipo == "local" and (e := puntuar(actual, nombre)):
+                    salida.append(_item(antes + nombre, nombre, "rama actual" if nombre == actual_rama else "rama local",
+                                        "branch", e[1], False, e[0] + (200 if nombre == actual_rama else 0)))
+        return salida
     if sub in _GIT_RAMAS and not actual.startswith("-"):
         actual_rama = _rama_actual(repo)
         for nombre, tipo in ramas(repo):
@@ -405,23 +449,105 @@ def _proyectos(antes: str, actual: str) -> list[dict]:
             for p in todos if (e := puntuar(actual, p.name))]
 
 
+def _comandos(antes: str, actual: str, shell: str, raiz: str, cwd: Path) -> list[dict]:
+    """La primera palabra: cmdlets, alias, internos y programas del PATH, y antes que
+    nada los que ya se usaron en este proyecto."""
+    try:
+        from .terminal_suggest import first_words
+        usados = first_words(raiz or str(cwd))
+    except (OSError, ValueError):
+        usados = {}
+    salida, catalogo = [], tcmd.catalogo(shell)
+    for clave, (nombre, tipo, detalle) in catalogo.items():
+        if tipo == "programa" and "." in clave and clave.rsplit(".", 1)[0] in catalogo:
+            continue                        # «git.exe» ya sale como «git»
+        e = puntuar(actual, nombre)
+        # Con pocas letras, sólo lo que empieza así (o lo contiene, si no es un programa
+        # del PATH: hay cientos, y «sel» no busca «baSELine»).
+        if not e or e[0] < (700 if len(actual) < 3 or tipo == "programa" and len(actual) < 5 else 400) \
+                or (tipo == "programa" and len(actual) < 5 and not e[1][0][0] == 0):
+            continue
+        icono, que = _TIPOS.get(tipo, ("program", tipo))
+        if tipo == "programa":
+            partes = Path(detalle).parts[-2:]
+            detalle = "programa en " + "\\".join(partes) if partes else "programa"
+        veces = usados.get(clave, 0)
+        peso = e[0] + min(400, 80 * veces) + (40 if tipo in ("cmdlet", "interno", "alias") else 0)
+        salida.append(_item(antes + nombre + " ", nombre, (f"usado {veces}× aquí · " if veces else "") + (detalle or que),
+                            icono, e[1], True, peso))
+    return salida
+
+
+def _opciones(comando: str, palabras: list[str], antes: str, actual: str, shell: str) -> list[dict]:
+    sub = palabras[1] if len(palabras) > 1 and not palabras[1].startswith(("-", "/")) else ""
+    puestas = {p.lower() for p in palabras}
+    salida = []
+    for opcion, detalle in tcmd.opciones(comando, sub, shell):
+        if opcion.lower() in puestas or not opcion.startswith(actual[:1]):
+            continue
+        e = puntuar(actual, opcion)
+        if e:
+            salida.append(_item(antes + opcion + " ", opcion, detalle, "flag", e[1], True, e[0]))
+    return salida
+
+
+def _segmento(linea: str, shell: str) -> int:
+    """Dónde empieza el último comando de la línea (tras `|`, `&&`, `||`, `;` o `&`)."""
+    comillas, corte, i = None, 0, 0
+    while i < len(linea):
+        c = linea[i]
+        if comillas:
+            if c == comillas:
+                comillas = None
+        elif c in ("\"'" if shell != "cmd" else '"'):
+            comillas = c
+        elif c in "|;&" and not (c == ";" and shell == "cmd") and not (c == "&" and linea[i - 1:i] in (">", "2")):
+            # `2>&1` no corta; `&` solo (llamada) en PowerShell, al principio, tampoco
+            if not (c == "&" and shell == "pwsh" and not linea[corte:i].strip()):
+                corte = i + 1
+                if linea[i + 1:i + 2] == c:
+                    corte, i = i + 2, i + 1
+        i += 1
+    return corte
+
+
 # ── la entrada ──────────────────────────────────────────────────────────────
 def completar(linea: str, cwd: str, raiz: str = "", shell: str = "pwsh", carpeta_editor: str = "",
               limite: int = 8) -> list[dict]:
     """Las sugerencias para la línea tal cual está, mejores primero."""
     if not linea or not cwd or not Path(cwd).is_dir():
         return []
-    shell = estilo(shell)
+    shell_real, shell = shell, estilo(shell)
+    # Tras `|`, `&&` o `;` se completa el último comando, con lo de antes tal cual.
+    corte = _segmento(linea, shell)
+    if corte:
+        resto = linea[corte:]
+        cabeza = linea[: len(linea) - len(resto.lstrip())]
+        if not resto.strip():
+            return []
+        salida = completar(resto.lstrip(), cwd, raiz, shell_real, carpeta_editor, limite)
+        for item in salida:
+            item["command"] = cabeza + item["command"]
+        return salida
     palabras, actual, antes = _tokens(linea)
     termina_en_espacio = linea[-1:].isspace()
+    cwd_ruta, raiz_ruta = Path(cwd).resolve(), Path(raiz).resolve() if raiz and Path(raiz).is_dir() else None
     if not palabras:
         # Sólo el nombre de un comando: `cd` ya ofrece carpetas (con su espacio).
         if actual.lower() in _CD and not termina_en_espacio:
-            return completar(linea + " ", cwd, raiz, shell, carpeta_editor, limite)
-        return []
-    cwd_ruta, raiz_ruta = Path(cwd).resolve(), Path(raiz).resolve() if raiz and Path(raiz).is_dir() else None
+            return completar(linea + " ", cwd, raiz, shell_real, carpeta_editor, limite)
+        if not actual or termina_en_espacio:
+            return []
+        if re.search(r"[\\/]", actual) or actual.startswith((".", "~")) or re.match(r"^[A-Za-z]:", actual):
+            salida = _hijos(antes, actual, cwd_ruta, shell, archivos=True)
+        else:
+            salida = _comandos(antes, actual, shell_real, raiz, cwd_ruta)
+        return _ordenar(salida, linea, limite)
     comando = palabras[0].lower().removeprefix(".\\").removesuffix(".exe")
     argumentos = [p.lower() for p in palabras[1:]]
+    con_opcion = actual.startswith("-") or (actual.startswith("/") and shell == "cmd")
+    if con_opcion and (opciones := _opciones(comando, palabras, antes, actual, shell_real)):
+        return _ordenar(opciones, linea, limite)
 
     if comando in _CD:
         if comando == "cd" and argumentos == ["/d"]:
@@ -444,7 +570,15 @@ def completar(linea: str, cwd: str, raiz: str = "", shell: str = "pwsh", carpeta
             + _hijos(antes, actual, cwd_ruta, shell, archivos=True)
     else:
         salida = []
+    # Lo demás: si ya se empezó a escribir algo, carpetas y archivos de aquí (o de esa ruta).
+    citada = linea[len(antes):len(antes) + 1] in ("\"", "'")
+    propio = comando in _CD or comando in ("git", "npm", "pnpm", "yarn") or argumentos[-1:] == ["-m"]
+    if not salida and actual and not con_opcion and not (citada and " " in actual) and not propio:
+        salida = [dict(s, _peso=s["_peso"] - 200) for s in _hijos(antes, actual, cwd_ruta, shell, archivos=True)]
+    return _ordenar(salida, linea, limite)
 
+
+def _ordenar(salida: list[dict], linea: str, limite: int) -> list[dict]:
     vistas, unicas = set(), []
     for item in sorted(salida, key=lambda s: -s["_peso"]):
         if item["command"] in vistas or item["command"].strip() == linea.strip():

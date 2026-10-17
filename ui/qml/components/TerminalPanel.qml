@@ -9,6 +9,10 @@
 // proyecto mientras se escribe (Ctrl+Espacio las acepta; con la línea vacía,
 // enseña lo que sueles escribir ahora). Al cerrar CODE guarda lo que había en
 // pantalla y lo repone encima la próxima vez.
+//
+// Con las marcas OSC 133 de la shell (ver `terminal.py`): un punto en el margen por
+// comando (bien, falló, en marcha), la línea revisada antes de Intro (subrayado y
+// arreglo con Ctrl+.) y, si un comando falla, una ficha con el error y dónde está.
 import QtQuick
 import QtQuick.Controls.Basic
 import chimera 1.0
@@ -61,6 +65,8 @@ Item {
     signal rerunRequested()
     //: Se mandó una línea (Intro o `runCommand`), también a un programa: Chimera R la da por ocupada.
     signal lineSent()
+    //: El último comando de la shell: «bien», «fallo» o "" (ninguno, o cmd sin código).
+    property string lastStatus: ""
 
     property var emu: Core.create(100, 24)
     property int scrollOffset: 0            // líneas por encima del final
@@ -76,6 +82,9 @@ Item {
         if (!root.started) return;
         root.scrollOffset = 0;
         if (command.trim() !== "") root.commandEntered(command.trim());
+        if (command.trim() !== "" && root.emu.atPrompt && !root.isProgram) root.emu.markCommand(command.trim());
+        root._olvidarLinea();
+        root._fallo = null;
         root._typed = "";
         root._inputLine = -1;
         root._screenTrusted = false;
@@ -148,7 +157,10 @@ Item {
     }
 
     function clear() {
-        root.emu.scrollback = [];
+        // Sin mover la numeración: lo tecleado y los comandos se cuentan por línea absoluta.
+        root.emu.clearScrollback();
+        root.emu.commands = [];
+        root._fallo = null;
         root.scrollOffset = 0;
         root._clearSelection();
         session.write("\x0c");
@@ -162,7 +174,9 @@ Item {
     readonly property real cellW: celdaMetrics.advanceWidth
     readonly property real cellH: Math.ceil(fm.height)
     readonly property int _margin: 6
-    readonly property int _fitCols: Math.max(10, Math.floor((width - 2 * _margin - 10) / Math.max(1, cellW)))
+    //: El margen izquierdo con el punto de cada comando (un programa no tiene comandos).
+    readonly property int _gutter: root.isProgram ? root._margin : 16
+    readonly property int _fitCols: Math.max(10, Math.floor((width - _gutter - _margin - 10) / Math.max(1, cellW)))
     readonly property int _fitRows: Math.max(4, Math.floor((height - 2 * _margin) / Math.max(1, cellH)))
     on_FitColsChanged: resizeTimer.restart()
     on_FitRowsChanged: resizeTimer.restart()
@@ -211,6 +225,8 @@ Item {
             root.emu.feed(text);
             var replies = root.emu.takeReplies();
             if (replies) session.write(replies);
+            var hechos = root.emu.takeFinished();
+            if (hechos.length) root._alTerminar(hechos[hechos.length - 1]);
             // Si el historial perdió líneas por arriba, la selección se mueve con él.
             var dropped = root.emu.trimmed - before;
             if (dropped > 0 && root._selActive) {
@@ -283,10 +299,23 @@ Item {
         var sel = root._selActive, sa = root._selA, sb = root._selB, selColor = null;
         if (sel) {
             if (sb.line < sa.line || (sb.line === sa.line && sb.col < sa.col)) { var tmp = sa; sa = sb; sb = tmp; }
-            selColor = Qt.rgba(root._accent.r, root._accent.g, root._accent.b, 0.35);
+            selColor = "" + theme.selection;
         }
         var first = root._firstVisibleLine();
         var fondos = [], sueltos = [];
+        // Abajo del todo se ve lo tecleado: sus colores (cmd y bash) y lo que la revisión subraya.
+        var abajo = root.scrollOffset === 0;
+        var entrada = abajo ? root._entradaVisible() : null, tinta = entrada ? entrada.tinta : null;
+        root._ondas = entrada ? entrada.ondas : [];
+        root._anclaR = entrada && entrada.ancla ? entrada.ancla[0] : -1;
+        root._anclaC = entrada && entrada.ancla ? entrada.ancla[1] : -1;
+        root._anclaFin = entrada ? entrada.fin : -1;
+        // El cursor en bloque con foco: la letra de debajo, del color del fondo (celda invertida).
+        var curR = -1, curC = -1;
+        if (abajo && root.started && !root.exited && emu.cursorVisible && keyCatcher.activeFocus
+                && emu.cursorShape === "block") { curR = emu.cy; curC = emu.cx; }
+        var enlace = root._enlace;
+        root._marcas = root.isProgram ? [] : root._marcasVisibles(first);
         for (var r = 0; r < rows; r++) {
             var fila = filasTexto.itemAt(r);
             var line = first + r;
@@ -328,6 +357,8 @@ Item {
                     var cl = k < n ? row[k] : null;
                     var a = cl ? cl.a : 0;
                     var fg = cl ? ((a & INV) ? (cl.b || fondo) : (cl.f || ink)) : "";
+                    if (tinta && cl && !cl.f && !(a & INV) && tinta[r * cols + k]) fg = tinta[r * cols + k];
+                    if (r === curR && k === curC && cl) fg = fondo;
                     // Subrayado y tachado: rayas en el Canvas, por tramos.
                     var tipo = cl && cl.w !== 0 ? (a & RAYA) : 0;
                     if (tipo !== rTipo || (tipo && fg !== rColor)) {
@@ -364,19 +395,243 @@ Item {
                     out += code === 38 ? "&amp;" : code === 60 ? "&lt;" : code === 62 ? "&gt;" : c0;
                 }
                 out += cierre;
+                // Ctrl sobre una ruta: subrayada, como un enlace.
+                if (enlace && enlace.line === line && enlace.from >= 0)
+                    fondos.push(enlace.from * cw, y + ch - 1, (enlace.to - enlace.from + 1) * cw, 1, "" + theme.accent);
             }
             if (fila && fila.text !== out) fila.text = out;
         }
         root._fondos = fondos;
         root._sueltos = sueltos;
         canvas.requestPaint();
+        if (!root.isProgram) margenCanvas.requestPaint();
         root._costePintado = Date.now() - t0;
+    }
+
+    // ── los comandos: un punto en el margen y una raya fina encima de cada prompt ──
+    //: [fila, estado, comando] de los que se ven; estado: bien · fallo · neutro · corre · prompt.
+    property var _marcas: []
+    function _marcasVisibles(first) {
+        var e = root.emu, salida = [], vistas = {};
+        var recs = e.commandsBetween(first, first + root.rowsCount - 1);
+        for (var i = 0; i < recs.length; i++) {
+            var rec = recs[i], fila = rec.line - e.trimmed - first;
+            var estado = !rec.done ? "corre"
+                : (rec.notFound || rec.porSalida || (rec.code !== null && rec.code !== 0)) ? "fallo"
+                : rec.code === 0 ? "bien" : "neutro";
+            vistas[rec.line] = true;
+            salida.push([fila, estado, rec]);
+        }
+        // El prompt de ahora: sólo la raya (aún no hay comando).
+        if (e.atPrompt && e.promptStart && !vistas[e.promptStart.line]) {
+            var f = e.promptStart.line - e.trimmed - first;
+            if (f > 0 && f < root.rowsCount) salida.push([f, "prompt", null]);
+        }
+        return salida;
+    }
+    function _duracion(rec) {
+        var ms = (rec.done ? rec.t1 : Date.now()) - rec.t0;
+        if (ms < 1000) return ms + " ms";
+        if (ms < 60000) return (ms / 1000).toFixed(1).replace(".", ",") + " s";
+        return Math.floor(ms / 60000) + " min " + Math.round((ms % 60000) / 1000) + " s";
+    }
+    function _textoEstado(m) {
+        var rec = m[2];
+        if (!rec) return "";
+        var que = m[1] === "corre" ? "En marcha"
+            : m[1] === "bien" ? "Bien"
+            : rec.notFound ? "No existe «" + rec.notFound + "»"
+            : rec.code !== null && rec.code !== 0 ? "Falló con código " + rec.code
+            : m[1] === "fallo" ? "Falló" : "Terminó (esta shell no da el código)";
+        return rec.command + "\n" + que + " · " + root._duracion(rec) + "\nClic: copiar, ver la salida o repetir";
+    }
+
+    // ── el error del último comando que falló ───────────────────────────────
+    //: {rec, info} con lo que sacó `app.terminalErrorDe` de la salida; null sin ficha.
+    property var _fallo: null
+    function _alTerminar(rec) {
+        var fallo = !!rec.notFound || (rec.code !== null && rec.code !== 0);
+        root._fallo = null;
+        if (rec.code === 0 && !rec.notFound) { root.lastStatus = "bien"; return; }
+        root.lastStatus = fallo ? "fallo" : "";
+        if (root.isProgram) return;
+        // Sin código (cmd) también se mira la salida: un traceback de Python es un fallo.
+        var info = app.terminalErrorDe(root.emu.commandOutput(rec, 300), root.currentDir, rec.command,
+                                       root.shell || root.shellName);
+        // La consola ya dijo qué nombre no existe (OSC 9001): vale en cualquier idioma de Windows.
+        if ((!info || !info.tipo) && rec.notFound)
+            info = app.terminalErrorDe("'" + rec.notFound + "' is not recognized as an internal or external command",
+                                       root.currentDir, rec.command, root.shell || root.shellName);
+        if (info && info.tipo) {
+            if (!fallo) { rec.porSalida = true; root.lastStatus = "fallo"; }
+            root._fallo = {rec: rec, info: info};
+        }
+    }
+    function _escribirParecido(nombre) {
+        var f = root._fallo;
+        if (!f) return;
+        var resto = f.rec.command.replace(/^\s*\S+/, "");
+        root._fallo = null;
+        root.insertCommand(nombre + resto, 0);
+        root._setTyped(nombre + resto);
+        root._suggestDismissed = true;
+        root.focusInput();
+    }
+    function _reEjecutar(command) {
+        if (!root.started || root.exited) return;
+        if (root._typed === null || !root.emu.atPrompt) { root.insertCommand(command, 0); return; }
+        var erase = "";
+        for (var i = 0; i < root._typed.length; i++) erase += "\x7f";
+        if (erase) session.write(erase);
+        root.runCommand(command);
+    }
+
+    // ── la revisión de lo tecleado (antes de Intro) ─────────────────────────
+    //: Los de PSReadLine en PowerShell (ver `_PWSH_COLORES` en terminal.py): cmd y bash, iguales.
+    readonly property var _tinta: ({comando: "#DCDCAA", palabra: "#C586C0", cadena: "#CE9178", numero: "#B5CEA8",
+                                    variable: "#9CDCFE", comentario: "#6A9955", operador: "#D4D4D4",
+                                    parametro: "#AAAAAA"})
+    readonly property string _estiloShell: {
+        var s = (root.shell || root.shellName || "").toLowerCase();
+        return s.indexOf("bash") >= 0 ? "bash"
+             : (s === "cmd" || s.indexOf("símbolo") >= 0 || s.indexOf("simbolo") >= 0) ? "cmd" : "pwsh";
+    }
+    //: {linea, problemas, tokens} de la última respuesta; `_problemas`, los que se enseñan ya.
+    property var _revisada: null
+    property var _problemas: []
+    property var _ondas: []           // x, y, ancho, color · el subrayado ondulado
+    property int _anclaR: -1          // celda donde empieza el primer problema
+    property int _anclaC: -1
+    property int _anclaFin: -1        // última fila de lo tecleado
+    readonly property var _problema: root._problemas.length ? root._problemas[0] : null
+    readonly property bool lintVisible: root._problema !== null && root._anclaR >= 0 && root.started && !root.exited
+        && !root.isProgram && keyCatcher.activeFocus && root.scrollOffset === 0
+    readonly property var _arreglable: {
+        for (var i = 0; i < root._problemas.length; i++) if (root._problemas[i].arreglo) return root._problemas[i];
+        return null;
+    }
+
+    function _recibirRevision(linea, rev) {
+        root._revisada = {linea: linea, problemas: (rev && rev.problemas) || [], tokens: (rev && rev.tokens) || []};
+        root._repaint();
+        if (!root._revisada.problemas.length) { root._problemas = []; lintTimer.stop(); return; }
+        // Lo que falla al final de la línea suele ser que aún no se terminó de escribir: se espera más.
+        var alFinal = root._revisada.problemas.some(function(p) { return p.b >= linea.replace(/\s+$/, "").length; });
+        lintTimer.interval = alFinal ? 1200 : 450;
+        lintTimer.restart();
+    }
+    function _olvidarLinea() {
+        root._problemas = [];
+        root._revisada = null;
+        lintTimer.stop();
+        lintSinMotor.stop();
+    }
+    Timer {
+        id: lintTimer
+        interval: 450
+        onTriggered: {
+            if (root._revisada && root._revisada.linea === root._typed) {
+                root._problemas = root._revisada.problemas;
+                root._repaint();
+            }
+        }
+    }
+    //: Sin el proceso aparte, se revisa aquí al parar de escribir (no en cada tecla).
+    Timer {
+        id: lintSinMotor
+        interval: 300
+        onTriggered: {
+            var linea = root._typed;
+            if (linea && root.emu.atPrompt)
+                root._recibirRevision(linea, app.terminalProblems(linea, root.currentDir, root.projectRoot || root.cwd,
+                                                                  root.shell || root.shellName));
+        }
+    }
+    function arreglarLinea() {
+        var p = root._arreglable;
+        if (!p || root._typed === null) return false;
+        var nuevo = p.arreglo;
+        root.insertCommand(nuevo, p.atras || 0);
+        if (!(p.atras > 0)) { root._setTyped(nuevo); root._suggestDismissed = true; }
+        else root._olvidarLinea();
+        return true;
+    }
+
+    // Lo tecleado en pantalla, carácter a carácter con su celda [fila, col, fila, col…], para
+    // subrayar o pintar un trozo donde está de verdad. Se para en lo tenue (la predicción).
+    function _celdasEntrada() {
+        var e = root.emu;
+        if (root._inputLine < 0 || e.altActive) return null;
+        var first = root._inputLine - e.trimmed - e.scrollback.length;
+        if (first < 0 || first >= e.rows) return null;
+        var texto = "", celdas = [];
+        for (var r = first; r < e.rows; r++) {
+            var row = e.screen[r];
+            for (var c = r === first ? root._inputCol : 0; c < row.length; c++) {
+                var cl = row[c];
+                if (cl.a & Core.ATTR_DIM) return {texto: texto, celdas: celdas};
+                if (cl.w === 0) continue;
+                texto += cl.c;
+                for (var k = 0; k < cl.c.length; k++) celdas.push(r, c);
+            }
+            if (!row.wrapped) break;
+        }
+        return {texto: texto, celdas: celdas};
+    }
+
+    //: Colores y subrayados de la línea; sólo si la pantalla enseña justo lo revisado.
+    function _entradaVisible() {
+        var rev = root._revisada;
+        if (!rev || root._typed === null || rev.linea !== root._typed || !root.emu.atPrompt || root.isProgram) return null;
+        var pinta = root._estiloShell !== "pwsh" && rev.tokens.length > 0, problemas = root._problemas;
+        if (!pinta && !problemas.length) return null;
+        var vista = root._celdasEntrada();
+        if (!vista || vista.texto.replace(/\s+$/, "") !== rev.linea.replace(/\s+$/, "")) return null;
+        var cel = vista.celdas, total = cel.length / 2, cols = root.cols, cw = root.cellW, ch = root.cellH;
+        if (total === 0) return null;
+        var salida = {tinta: null, ondas: [], ancla: null, fin: cel[cel.length - 2]};
+        if (pinta) {
+            salida.tinta = {};
+            for (var t = 0; t < rev.tokens.length; t++) {
+                var tk = rev.tokens[t], color = root._tinta[tk[2]];
+                if (!color) continue;
+                for (var i = tk[0]; i < tk[1] && i < total; i++) salida.tinta[cel[2 * i] * cols + cel[2 * i + 1]] = color;
+            }
+        }
+        for (var p = 0; p < problemas.length; p++) {
+            var pr = problemas[p], tono = pr.nivel === "error" ? "" + theme.danger : "" + theme.ink_dim;
+            var a = Math.max(0, Math.min(pr.a, total - 1)), b = Math.max(a + 1, Math.min(pr.b, total));
+            if (p === 0) salida.ancla = [cel[2 * a], cel[2 * a + 1]];
+            // Por tramos de la misma fila (una línea larga ocupa varias).
+            var fila = cel[2 * a], desde = cel[2 * a + 1], hasta = desde;
+            for (var j = a + 1; j <= b; j++) {
+                var fj = j < b ? cel[2 * j] : -1, cj = j < b ? cel[2 * j + 1] : -1;
+                if (fj === fila && cj <= hasta + 1) { hasta = Math.max(hasta, cj); continue; }
+                salida.ondas.push(desde * cw, fila * ch, (hasta - desde + 1) * cw, tono);
+                fila = fj; desde = cj; hasta = cj;
+            }
+        }
+        return salida;
     }
 
     // ── selección ───────────────────────────────────────────────────────────
     property bool _selActive: false
     property var _selA: ({line: 0, col: 0})
     property var _selB: ({line: 0, col: 0})
+    //: {line, from, to} de la ruta bajo el ratón con Ctrl pulsado (se subraya como un enlace).
+    property var _enlace: null
+    function _mirarEnlace(x, y, ctrl) {
+        var nuevo = null;
+        if (ctrl) {
+            var at = root._cellAt(x, y), link = root.emu.linkAt(at.line, at.col);
+            if (link) nuevo = {line: at.line, from: link.from, to: link.to};
+        }
+        var antes = root._enlace;
+        if (!nuevo && !antes) return;
+        if (nuevo && antes && nuevo.line === antes.line && nuevo.from === antes.from && nuevo.to === antes.to) return;
+        root._enlace = nuevo;
+        root._repaint();
+    }
 
     function _clearSelection() { root._selActive = false; root._repaint(); }
     function hasSelection() {
@@ -403,7 +658,7 @@ Item {
         session.write(root.emu.bracketedPaste ? "\x1b[200~" + text + "\x1b[201~" : text);
     }
     function _cellAt(x, y) {
-        var col = Math.max(0, Math.min(root.cols - 1, Math.floor((x - root._margin) / root.cellW)));
+        var col = Math.max(0, Math.min(root.cols - 1, Math.floor((x - root._gutter) / root.cellW)));
         var row = Math.max(0, Math.min(root.rowsCount - 1, Math.floor((y - root._margin) / root.cellH)));
         return {line: root._firstVisibleLine() + row, col: col};
     }
@@ -459,6 +714,8 @@ Item {
             if (l.indexOf(low) === 0) starts.push(src[i]);
             else if (low.length >= 2 && l.indexOf(low) > 0 && own.length === 0) contains.push(src[i]);
         }
+        // La primera palabra: antes los comandos enteros que ya usas aquí que los nombres sueltos.
+        if (/^\s*\S+$/.test(typed) && own.length) return starts.slice(0, 4).concat(own, starts.slice(4), contains).slice(0, 8);
         return own.concat(starts, contains).slice(0, 8);
     }
     readonly property bool suggestionsVisible: keyCatcher.activeFocus && root.started && !root.exited && !root.isProgram
@@ -475,7 +732,7 @@ Item {
         session.write(erase + item.command);
         // Una carpeta: la lista sigue abierta para entrar en la siguiente.
         if (item.follow) { root._setTyped(item.command); return; }
-        root._typed = item.command;
+        root._setTyped(item.command);           // y se revisa lo que quedó escrito
         root._contextual = null;
         root._suggestDismissed = true;
         root._suggestChosen = false;
@@ -488,8 +745,12 @@ Item {
         root._suggestIndex = 0;
         root._suggestChosen = false;
         root._suggestDismissed = false;
+        // Lo subrayado era de la línea de antes: fuera ya; vuelve al parar de escribir.
+        root._problemas = [];
+        lintTimer.stop();
         if (!value) {
             root._contextual = null;
+            root._revisada = null;
         } else if (root.motor) {
             // Al proceso aparte: listar carpetas o preguntar a git aquí paraba cada tecla. Mientras
             // llega, sigue lo de antes que aún encaje con lo escrito (la lista no parpadea).
@@ -503,6 +764,7 @@ Item {
         } else {
             root._contextual = app.terminalCompletions(value, root.currentDir, root.projectRoot || root.cwd,
                                                        root.shell || root.shellName, root.editorDir);
+            lintSinMotor.restart();
         }
         if (wasEmpty && value) root.wantsSuggestions();
     }
@@ -514,6 +776,10 @@ Item {
         target: root.motor
         function onTerminalCompletada(pedido, terminal, linea, lista) {
             if (pedido === root._pedidoContextual && linea === root._typed) root._contextual = lista;
+        }
+        function onTerminalRevisada(pedido, terminal, linea, revision) {
+            if (pedido === root._pedidoContextual && linea === root._typed && root.emu.atPrompt)
+                root._recibirRevision(linea, revision);
         }
     }
 
@@ -599,7 +865,7 @@ Item {
 
         Canvas {
             id: canvas
-            x: root._margin
+            x: root._gutter
             y: root._margin
             width: root.cols * root.cellW
             height: root.rowsCount * root.cellH
@@ -620,22 +886,115 @@ Item {
                     ctx.fillStyle = su[i + 4];
                     ctx.fillText(su[i], su[i + 1], su[i + 2]);
                 }
-                // El cursor: bloque con foco, marco sin él.
                 var emu = root.emu, cw = root.cellW, ch = root.cellH;
+                // Una raya finísima encima de cada prompt: separa un comando (y su salida) del anterior.
+                var mk = root._marcas;
+                ctx.fillStyle = theme.border;
+                for (i = 0; i < mk.length; i++)
+                    if (mk[i][0] > 0) ctx.fillRect(0, mk[i][0] * ch, width, 1);
+                // El cursor, con la forma que pidió la shell: con foco, bloque macizo (la letra sale
+                // invertida en `_componer`), raya o barra; sin foco, sólo el contorno.
                 if (root.started && !root.exited && emu.cursorVisible && root.scrollOffset === 0) {
                     var cx = emu.cx * cw, cy = emu.cy * ch;
                     if (keyCatcher.activeFocus) {
-                        ctx.globalAlpha = 0.55;
                         ctx.fillStyle = root._accent;
-                        ctx.fillRect(cx, cy, cw, ch);
-                        ctx.globalAlpha = 1.0;
+                        if (emu.cursorShape === "underline") ctx.fillRect(cx, cy + ch - 2, cw, 2);
+                        else if (emu.cursorShape === "bar") ctx.fillRect(cx, cy, 2, ch);
+                        else ctx.fillRect(cx, cy, cw, ch);
                     } else {
-                        ctx.strokeStyle = root._accent;
+                        ctx.strokeStyle = theme.ink_dim;
                         ctx.lineWidth = 1;
                         ctx.strokeRect(cx + 0.5, cy + 0.5, cw - 1, ch - 1);
                     }
                 }
+                // El subrayado ondulado de lo que la revisión ve mal (rojo si es error, gris si aviso).
+                var ondas = root._ondas;
+                ctx.lineWidth = 1;
+                for (i = 0; i < ondas.length; i += 4) {
+                    var ox = ondas[i], oy = ondas[i + 1] + ch - 2.5, ow = ondas[i + 2];
+                    ctx.strokeStyle = ondas[i + 3];
+                    ctx.beginPath();
+                    ctx.moveTo(ox, oy);
+                    for (var px = 0; px < ow; px += 2)
+                        ctx.lineTo(ox + Math.min(ow, px + 2), oy + ((px / 2) % 2 === 0 ? 1.5 : -0.5));
+                    ctx.stroke();
+                }
             }
+        }
+
+        // El margen: un punto por comando (hueco = bien, macizo rojo = falló, anillo = en marcha).
+        Canvas {
+            id: margenCanvas
+            visible: !root.isProgram
+            x: 0
+            y: root._margin
+            width: root._gutter
+            height: canvas.height
+            renderStrategy: Canvas.Cooperative
+            onPaint: {
+                var ctx = getContext("2d");
+                ctx.clearRect(0, 0, width, height);
+                var mk = root._marcas, ch = root.cellH, cx = width / 2 + 1;
+                ctx.lineWidth = 1;
+                for (var i = 0; i < mk.length; i++) {
+                    var estado = mk[i][1], cy = mk[i][0] * ch + ch / 2;
+                    if (estado === "prompt" || mk[i][0] < 0) continue;
+                    ctx.beginPath();
+                    if (estado === "fallo") {
+                        ctx.fillStyle = theme.danger;
+                        ctx.arc(cx, cy, 3.5, 0, 2 * Math.PI);
+                        ctx.fill();
+                    } else if (estado === "corre") {
+                        ctx.strokeStyle = theme.ink_dim;
+                        ctx.arc(cx, cy, 3.5, 0, 2 * Math.PI);
+                        ctx.stroke();
+                        ctx.beginPath();
+                        ctx.fillStyle = theme.ink_dim;
+                        ctx.arc(cx, cy, 1.2, 0, 2 * Math.PI);
+                        ctx.fill();
+                    } else if (estado === "bien") {
+                        ctx.strokeStyle = theme.ink_faint;
+                        ctx.arc(cx, cy, 3, 0, 2 * Math.PI);
+                        ctx.stroke();
+                    } else {
+                        ctx.fillStyle = theme.ink_faint;
+                        ctx.arc(cx, cy, 1.8, 0, 2 * Math.PI);
+                        ctx.fill();
+                    }
+                }
+            }
+        }
+        MouseArea {
+            id: margenMouse
+            visible: !root.isProgram
+            z: 2
+            x: 0
+            y: root._margin
+            width: root._gutter
+            height: canvas.height
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            property var marca: null
+            cursorShape: marca ? Qt.PointingHandCursor : Qt.ArrowCursor
+            function _en(y) {
+                var fila = Math.floor(y / root.cellH);
+                for (var i = 0; i < root._marcas.length; i++)
+                    if (root._marcas[i][0] === fila && root._marcas[i][2]) return root._marcas[i];
+                return null;
+            }
+            onPositionChanged: function(mouse) { marca = _en(mouse.y); }
+            onExited: marca = null
+            // Fuera de un punto, el clic sigue al de debajo (seleccionar desde el borde).
+            onPressed: function(mouse) { if (!_en(mouse.y)) mouse.accepted = false; }
+            onClicked: function(mouse) {
+                var m = _en(mouse.y);
+                if (!m) return;
+                comandoMenu.rec = m[2];
+                comandoMenu.popup();
+            }
+            ToolTip.visible: containsMouse && marca !== null
+            ToolTip.delay: 400
+            ToolTip.text: marca ? root._textoEstado(marca) : ""
         }
         Item {
             x: canvas.x
@@ -693,12 +1052,14 @@ Item {
 
         // El ratón: seleccionar, desplazar, Ctrl+clic en rutas, menú.
         MouseArea {
+            id: mainMouse
             anchors.fill: parent
             anchors.rightMargin: 12
             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
             hoverEnabled: true
-            cursorShape: Qt.IBeamCursor
+            cursorShape: root._enlace ? Qt.PointingHandCursor : Qt.IBeamCursor
             property int _clicks: 0
+            onExited: root._mirarEnlace(0, 0, false)
 
             onPressed: function(mouse) {
                 keyCatcher.forceActiveFocus();
@@ -722,7 +1083,8 @@ Item {
                 root._repaint();
             }
             onPositionChanged: function(mouse) {
-                if (!pressed || !(mouse.buttons & Qt.LeftButton)) return;
+                if (!pressed) { root._mirarEnlace(mouse.x, mouse.y, (mouse.modifiers & Qt.ControlModifier) !== 0); return; }
+                if (!(mouse.buttons & Qt.LeftButton)) return;
                 if (mouse.y < 0 && root.scrollOffset < root._maxScroll()) root.scrollOffset++;
                 else if (mouse.y > height && root.scrollOffset > 0) root.scrollOffset--;
                 root._selB = root._cellAt(mouse.x, mouse.y);
@@ -805,6 +1167,15 @@ Item {
                 // AltGr llega como Ctrl+Alt: sin esto «\» salía como Ctrl+\ (y la
                 // shell pintaba «<»), «@» como Ctrl+@ y «[» como Esc.
                 if (root._esAltGr(event)) { ctrl = false; alt = false; }
+                // Ctrl con el ratón encima de una ruta: se subraya ya, sin esperar a moverlo.
+                if (key === Qt.Key_Control && mainMouse.containsMouse)
+                    root._mirarEnlace(mainMouse.mouseX, mainMouse.mouseY, true);
+
+                // Ctrl+. arregla la línea como propone la píldora de la revisión.
+                if (ctrl && key === Qt.Key_Period && root.lintVisible && root._arreglable) {
+                    root.arreglarLinea();
+                    return;
+                }
 
                 // Portapapeles: Ctrl+C copia si hay selección (si no, interrumpe).
                 if ((ctrl && shift && key === Qt.Key_C) || (ctrl && !shift && key === Qt.Key_C && root.hasSelection())) {
@@ -851,6 +1222,12 @@ Item {
                     }
                 }
 
+                // Esc con la línea vacía cierra la ficha del error.
+                if (key === Qt.Key_Escape && root._fallo && root._typed === "" && !ctrl && !alt) {
+                    root._fallo = null;
+                    return;
+                }
+
                 // Historial de la terminal.
                 if (shift && (key === Qt.Key_PageUp || key === Qt.Key_PageDown)) {
                     var page = root.rowsCount - 1;
@@ -876,6 +1253,9 @@ Item {
                 root.scrollOffset = 0;
                 session.write(seq);
             }
+            Keys.onReleased: function(event) {
+                if (event.key === Qt.Key_Control) root._mirarEnlace(0, 0, false);
+            }
         }
     }
 
@@ -895,6 +1275,11 @@ Item {
         if (key === Qt.Key_Return || key === Qt.Key_Enter) {
             var command = root.isProgram ? "" : root._commandAtEnter();
             if (command !== "") root.commandEntered(command);
+            // Desde aquí cuenta su duración y su resultado (el punto del margen).
+            if (!root.isProgram && command !== "" && root.emu.atPrompt && !root.emu.altActive)
+                root.emu.markCommand(command);
+            root._olvidarLinea();
+            root._fallo = null;
             root.lineSent();
             root._typed = "";
             root._contextual = null;
@@ -905,6 +1290,7 @@ Item {
             return;
         }
         if ((ctrl && key === Qt.Key_C) || key === Qt.Key_Escape) {
+            root._olvidarLinea();
             root._typed = "";
             root._contextual = null;
             root._inputLine = -1;
@@ -923,6 +1309,7 @@ Item {
         // Flechas, Tab, Inicio/Fin…: la shell cambia la línea; se relee de la
         // pantalla en cuanto la redibuje.
         if (key !== Qt.Key_Shift && key !== Qt.Key_Control && key !== Qt.Key_Alt && key !== Qt.Key_Meta) {
+            root._olvidarLinea();
             root._typed = null;
             root._contextual = null;
             if (root._inputLine >= 0) {
@@ -994,22 +1381,25 @@ Item {
         id: suggestBox
         visible: root.suggestionsVisible
         z: 10
-        readonly property real cursorX: root._margin + root.emu.cx * root.cellW + (root._revision * 0)
+        readonly property real cursorX: root._gutter + root.emu.cx * root.cellW + (root._revision * 0)
         readonly property real cursorY: root._margin + root.emu.cy * root.cellH + (root._revision * 0)
-        width: Math.min(root.width - 16, 440)
-        height: suggestList.contentHeight + hintRow.height + 6
-        x: Math.max(8, Math.min(root.width - width - 8, cursorX - 8))
-        y: cursorY - height - 4 > 4 ? cursorY - height - 4 : cursorY + root.cellH + 4
-        radius: 5
+        //: Si la píldora del error va encima de la línea, la lista sube por encima de ella.
+        readonly property real techo: lintPill.visible && lintPill.arriba ? Math.min(cursorY, lintPill.y) : cursorY
+        readonly property bool abajo: techo - height - 4 <= 4
+        width: Math.min(root.width - 16, 480)
+        height: suggestList.contentHeight + 36
+        x: Math.max(8, Math.min(root.width - width - 8, cursorX - 30))
+        y: abajo ? cursorY + root.cellH + 4 : techo - height - 4
+        radius: theme.radius_small + 4
         color: theme.overlay
         border.width: 1
         border.color: theme.border_strong
 
         ListView {
             id: suggestList
-            x: 3
-            y: 3
-            width: parent.width - 6
+            x: 4
+            y: 4
+            width: parent.width - 8
             height: contentHeight
             interactive: false
             model: root._matches
@@ -1017,107 +1407,391 @@ Item {
                 id: fila
                 required property var modelData
                 required property int index
+                // Un icono por clase: de un vistazo, carpeta, rama, opción o comando.
                 readonly property string icono: ({folder: "folder", file: "file", parent: "back", root: "home",
-                                                  editor: "code", recent: "refresh", branch: "share",
-                                                  module: "layers", project: "book"})[modelData.kind] || ""
+                    editor: "code", recent: "history", branch: "branch", module: "layers", project: "book",
+                    program: "run", cmdlet: "terminal", alias: "link", keyword: "code", builtin: "terminal",
+                    "function": "code", flag: "settings", git: "branch", script: "run", node: "run",
+                    python: "run", chimera: "quimera", build: "build", history: "history", next: "forward",
+                    routine: "cycle", pattern: "cycle"})[modelData.kind] || "terminal"
                 readonly property var marcas: modelData.marks || []
-                width: suggestList.width
-                height: 20
-                radius: 3
                 readonly property bool marcada: index === root._suggestIndex
-                // La primera sale apenas marcada (Tab la completa); al elegir con ↑↓, en ámbar.
-                color: marcada && root._suggestChosen ? theme.accent_soft
-                     : (marcada || rowMouse.containsMouse) ? theme.raised : "transparent"
-                border.width: marcada && !root._suggestChosen ? 1 : 0
-                border.color: theme.border_strong
+                // La primera, apenas marcada (Tab la completa); la elegida con ↑↓, con barra blanca.
+                readonly property bool elegida: marcada && root._suggestChosen
+                width: suggestList.width
+                height: 24
+                radius: theme.radius_small
+                color: elegida ? theme.accent_soft : (marcada || rowMouse.containsMouse) ? theme.raised : "transparent"
 
                 Rectangle {
-                    id: kindBadge
-                    x: 4
+                    visible: fila.elegida
+                    x: 0
+                    y: 5
+                    width: 2
+                    height: parent.height - 10
+                    radius: 1
+                    color: theme.accent
+                }
+                Icon {
+                    id: kindIcon
+                    x: 8
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 26
-                    height: 12
-                    radius: 3
-                    color: "transparent"
-                    border.width: fila.icono ? 0 : 1
-                    border.color: theme.border_strong
-                    Icon {
-                        anchors.centerIn: parent
-                        visible: fila.icono !== ""
-                        name: fila.icono
-                        size: 11
-                        tint: fila.modelData.kind === "folder" || fila.modelData.kind === "branch" ? theme.accent : theme.ink_dim
-                    }
-                    Text {
-                        visible: fila.icono === ""
-                        anchors.centerIn: parent
-                        text: ({script: "bat", node: "npm", python: "py", chimera: "rq", git: "git",
-                                build: "build", history: "usado", next: "luego", routine: "rutina",
-                                pattern: "patrón"})[modelData.kind] || modelData.kind
-                        color: ["history", "next", "routine", "pattern"].indexOf(modelData.kind) >= 0
-                               ? theme.accent : theme.ink_faint
-                        font.pixelSize: 8
-                        font.family: theme.ui
-                    }
+                    name: fila.icono
+                    size: 14
+                    tint: fila.elegida ? theme.accent : theme.ink_dim
                 }
                 Text {
                     id: cmdText
-                    anchors.left: kindBadge.right
-                    anchors.leftMargin: 6
+                    anchors.left: kindIcon.right
+                    anchors.leftMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(implicitWidth, parent.width * 0.62)
                     elide: Text.ElideRight
                     textFormat: fila.marcas.length ? Text.StyledText : Text.PlainText
                     text: fila.marcas.length ? root._resaltar(modelData.label, fila.marcas) : modelData.label
-                    color: fila.marcada && root._suggestChosen ? theme.accent : theme.ink
-                    font.pixelSize: 11
+                    color: fila.elegida ? theme.accent : theme.ink
+                    font.pixelSize: 12
                     font.family: root.fontFamily
                 }
                 Text {
                     anchors.left: cmdText.right
-                    anchors.leftMargin: 10
+                    anchors.leftMargin: 12
                     anchors.right: parent.right
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     horizontalAlignment: Text.AlignRight
                     elide: Text.ElideRight
-                    text: modelData.detail
+                    text: fila.modelData.detail || ({history: "usado aquí", next: "lo siguiente", routine: "rutina",
+                                                     pattern: "patrón"})[fila.modelData.kind] || ""
                     color: theme.ink_faint
-                    font.pixelSize: 10
+                    font.pixelSize: 11
                     font.family: theme.ui
                 }
                 MouseArea {
                     id: rowMouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
                     onClicked: { root.acceptSuggestion(index); keyCatcher.forceActiveFocus(); }
                 }
             }
         }
+        Rectangle {
+            id: pistasRaya
+            x: 1
+            y: suggestList.y + suggestList.height + 4
+            width: parent.width - 2
+            height: 1
+            color: theme.border
+        }
+        // Las teclas, dibujadas como teclas: qué hace cada una ahora mismo.
+        Row {
+            id: pistas
+            x: 10
+            y: pistasRaya.y + 5
+            height: 18
+            spacing: 12
+            Repeater {
+                model: root._suggestChosen ? [["Intro", "completar"], ["↑↓", "elegir"], ["Esc", "cerrar"]]
+                     : root._typed === "" ? [["Tab", "completar"], ["↑↓", "elegir"], ["Esc", "cerrar"]]
+                     : [["Tab", "completar"], ["↑↓", "elegir"], ["Intro", "ejecutar"], ["Esc", "cerrar"]]
+                delegate: Row {
+                    required property var modelData
+                    spacing: 5
+                    Tecla { texto: modelData[0] }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData[1]
+                        color: theme.ink_faint
+                        font.pixelSize: 11
+                        font.family: theme.ui
+                    }
+                }
+            }
+        }
         Text {
-            id: hintRow
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 3
+            visible: root._typed === "" && pistas.width + implicitWidth + 30 < parent.width
             anchors.right: parent.right
-            anchors.rightMargin: 8
-            height: 13
-            text: root._suggestChosen ? "Intro o Tab completar  ·  ↑↓ elegir  ·  Esc cerrar"
-                : root._typed === "" ? "Lo que sueles escribir ahora  ·  Tab completar  ·  Esc cerrar"
-                                     : "↑↓ elegir  ·  Tab completar  ·  Intro ejecutar  ·  Esc cerrar"
+            anchors.rightMargin: 10
+            anchors.verticalCenter: pistas.verticalCenter
+            text: "Lo que sueles escribir ahora"
             color: theme.ink_faint
-            font.pixelSize: 9
+            font.pixelSize: 11
             font.family: theme.ui
         }
     }
 
+    // ── la píldora del error de la línea (junto a lo que falla, antes de Intro) ──
+    Rectangle {
+        id: lintPill
+        visible: root.lintVisible
+        z: 11
+        readonly property bool esError: root._problema !== null && root._problema.nivel === "error"
+        readonly property real anclaX: root._gutter + root._anclaC * root.cellW
+        readonly property real bajoY: root._margin + (root._anclaFin + 1) * root.cellH + 3
+        readonly property real sobreY: root._margin + root._anclaR * root.cellH - height - 3
+        //: Debajo de lo tecleado si cabe; si no (la línea va abajo del todo), encima.
+        readonly property bool arriba: bajoY + height > root.height - 4
+        width: Math.min(root.width - 16, 560, pillRow.implicitWidth + 20)
+        height: 28
+        x: Math.max(8, Math.min(root.width - width - 8, anclaX - 10))
+        y: arriba ? sobreY
+           : (suggestBox.visible && suggestBox.abajo ? suggestBox.y + suggestBox.height + 4 : bajoY)
+        radius: theme.radius_small + 4
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+
+        Row {
+            id: pillRow
+            x: 10
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            // Macizo rojo = error (no va a funcionar); anillo gris = aviso (puede que sí).
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 8
+                height: 8
+                radius: 4
+                color: lintPill.esError ? theme.danger : "transparent"
+                border.width: lintPill.esError ? 0 : 1
+                border.color: theme.ink_dim
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, Math.min(root.width - 16, 560) - 60 - (fixBtn.visible ? fixBtn.width + 17 : 0)
+                                - (masProblemas.visible ? masProblemas.implicitWidth + 8 : 0))
+                elide: Text.ElideRight
+                text: root._problema ? root._problema.mensaje : ""
+                color: theme.ink
+                font.pixelSize: 12
+                font.family: theme.ui
+            }
+            Text {
+                id: masProblemas
+                visible: root._problemas.length > 1
+                anchors.verticalCenter: parent.verticalCenter
+                text: root._problemas.length === 2 ? "y 1 más" : "y " + (root._problemas.length - 1) + " más"
+                color: theme.ink_faint
+                font.pixelSize: 11
+                font.family: theme.ui
+            }
+            Rectangle {
+                visible: fixBtn.visible
+                anchors.verticalCenter: parent.verticalCenter
+                width: 1
+                height: 14
+                color: theme.border_strong
+            }
+            Rectangle {
+                id: fixBtn
+                visible: root._arreglable !== null
+                anchors.verticalCenter: parent.verticalCenter
+                width: fixRow.implicitWidth + 12
+                height: 22
+                radius: theme.radius_small
+                color: fixMouse.containsMouse ? theme.raised : "transparent"
+                scale: fixMouse.pressed && !theme.reducedMotion ? 0.96 : 1
+                Behavior on scale { enabled: !theme.reducedMotion; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                Row {
+                    id: fixRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root._arreglable ? (root._arreglable.etiqueta || "Arreglar") : ""
+                        color: theme.accent
+                        font.pixelSize: 12
+                        font.family: theme.ui
+                    }
+                    Tecla { anchors.verticalCenter: parent.verticalCenter; texto: "Ctrl+." }
+                }
+                MouseArea {
+                    id: fixMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: { root.arreglarLinea(); keyCatcher.forceActiveFocus(); }
+                }
+            }
+        }
+    }
+
+    // ── la ficha del error del último comando (arriba a la derecha) ─────────
+    Rectangle {
+        id: falloCard
+        visible: root._fallo !== null && root.started && !root.isProgram
+        z: 9
+        readonly property var info: root._fallo ? root._fallo.info : ({})
+        anchors.top: parent.top
+        anchors.topMargin: 10
+        anchors.right: parent.right
+        anchors.rightMargin: 20
+        // Estrecha y a la derecha: lo de la izquierda (el traceback) sigue a la vista.
+        width: Math.max(Math.min(root.width - 32, 300), Math.min(root.width * 0.55, 420))
+        height: falloCol.implicitHeight + 22
+        radius: theme.radius_small + 8
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+
+        Column {
+            id: falloCol
+            x: 12
+            y: 10
+            width: parent.width - 24
+            spacing: 7
+            Item {
+                width: parent.width
+                height: 22
+                Rectangle {
+                    id: falloPunto
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 8
+                    height: 8
+                    radius: 4
+                    color: theme.danger
+                }
+                Text {
+                    id: falloTipo
+                    anchors.left: falloPunto.right
+                    anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, parent.width - 130)
+                    elide: Text.ElideRight
+                    text: falloCard.info.tipo || ""
+                    color: theme.ink
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    font.family: theme.ui
+                }
+                Text {
+                    anchors.left: falloTipo.right
+                    anchors.leftMargin: 8
+                    anchors.right: falloCerrar.left
+                    anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    text: falloCard.info.herramienta || ""
+                    color: theme.ink_faint
+                    font.pixelSize: 12
+                    font.family: theme.ui
+                }
+                IconButton {
+                    id: falloCerrar
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitWidth: 22
+                    implicitHeight: 22
+                    iconName: "close"
+                    iconSize: 12
+                    quiet: true
+                    tip: "Cerrar (Esc)"
+                    onClicked: { root._fallo = null; keyCatcher.forceActiveFocus(); }
+                }
+            }
+            Text {
+                width: parent.width
+                visible: text !== ""
+                text: falloCard.info.mensaje || ""
+                color: theme.ink
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                font.family: root.fontFamily
+            }
+            // Dónde: como un enlace (abre el archivo en esa línea).
+            Text {
+                visible: !!falloCard.info.ruta
+                width: Math.min(implicitWidth, parent.width)
+                elide: Text.ElideMiddle
+                text: (falloCard.info.visible || falloCard.info.ruta || "")
+                      + (falloCard.info.linea ? ":" + falloCard.info.linea : "")
+                color: lugarMouse.containsMouse ? theme.accent : theme.ink_dim
+                font.underline: lugarMouse.containsMouse
+                font.pixelSize: 12
+                font.family: root.fontFamily
+                MouseArea {
+                    id: lugarMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.openPathRequested(falloCard.info.ruta, falloCard.info.linea || 0)
+                }
+            }
+            Text {
+                width: parent.width
+                visible: text !== ""
+                text: falloCard.info.explicacion || ""
+                color: theme.ink_dim
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                lineHeight: 1.15
+                font.pixelSize: 12
+                font.family: theme.ui
+            }
+            Flow {
+                width: parent.width
+                spacing: 6
+                IconButton {
+                    visible: !!falloCard.info.ruta
+                    iconName: "external"
+                    text: "Abrir en el editor"
+                    accent: true
+                    onClicked: root.openPathRequested(falloCard.info.ruta, falloCard.info.linea || 0)
+                }
+                Repeater {
+                    model: falloCard.info.parecidos || []
+                    IconButton {
+                        required property var modelData
+                        iconName: "edit"
+                        text: "Escribir «" + modelData + "»"
+                        accent: !falloCard.info.ruta && index === 0
+                        required property int index
+                        onClicked: root._escribirParecido(modelData)
+                    }
+                }
+                IconButton {
+                    iconName: "copy"
+                    text: "Copiar el error"
+                    onClicked: if (root._fallo) app.copyText(root.emu.commandOutput(root._fallo.rec, 300))
+                }
+            }
+        }
+    }
+
+    // El menú de un punto del margen: lo de ese comando.
+    ThemedMenu {
+        id: comandoMenu
+        property var rec: null
+        menuWidth: 240
+        itemHeight: 26
+        checkColumn: false
+        Action { property string hint: ""; text: "Copiar el comando"
+                 onTriggered: if (comandoMenu.rec) app.copyText(comandoMenu.rec.command) }
+        Action { property string hint: ""; text: "Copiar la salida"
+                 onTriggered: if (comandoMenu.rec) app.copyText(root.emu.commandOutput(comandoMenu.rec, 2000)) }
+        MenuLine {}
+        Action { property string hint: ""; text: "Volver a ejecutar"; enabled: root.started && !root.exited
+                 onTriggered: if (comandoMenu.rec) root._reEjecutar(comandoMenu.rec.command) }
+    }
+
     ThemedMenu {
         id: contextMenu
-        menuWidth: 240
+        menuWidth: 290
         itemHeight: 26
         checkColumn: false
         Action { property string hint: "Ctrl+C"; text: "Copiar"; enabled: root.hasSelection(); onTriggered: root.copySelection() }
         Action { property string hint: "Ctrl+V"; text: "Pegar"; onTriggered: root.paste() }
         Action { property string hint: ""; text: "Seleccionar todo"; onTriggered: root.selectAll() }
+        Action { property string hint: ""; text: "Copiar la salida del último comando"
+                 enabled: root._revision >= 0 && !root.isProgram && root.emu.commands.length > 0
+                 onTriggered: {
+                     var recs = root.emu.commands;
+                     if (recs.length) app.copyText(root.emu.commandOutput(recs[recs.length - 1], 2000));
+                 } }
         MenuLine {}
         Action { property string hint: ""; text: "Limpiar la terminal"; onTriggered: root.clear() }
         Action { property string hint: ""; text: "Reiniciar la terminal"; onTriggered: root.restart() }

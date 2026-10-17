@@ -26,6 +26,9 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QTextCursor, QTextDocument
 from PySide6.QtQml import QmlElement
 
+from . import sangria_archivo
+from . import transformar as _transformar
+
 QML_IMPORT_NAME = "chimera"
 QML_IMPORT_MAJOR_VERSION = 1
 
@@ -52,6 +55,43 @@ def sangria(texto: str) -> int | None:
 def _u16(texto: str) -> int:
     """Largo en unidades de QTextDocument (UTF-16), no en caracteres de Python."""
     return len(texto) if texto.isascii() else len(texto.encode("utf-16-le")) // 2
+
+
+def _prefijo(x: str, y: str) -> int:
+    """Cuántos caracteres iguales tienen `x` e `y` al principio (búsqueda binaria sobre trozos)."""
+    bajo, alto = 0, min(len(x), len(y))
+    while bajo < alto:
+        medio = (bajo + alto + 1) // 2
+        if x[:medio] == y[:medio]:
+            bajo = medio
+        else:
+            alto = medio - 1
+    return bajo
+
+
+def _tramo_distinto(inicio: int, x: str, y: str) -> tuple[int, int, str]:
+    """(desde, hasta, texto) para pasar de `x` (que empieza en `inicio`) a `y` cambiando sólo el
+    tramo del medio, entre lo que coincide al principio y al final."""
+    p = _prefijo(x, y)
+    s = _prefijo(x[p:][::-1], y[p:][::-1])
+    return inicio + _u16(x[:p]), inicio + _u16(x[:len(x) - s]), y[p:len(y) - s]
+
+
+def _cambios_de(base: int, viejo: str, nuevo: str) -> list[tuple[int, int, str]]:
+    """Los cambios (desde, hasta, texto) que llevan `viejo` (que empieza en `base`, en unidades
+    del documento) a `nuevo`. Con las mismas líneas, uno por cada línea que cambia y por dentro;
+    si no, un único tramo."""
+    if viejo == nuevo:
+        return []
+    lv, ln = viejo.split("\n"), nuevo.split("\n")
+    if len(lv) != len(ln):
+        return [_tramo_distinto(base, viejo, nuevo)]
+    cambios, inicio = [], base
+    for x, y in zip(lv, ln):
+        if x != y:
+            cambios.append(_tramo_distinto(inicio, x, y))
+        inicio += _u16(x) + 1
+    return cambios
 
 
 def _indice(texto: str, u16: int) -> int:
@@ -825,6 +865,81 @@ class EditorTools(QObject):
             a = b
         return {"start": a.position(), "end": b.position() + b.length() - 1}
 
+    # ── órdenes de texto: ordenar, unir, JSON, sangría… (ver `transformar.py`) ──
+    def _ambito(self, ambito: str, inicio: int, fin: int) -> tuple[int, int]:
+        """El tramo del documento que toca una orden, según su ámbito y lo elegido."""
+        tope = self._limite()
+        a, b = sorted((max(0, min(inicio, tope)), max(0, min(fin, tope))))
+        if ambito == "todo" or (a == b and ambito in ("lineas", "seleccion_o_todo")):
+            return 0, tope
+        if ambito == "seleccion_o_todo":
+            return a, b
+        if ambito == "palabra":
+            return (a, b) if a != b else (self.wordStart(a), self.wordEnd(a))
+        if ambito == "unir" and a == b:                          # esta línea y la de abajo
+            bloque = self._doc.findBlock(a)
+            siguiente = bloque.next() if bloque.isValid() else bloque
+            if not siguiente.isValid():
+                return bloque.position(), bloque.position() + bloque.length() - 1
+            return bloque.position(), siguiente.position() + siguiente.length() - 1
+        tramo = self.lineasDeTramo(a, b)
+        return tramo["start"], tramo["end"]
+
+    @Slot(str, int, int, int, result="QVariantMap")
+    @Slot(str, int, int, int, bool, result="QVariantMap")
+    def transformar(self, nombre: str, inicio: int, fin: int, ancho: int, tabs: bool = False) -> dict:
+        """Aplica una orden de `transformar.py` a lo elegido ([inicio, fin)) o, sin selección, a lo que
+        la orden pida (el archivo entero, la línea, la palabra). Un solo paso de deshacer, tocando
+        sólo lo que cambia. `{ok, cambiado, inicio, fin, mensaje}`: la selección que debe quedar
+        (-1 = no tocar el cursor) y la frase para el aviso."""
+        nada = {"ok": False, "cambiado": False, "inicio": -1, "fin": -1}
+        orden = _transformar.ORDENES.get(nombre)
+        if self._doc is None or orden is None:
+            return {**nada, "mensaje": "Esa orden no se puede hacer aquí"}
+        a, b = self._ambito(orden.ambito, inicio, fin)
+        viejo = self.texto(a, b)
+        try:
+            nuevo, mensaje = _transformar.aplicar(nombre, viejo, ancho or sangria_archivo.ANCHO_POR_DEFECTO, tabs)
+        except _transformar.Imposible as error:
+            return {**nada, "mensaje": str(error)}
+        if nuevo == viejo:
+            return {**nada, "ok": True, "mensaje": mensaje}
+        cursor = QTextCursor(self._doc)
+        cursor.beginEditBlock()
+        for desde, hasta, texto in reversed(_cambios_de(a, viejo, nuevo)):
+            cursor.setPosition(desde)
+            cursor.setPosition(hasta, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(texto)
+        cursor.endEditBlock()
+        # Qué queda elegido: lo transformado si se pidió un tramo; si fue el archivo entero, nada.
+        fin_nuevo = a + _u16(nuevo)
+        if orden.ambito == "unir":
+            elegido = (fin_nuevo, fin_nuevo)
+        elif orden.ambito == "todo" or (a == 0 and b == self._limite() and inicio == fin):
+            elegido = (-1, -1)
+        else:
+            elegido = (a, fin_nuevo)
+        return {"ok": True, "cambiado": True, "inicio": elegido[0], "fin": elegido[1], "mensaje": mensaje}
+
+    @Slot(result="QVariantMap")
+    def detectarSangria(self) -> dict:
+        """Cómo está sangrado el archivo: `{estilo, ancho}`, o `{}` si no se puede saber."""
+        if self._doc is None:
+            return {}
+        lineas, bloque = [], self._doc.begin()
+        while bloque.isValid() and len(lineas) < sangria_archivo.LIMITE_LINEAS:
+            lineas.append(bloque.text())
+            bloque = bloque.next()
+        hallado = sangria_archivo.detectar("\n".join(lineas))
+        return {"estilo": hallado[0], "ancho": hallado[1]} if hallado else {}
+
+    @Slot(str, result="QVariantMap")
+    def detectarSangriaEn(self, texto: str) -> dict:
+        """Lo mismo, sobre un texto que aún no está en el editor: al abrir hace falta saber cuánto
+        mide una tabulación ANTES de maquetar, o el archivo se maqueta dos veces."""
+        hallado = sangria_archivo.detectar(texto)
+        return {"estilo": hallado[0], "ancho": hallado[1]} if hallado else {}
+
     @Slot(str, bool, result="QVariantList")
     def posicionesDe(self, aguja: str, mayusculas: bool) -> list:
         """Dónde aparece `aguja` en el documento (posiciones del editor): buscar en el archivo."""
@@ -919,12 +1034,18 @@ class EditorTools(QObject):
         """El ancho de la línea más larga de un texto ANTES de ponerlo en el editor: con el ancho
         ya bueno se maqueta una vez (cambiarlo después re-maquetaba el archivo entero)."""
         lineas = texto.split("\n")
+        self._lineas_medidas = len(lineas)
         ancho = len(max(lineas, key=len, default="")) * cw
         for linea in lineas:
             if "\t" in linea:
                 ancho = max(ancho, self._ancho(linea, cw, parada))
         self._ancho_max = ancho
         return ancho
+
+    @Slot(result=int)
+    def lineasMedidas(self) -> int:
+        """Cuántas líneas tenía el último texto medido con `anchoDeTexto` (el archivo entero)."""
+        return getattr(self, "_lineas_medidas", 0)
 
     @Slot(bool)
     def deshacerActivo(self, activo: bool) -> None:

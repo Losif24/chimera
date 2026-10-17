@@ -379,6 +379,14 @@ class RBridge(QObject):
     def terminalCompletions(self, line: str, cwd: str, root: str, shell: str, editor_dir: str) -> list:
         return []
 
+    @Slot(str, str, str, str, result="QVariantMap")
+    def terminalProblems(self, line: str, cwd: str, root: str, shell: str) -> dict:
+        return {"problemas": [], "tokens": []}
+
+    @Slot(str, str, str, str, result="QVariantMap")
+    def terminalErrorDe(self, text: str, cwd: str, command: str, shell: str) -> dict:
+        return {}
+
     @Slot(str, str)
     def recordTerminalDir(self, root: str, folder: str) -> None:
         pass

@@ -44,13 +44,20 @@ Popup {
 
     Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
 
+    //: Con animaciones reducidas, sólo el fundido (sin crecer) y de golpe: las duraciones son las del tema.
     enter: Transition {
         ParallelAnimation {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120; easing.type: Easing.OutCubic }
-            NumberAnimation { property: "scale"; from: 0.98; to: 1; duration: 140; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.fast; easing.type: Easing.OutCubic }
+            NumberAnimation {
+                property: "scale"
+                from: theme.reducedMotion === true ? 1 : 0.98
+                to: 1
+                duration: theme.fast
+                easing.type: Easing.OutCubic
+            }
         }
     }
-    exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 90 } }
+    exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: theme.fast } }
 
     background: Rectangle {
         radius: 10

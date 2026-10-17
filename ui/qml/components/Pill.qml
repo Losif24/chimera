@@ -26,12 +26,27 @@ Rectangle {
     color: solid ? (mouse.containsMouse ? Qt.darker(theme.accent, 1.1) : theme.accent)
          : checked ? theme.accent_soft
          : mouse.containsMouse ? theme.raised : "transparent"
-    border.width: 1
-    border.color: checked ? theme.accent
+    //: Con el foco del teclado, un marco de 2 px (sólo se llega con Tab: el ratón no da foco aquí).
+    border.width: pill.activeFocus ? 2 : 1
+    border.color: pill.activeFocus ? (pill.solid ? theme.ink_inverse : theme.ink)
+                : checked ? theme.accent
                           : (mouse.containsMouse ? theme.border_strong : theme.border)
 
     Behavior on color { ColorAnimation { duration: theme.fast } }
     Behavior on border.color { ColorAnimation { duration: theme.fast } }
+
+    //: Se alcanza con Tab y se activa con Espacio o Intro, igual que con el clic; el doble clic
+    //: (`activated`) sigue siendo sólo del ratón.
+    activeFocusOnTab: true
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: pill.label !== "" ? pill.label : pill.tip
+    Accessible.checkable: true
+    Accessible.checked: pill.checked
+    Accessible.onToggleAction: pill.toggled()
+    Accessible.onPressAction: pill.toggled()
+    Keys.onSpacePressed: pill.toggled()
+    Keys.onReturnPressed: pill.toggled()
+    Keys.onEnterPressed: pill.toggled()
 
     Row {
         id: row

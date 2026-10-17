@@ -2210,6 +2210,8 @@ def panorama_y_xampp() -> None:
     check("todas las tablas en el mapa, con sus cifras", js(v, f"{item}.tablas.length") == 6
           and _texto_visible(v, "6 tablas") is not None and _texto_visible(v, "2 relaciones") is not None)
     # Dentro de la pestaña: el árbol de la izquierda también dice «criterios_alta_medica».
+    # El mapa se reparte tras un temporizador: con la máquina cargada, el nombre aún no se ve.
+    esperar(3000, lambda: _texto_visible(v, "criterios_alta_medica", item) is not None)
     check("clic en una tabla del mapa", _clic(v, "criterios_alta_medica", item))
     check("se elige, se encienden sus relacionadas y sale su ficha",
           js(v, f"{item}.elegida") == "criterios_alta_medica" and js(v, f"!!{item}._resalte['jugadores']") is True
@@ -2997,7 +2999,156 @@ def arbol_vivo_y_papelera() -> None:
     v.cerrar()
 
 
+def pie_y_formato() -> None:
+    """El pie de CODE y lo que cambia desde él: codificación (al abrir y al guardar), saltos de línea,
+    sangría (detectada y elegida), las órdenes de texto con un solo deshacer y las reglas de guardado
+    del `.editorconfig`, que sólo valen al guardar a mano."""
+    carpeta = registry.HOME / "pie"
+    carpeta.mkdir(parents=True)
+    archivos = {
+        "espacios.py": b"def a():\n    return 1\n",
+        "tabs.py": b"def a():\n\treturn 1\n\nclass B:\n\tdef m(self):\n\t\treturn 2\n",
+        "ansi.txt": "café con leche\n".encode("cp1252"),
+        "unicode.txt": "hola ñandú\n".encode("utf-16"),
+        "dos.txt": b"uno\r\ndos\r\n",
+        "desorden.txt": b"pera\nmanzana\nbanana\nmanzana\n",
+        "palabras.txt": b"foo bar foo baz foo\n",
+        "reglas.cfg": b"a = 1   \nb = 2",
+        "suelto.cfg": b"x = 1   ",
+        ".editorconfig": b"[*.cfg]\nindent_style = tab\nindent_size = 8\ntrim_trailing_whitespace = true\n"
+                        b"insert_final_newline = true\n",
+    }
+    for nombre, crudo in archivos.items():
+        (carpeta / nombre).write_bytes(crudo)
+    ruta = carpeta.as_posix()
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": ruta}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    v.root.resize(1500, 900)                      # con menos de 1040 px el pie es compacto: sin estos botones
+    esperar(400)
+    check("el pie cabe entero", js(v, "codeEditor._pieCompacto") is False, js(v, "codeEditor.width"))
+
+    def abrir(nombre: str) -> None:
+        js(v, f"codeEditor.openFile('{ruta}/{nombre}')")
+        esperar(2000, lambda: str(js(v, "codeEditor.path")).endswith(nombre)
+                and js(v, "codeEditor._activePane() !== null && !codeEditor._activePane().cargando") is True)
+        esperar(150)
+
+    def formato() -> str:
+        return str(js(v, "[codeEditor.encoding, codeEditor.newline, codeEditor.sangria].join('|')"))
+
+    def texto() -> str:
+        return str(js(v, "codeEditor._activePane().text"))
+
+    def en_disco(nombre: str) -> bytes:
+        return (carpeta / nombre).read_bytes()
+
+    abrir("espacios.py")
+    check("un archivo corriente: UTF-8, LF y cuatro espacios", formato() == "UTF-8|LF|Espacios: 4", formato())
+    check("los cuatro datos del pie son botones",
+          all(_texto_visible(v, t) is not None for t in ("Espacios: 4", "UTF-8", "LF")))
+    abrir("tabs.py")
+    check("la sangría con tabulaciones se detecta sola",
+          formato() == "UTF-8|LF|Tabulaciones: 4" and js(v, "codeEditor._activePane().indentOrigin") == "detectada",
+          formato())
+    abrir("ansi.txt")
+    check("un archivo «ANSI» se abre con sus tildes y el pie dice Windows 1252",
+          formato().startswith("Windows 1252|") and texto() == "café con leche\n", (formato(), texto()))
+    js(v, "codeEditor._activePane().reabrirConCodificacion('DOS 850')")
+    esperar(300)
+    check("«Reabrir con codificación» lo lee como se pide", formato().startswith("DOS 850|") and texto() == "cafÚ con leche\n",
+          (formato(), texto()))
+    abrir("unicode.txt")
+    check("el «Unicode» del Bloc de notas se abre como UTF-16 LE",
+          formato().startswith("UTF-16 LE|") and texto() == "hola ñandú\n", (formato(), texto()))
+    abrir("dos.txt")
+    check("los saltos de línea de Windows se enseñan: CRLF", formato() == "UTF-8|CRLF|Espacios: 4", formato())
+
+    # La sangría: un clic en el botón abre su menú; elegir cambia lo que mete Tab, no el texto.
+    check("pulsar la sangría abre su menú", _clic(v, "Espacios: 4")
+          and _texto_visible(v, "Lo que escribe la tecla Tab") is not None)
+    _clic(v, "Tabulaciones: 8")
+    esperar(300)
+    check("elegir «Tabulaciones: 8» lo cambia, sin tocar el texto",
+          formato() == "UTF-8|CRLF|Tabulaciones: 8" and js(v, "codeEditor._activePane().indentOrigin") == "elegida"
+          and js(v, "codeEditor.dirty") is False, formato())
+
+    # Los saltos de línea: el menú del pie y el archivo guardado.
+    check("pulsar los saltos de línea abre su menú", _clic(v, "CRLF")
+          and _texto_visible(v, "Saltos de línea al guardar") is not None)
+    _clic(v, "LF  ·  Linux y macOS")
+    esperar(300)
+    check("elegir LF cambia el pie y deja el archivo sin guardar",
+          formato().startswith("UTF-8|LF|") and js(v, "codeEditor.dirty") is True, formato())
+    js(v, "codeEditor.save()")
+    esperar(400)
+    check("guardar escribe los saltos elegidos", en_disco("dos.txt") == b"uno\ndos\n", en_disco("dos.txt"))
+
+    # La codificación al guardar, desde el menú del pie.
+    check("pulsar la codificación abre su menú", _clic(v, "UTF-8")
+          and _texto_visible(v, "Guardar con codificación") is not None)
+    _clic(v, "Guardar con codificación")
+    esperar(300)
+    _clic(v, "UTF-16 LE")
+    esperar(300)
+    check("elegir UTF-16 LE cambia el pie y deja el archivo sin guardar",
+          formato().startswith("UTF-16 LE|") and js(v, "codeEditor.dirty") is True, formato())
+    js(v, "codeEditor.save()")
+    esperar(400)
+    check("guardar lo escribe en UTF-16 LE, con su marca",
+          en_disco("dos.txt") == b"\xff\xfe" + "uno\ndos\n".encode("utf-16-le"), en_disco("dos.txt")[:12])
+
+    # Las órdenes de texto: cada una, un solo paso de deshacer.
+    abrir("desorden.txt")
+    js(v, "codeEditor.orden('texto.ordenarAsc')")
+    esperar(200)
+    check("ordenar las líneas (A → Z)", texto() == "banana\nmanzana\nmanzana\npera\n", texto())
+    js(v, "codeEditor.orden('texto.quitarRepetidas')")
+    esperar(200)
+    check("quitar las líneas repetidas", texto() == "banana\nmanzana\npera\n", texto())
+    js(v, "codeEditor._activePane().undo()")
+    esperar(200)
+    check("deshacer devuelve la orden de un solo paso", texto() == "banana\nmanzana\nmanzana\npera\n", texto())
+    js(v, "codeEditor._activePane().irA(2, 3)")
+    esperar(150)
+    js(v, "codeEditor.orden('texto.mayusculas')")
+    esperar(200)
+    check("pasar a MAYÚSCULAS sin nada elegido toca la palabra del cursor",
+          texto() == "banana\nMANZANA\nmanzana\npera\n", texto())
+
+    # Ir a la llave pareja y sumar cursores en la siguiente aparición.
+    abrir("espacios.py")
+    js(v, "codeEditor._activePane().irA(1, 6)")           # junto al «(» de «def a():»
+    esperar(150)
+    js(v, "codeEditor.orden('codigo.parejaLlave')")
+    esperar(200)
+    check("ir a la llave pareja salta al «)»", js(v, "codeEditor._activePane().currentColumn") == 8,
+          js(v, "codeEditor._activePane().currentColumn"))
+    abrir("palabras.txt")
+    js(v, "codeEditor._activePane().irA(1, 2)")
+    esperar(150)
+    for _ in range(3):
+        js(v, "codeEditor.orden('cursor.siguiente')")
+        esperar(150)
+    check("Ctrl+Alt+D: elige la palabra y suma un cursor por aparición",
+          js(v, "codeEditor._activePane().extraCursors.length") == 2, js(v, "codeEditor._activePane().extraCursors.length"))
+
+    # Las reglas de guardado del .editorconfig: a mano sí, en segundo plano no.
+    abrir("reglas.cfg")
+    check("el .editorconfig fija la sangría del archivo",
+          formato().endswith("Tabulaciones: 8") and js(v, "codeEditor._activePane().indentOrigin") == "proyecto", formato())
+    js(v, "codeEditor.save()")
+    esperar(400)
+    check("guardar a mano quita los espacios sobrantes y pone el salto final",
+          en_disco("reglas.cfg") == b"a = 1\nb = 2\n", en_disco("reglas.cfg"))
+    abrir("suelto.cfg")
+    js(v, "codeEditor._activePane().escribir('', false)")
+    check("el guardado de fondo no toca el texto", en_disco("suelto.cfg") == b"x = 1   ", en_disco("suelto.cfg"))
+    v.cerrar()
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
+              "pie": pie_y_formato,
               "r": chimera_r,
               "tareas": compilar_y_ejecutar,
               "editor": editor_avanzado, "ejecutar": ejecutar_python, "dividir": editor_dividido,

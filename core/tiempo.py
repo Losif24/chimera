@@ -291,9 +291,10 @@ def guardadas(cache: Path, version: str) -> list[Foto]:
 
 
 def historia(root: Path, n: int, cache: Path, version: str,
-             log: Log = lambda _m: None) -> list[Foto]:
+             log: Log = lambda _m: None, parcial: Callable[[list[Foto]], None] | None = None) -> list[Foto]:
     """Una foto por commit elegido.  Cada foto se guarda (`cache`/<sha>.json) con la versión que
-    la hizo: un commit no cambia, así que volver a pedir la historia sólo indexa los nuevos."""
+    la hizo: un commit no cambia, así que volver a pedir la historia sólo indexa los nuevos.
+    `parcial` recibe las fotos hechas hasta ahora tras cada una, para dibujar mientras se calcula."""
     cache.mkdir(parents=True, exist_ok=True)
     fotos: list[Foto] = []
     elegidos = muestras(root, n)
@@ -303,6 +304,8 @@ def historia(root: Path, n: int, cache: Path, version: str,
             datos = json.loads(guardada.read_text(encoding="utf-8"))
             if datos.pop("version", "") == version:
                 fotos.append(Foto(**datos))
+                if parcial:
+                    parcial(list(fotos))
                 continue
         except (OSError, ValueError, TypeError):
             pass
@@ -312,4 +315,6 @@ def historia(root: Path, n: int, cache: Path, version: str,
         guardada.write_text(json.dumps({"version": version, **asdict(hecha)}, ensure_ascii=False),
                             encoding="utf-8")
         fotos.append(hecha)
+        if parcial:
+            parcial(list(fotos))
     return fotos

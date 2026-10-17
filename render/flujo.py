@@ -179,6 +179,13 @@ def diagrama_flujo(view: ProjectView, painter: ColorScheme, size: tuple[float, f
         zoom = min(size[0] / (ancho - izquierda + LEYENDA_AIRE + LEYENDA_W),
                    size[1] / (alto + HEAD + 200.0))
         k = min(4.0, max(1.0, 1.0 / max(zoom, 1e-4)))
+    # Entero, un flujo de cientos de pasos es una tira ilegible: se abre por la entrada y sus primeras filas.
+    primeras = filas[:10]
+    x_ini = min(x_calle[str(pasos[c].archivo)] for c in primeras)
+    x_fin = max(x_calle[str(pasos[c].archivo)] for c in primeras) + LANE_W
+    y_fin = ys[len(primeras) - 1] + STEP_H
+    scene.__dict__["_inicio"] = (min(x_ini, 0.0) + izquierda, -HEAD - 14.0,
+                                 x_fin - min(x_ini, 0.0) - izquierda, y_fin + HEAD + 14.0)
     entrada_paso = pasos[filas[0]]
     _title(scene, f"Flujo desde {getattr(entrada_paso, 'simbolo', '') or filas[0]}",
            f"{len(filas)} paso{'s' if len(filas) != 1 else ''} en {len(calles)} "

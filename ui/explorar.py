@@ -111,6 +111,8 @@ class Explorador(QObject):
     simbolosDelTextoListos = Signal(int, str, "QVariantList")
     #: (pedido, terminal, línea, sugerencias de `terminal_complete.completar`)
     terminalCompletada = Signal(int, str, str, "QVariantList")
+    #: (pedido, terminal, línea, {problemas, tokens} de `terminal_revisar.revisar`), tras la anterior
+    terminalRevisada = Signal(int, str, str, "QVariantMap")
     _hecho = Signal(int)
     _avance = Signal()
 
@@ -237,6 +239,8 @@ class Explorador(QObject):
             return
         if tipo == "terminal":
             self.terminalCompletada.emit(numero, datos.get("ruta", ""), datos.get("linea", ""), datos.get("lista", []))
+            self.terminalRevisada.emit(numero, datos.get("ruta", ""), datos.get("linea", ""),
+                                       datos.get("revision") or {"problemas": [], "tokens": []})
             return
         self._estado = "listo"
         self._progreso = ""

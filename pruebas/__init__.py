@@ -29,3 +29,6 @@ import sys
 # avisa «QFontDatabase: Cannot find font directory». Las de Windows sirven igual.
 if sys.platform == "win32":
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+# El autocompletado de la terminal pregunta al perfil de la shell qué comandos hay: eso abre
+# una shell de verdad. Las pruebas usan los catálogos fijos (ver `terminal_comandos.SONDEAR`).
+os.environ.setdefault("CHIMERA_SIN_SONDEO", "1")

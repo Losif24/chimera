@@ -15,14 +15,17 @@ Menu {
     //: menú en concreto —"Copiar el flujo de dependencias" pide más sitio
     //: que "Renombrar símbolo…"—, así que se deja elegir en vez de fijarlo.
     property int menuWidth: 230
-    property int itemHeight: 30
+    property int itemHeight: 24
     //: Sitio a la izquierda para la marca de los interruptores (`checkable`),
     //: para que todas las entradas del menú empiecen a la misma altura.
     property bool checkColumn: false
 
-    topPadding: 4
-    bottomPadding: 4
+    topPadding: 3
+    bottomPadding: 3
     overlap: 4
+
+    //: Sólo aparece con un fundido corto de opacidad (sin moverse); al cerrarse, de golpe.
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.fast } }
 
     background: Rectangle {
         implicitWidth: root.menuWidth

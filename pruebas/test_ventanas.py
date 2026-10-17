@@ -84,6 +84,9 @@ class Ventanas(unittest.TestCase):
     def test_paleta_archivos_ordenes_simbolos_lineas_y_proyecto(self):
         self._revisar(escenario("paleta"))
 
+    def test_pie_codificacion_saltos_sangria_y_ordenes_de_texto(self):
+        self._revisar(escenario("pie"))
+
     def test_ficha_al_pasar_el_raton_y_ctrl_clic(self):
         self._revisar(escenario("ficha"))
 

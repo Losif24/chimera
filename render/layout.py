@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from ..core.analysis import ProjectView
 from ..core.model import FolderNode
+from .legibilidad import extra_px
 from .scene import (Emphasis, Frame, Label, Link, Node, NodeShape, Scene,
                     files_text, text_width)
 from .theme import THEME, ROLE_COLORS, categorical_palette
@@ -66,6 +67,9 @@ HACES_MAX = 220
 HACES_ATRAS_MAX = 40
 #: Hasta cuántas carpetas se dibuja el tronco del arranque a cada una.
 TRONCOS_MAX = 40
+#: El fondo de cada carpeta (y su aire) sólo hasta este número de carpetas: con cientos es ruido.
+FONDOS_MAX = 120
+FONDO_PAD = 12.0
 #: Cuántas carpetas, como mucho, llevan el rótulo en claro (las más pobladas).
 PRINCIPALES = 12
 
@@ -121,6 +125,12 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
             scene.labels.append(Label(
                 text=VACIA_PISTA, x=cx, y=cy, color=THEME.palette.ink_faint,
                 size=THEME.typography.tiny, align="center", max_width=width - 12, grow=True))
+        elif len(blocks) <= FONDOS_MAX:
+            # Un fondo suave por carpeta: se ve dónde acaba una y empieza otra sin leer el rótulo.
+            scene.frames.append(Frame(
+                x=left - FONDO_PAD, y=top - FONDO_PAD, width=width + 2 * FONDO_PAD,
+                height=height + 2 * FONDO_PAD, color=THEME.palette.ink_faint if painter.by_role else colour,
+                label=name, fill=0.11, borde=False))
         # El título se aleja del centro: arriba en la mitad de arriba, abajo en la de abajo.
         label_y = top - 30 if cy < 0 else top + height + 30
         scene.labels.append(_titulo_carpeta(name, cx, label_y, colour, painter, width, not members,
@@ -272,10 +282,13 @@ def _titulo_carpeta(name: str, x: float, y: float, colour: str, painter: ColorSc
 
     En mayúsculas, en negrita y de un color por carpeta, cien rótulos gritaban a la vez. El color
     del grupo queda en un cuadradito, y sólo si las tarjetas lo llevan (sin «colorear por papel»)."""
-    return Label(text=name or "(raíz)", x=x, y=y, color=THEME.palette.ink if principal else THEME.palette.ink_dim,
+    # Más archivos, más letra y más contraste: desde lejos se distingue la carpeta grande de la pequeña.
+    miembros = prioridad - 1000 if prioridad >= 1000 else prioridad
+    return Label(text=name or "(raíz)", x=x, y=y, color=THEME.palette.ink if principal or miembros >= 4 else THEME.palette.ink_dim,
                  size=THEME.typography.body if principal else THEME.typography.small,
                  align="center", max_width=ancho, grow=crece,
-                 pantalla=True, prioridad=prioridad, marca="" if painter.by_role else colour)
+                 pantalla=True, prioridad=prioridad, marca="" if painter.by_role else colour,
+                 extra_px=extra_px(miembros))
 
 
 def _tinta_por_cantidad(n: int) -> str:

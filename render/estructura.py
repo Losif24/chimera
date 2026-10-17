@@ -43,9 +43,16 @@ _TOPES = (4, 6, 8, 12, 16, 24, 36, 60)
 #: Sin lienzo (copiar o guardar): el reparto que mejor llena una página apaisada, para que al pegarlo
 #: en Word, Docs o Notion, encajado al ancho, la letra salga lo más grande posible.
 PAGINA = (1600.0, 1000.0)
-#: La leyenda de papeles: el ancho de cada entrada y su paso.
+#: La leyenda de la imagen (sin lienzo): el ancho de cada entrada y su paso, en unidades de escena.
 PAPEL_W = 120.0
 PAPEL_PASO = 140.0
+#: La leyenda de papeles en el lienzo, en píxeles de pantalla: lo que ocupa cada entrada y lo que sube sobre el árbol.
+LEYENDA_PX = 92.0
+LEYENDA_BAJO = 28.0
+#: Lo que separa dos renglones de la cabecera: la altura de la letra más el aire que exige el pintor.
+RENGLON_PX = 25.0
+#: Lo que la cabecera (título, cifras, pista y hasta dos filas de leyenda) quita al alto del lienzo.
+CABECERA_PX = 180.0
 
 _ORDEN_PAPEL = {papel: i for i, papel in enumerate(ROLE_ORDER)}
 
@@ -91,33 +98,75 @@ def estructura(view: ProjectView, painter: ColorScheme, size: tuple[float, float
 
     arbol = _arbol(raiz, view)
     tope, zoom, aspecto = _plan(arbol, size)
-    k = min(4.0, max(1.0, 1.0 / zoom))
     _medir(arbol, tope, aspecto)
     entrada = view.entry
-    # El nudo arriba a la izquierda, con su primera hija a su altura; la leyenda encima no lo roza.
+    # El nudo arriba a la izquierda, con su primera hija a su altura; la cabecera encima no lo roza.
     y0 = HUB_R + 10.0 - arbol.ancla
     scene.hub = Node(
         path="", label=view.name, x=0.0, y=y0 + arbol.ancla, color=THEME.palette.accent,
         shape=NodeShape.HUB, radius=HUB_R, lang=entrada.lang if entrada else "",
         detail=f"{files_text(raiz.total_files)} · {raiz.total_lines} líneas")
     _poner(scene, view, painter, arbol, -HUB_R, y0, "")
+    (_cabecera if size is not None else _cabecera_hoja)(scene, view, raiz, zoom)
+    return scene.index()
 
-    # Arriba: qué color es cada papel (sólo los que hay) y el título.
+
+def _cabecera_hoja(scene: Scene, view: ProjectView, raiz: FolderNode, zoom: float) -> None:
+    """La cabecera de la imagen que se copia o guarda: rótulos de escena (la imagen se hace a su
+    tamaño, no hay zoom de pantalla que los mantenga)."""
     presentes = [r for r in ROLE_ORDER if raiz.roles.get(r)]
-    fila = -30.0 * k
+    fila = -30.0
     for i, papel in enumerate(presentes):
         scene.labels.append(Label(
-            text=f"{papel.value} · {raiz.roles[papel]}", x=i * PAPEL_PASO * k, y=fila,
-            color=THEME.palette.ink_dim, size=THEME.typography.small, max_width=PAPEL_W * k,
-            max_size=12.0 * k, marca=ROLE_COLORS.get(papel, THEME.palette.ink_faint)))
+            text=f"{papel.value} · {raiz.roles[papel]}", x=i * PAPEL_PASO, y=fila,
+            color=THEME.palette.ink_dim, size=THEME.typography.small, max_width=PAPEL_W,
+            max_size=12.0, marca=ROLE_COLORS.get(papel, THEME.palette.ink_faint)))
     carpetas = sum(1 for n in raiz.walk() if n.path)
     _title(scene, f"Estructura de {view.name}",
            f"{carpetas} carpeta{'s' if carpetas != 1 else ''} · {files_text(raiz.total_files)} · "
            f"{raiz.total_lines} líneas",
            "de izquierda a derecha: la raíz, sus carpetas y los archivos de cada una; "
            "el color dice el papel de cada archivo",
-           bottom=fila - 44.0 * k, k=k, x=max(n.x for n in scene.nodes) / 2 if scene.nodes else 0.0)
-    return scene.index()
+           bottom=fila - 44.0, x=max(n.x for n in scene.nodes) / 2 if scene.nodes else 0.0)
+
+
+def _cabecera(scene: Scene, view: ProjectView, raiz: FolderNode, zoom: float) -> None:
+    """Título, cifras, pista y leyenda de papeles encima del árbol, a tamaño de pantalla: se leen
+    al encajar entero (a zoom 0,1 una letra de escena no se vería) y al acercarse siguen igual.
+
+    Las medidas van en píxeles y se pasan a unidades con el zoom del encaje; la leyenda se reparte
+    en las filas que caben en el ancho del dibujo."""
+    u = 1.0 / max(zoom, 0.02)
+    izquierda = -HUB_R
+    ancho = max(n.x + n.width / 2 for n in scene.nodes) - izquierda
+    centro = izquierda + ancho / 2
+    presentes = [r for r in ROLE_ORDER if raiz.roles.get(r)]
+    por_fila = max(1, min(len(presentes), int(ancho * zoom // LEYENDA_PX)))
+    filas = math.ceil(len(presentes) / por_fila) if presentes else 0
+    celda = ancho / por_fila
+    letra = max(12, round(12.0 * u))                       # a pantalla: 11-16 px, lo decide el pintor
+    y = -LEYENDA_BAJO * u
+    for fila in range(filas - 1, -1, -1):
+        for col, papel in enumerate(presentes[fila * por_fila:(fila + 1) * por_fila]):
+            scene.labels.append(Label(
+                text=f"{papel.value} · {raiz.roles[papel]}", x=izquierda + (col + 0.5) * celda, y=y,
+                color=THEME.palette.ink_dim, size=letra, max_size=letra * 4, align="center",
+                max_width=celda, grow=True, pantalla=True, prioridad=2000.0 - fila * 10 - col,
+                marca=ROLE_COLORS.get(papel, THEME.palette.ink_faint)))
+        y -= RENGLON_PX * u
+    carpetas = sum(1 for n in raiz.walk() if n.path)
+    lineas = (
+        ("raíz → carpetas → archivos · el color es el papel", THEME.palette.ink_faint, False, 2500.0, False),
+        (f"{carpetas} carpeta{'s' if carpetas != 1 else ''} · {files_text(raiz.total_files)} · "
+         f"{raiz.total_lines} líneas", THEME.palette.ink_dim, False, 2900.0, True),
+        (f"Estructura de {view.name}", THEME.palette.ink, True, 3000.0, True))
+    y -= 8.0 * u
+    for texto, color, negrita, prioridad, crece in lineas:
+        scene.labels.append(Label(
+            text=texto, x=centro, y=y, color=color, size=letra * (2 if negrita else 1),
+            max_size=letra * 8, bold=negrita, align="center", max_width=ancho, grow=crece,
+            pantalla=True, prioridad=prioridad))
+        y -= (RENGLON_PX + 8.0 if negrita else RENGLON_PX) * u
 
 
 # ── el árbol que se dibuja ───────────────────────────────────────────────────
@@ -241,7 +290,7 @@ def _plan(arbol: _Caja, size: tuple[float, float] | None) -> tuple[int, float, f
     mejor = (FILAS, -1.0)
     for tope in _TOPES:
         _medir(arbol, tope, aspecto)
-        zoom = min(size[0] / max(1.0, arbol.W), size[1] / (arbol.H + 160.0))
+        zoom = min(size[0] / max(1.0, arbol.W), max(size[1] - CABECERA_PX, 40.0) / max(1.0, arbol.H))
         if zoom > mejor[1] * 1.02:
             mejor = (tope, zoom)
     return mejor[0], mejor[1], aspecto

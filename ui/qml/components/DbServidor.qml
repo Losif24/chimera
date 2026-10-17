@@ -68,7 +68,6 @@ Flickable {
         onActivated: { panel.recargar(); servidor.refrescar(); }
     }
 
-    function _numero(n) { return Number(n).toLocaleString(Qt.locale("es_CO"), "f", 0); }
     //: «2026-09-25T18:40:12» → «25/09 18:40».
     function _fecha(iso) {
         var m = /^(\d+)-(\d+)-(\d+)T(\d+):(\d+)/.exec(iso || "");
@@ -176,26 +175,6 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ThinScrollBar {}
 
-    component Pastilla: Rectangle {
-        property string texto: ""
-        property bool lleno: false
-        implicitWidth: pastillaTexto.implicitWidth + 18
-        implicitHeight: 22
-        radius: 11
-        color: lleno ? theme.accent : "transparent"
-        border.width: lleno ? 0 : 1
-        border.color: theme.border_strong
-        Text {
-            id: pastillaTexto
-            anchors.centerIn: parent
-            text: parent.texto
-            color: parent.lleno ? theme.ink_inverse : theme.ink_dim
-            font.pixelSize: theme.tiny
-            font.family: theme.ui
-            font.weight: Font.DemiBold
-            font.letterSpacing: parent.lleno ? 1 : 0
-        }
-    }
     component Parrafo: Text {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
@@ -312,13 +291,13 @@ Flickable {
             Layout.fillWidth: true
             visible: panel.estado.creado
             spacing: 8
-            Pastilla { lleno: panel.estado.enMarcha; texto: panel.estado.enMarcha ? "EN MARCHA" : "APAGADO" }
-            Pastilla {
+            DbPastilla { lleno: panel.estado.enMarcha; texto: panel.estado.enMarcha ? "EN MARCHA" : "APAGADO" }
+            DbPastilla {
                 readonly property int n: (panel.estado.bases || []).length
                 texto: n + (n === 1 ? " base" : " bases")
             }
-            Pastilla { texto: "sólo este equipo (" + panel.estado.host + ")" }
-            Pastilla { texto: "no usa XAMPP" }
+            DbPastilla { texto: "sólo este equipo (" + panel.estado.host + ")" }
+            DbPastilla { texto: "no usa XAMPP" }
         }
 
         // ── lo que está haciendo ──
@@ -707,7 +686,7 @@ Flickable {
                                 font.family: theme.mono
                             }
                             Item { Layout.fillWidth: true }
-                            Pastilla { visible: filaXampp.yaEsta; texto: "YA EN CHIMERA" }
+                            DbPastilla { visible: filaXampp.yaEsta; texto: "YA EN CHIMERA" }
                         }
                     }
                 }
@@ -776,7 +755,7 @@ Flickable {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 12
-                            Pastilla {
+                            DbPastilla {
                                 Layout.preferredWidth: 96
                                 lleno: !resultado.modelData.ok && !resultado.modelData.omitida
                                 texto: resultado.modelData.ok ? (resultado.modelData.avisos.length ? "CON AVISOS" : "IMPORTADA")

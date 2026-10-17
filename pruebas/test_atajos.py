@@ -40,6 +40,18 @@ class Atajos(unittest.TestCase):
         self.assertEqual(vigentes["vista.arbol"], ["Ctrl+B"])
         self.assertEqual([accion for accion, secuencias in vigentes.items() if "Ctrl+B" in secuencias], ["vista.arbol"])
 
+    def test_ninguna_combinacion_de_fabrica_esta_en_dos_acciones(self):
+        dueno = {}
+        for accion, (_grupo, _texto, secuencias) in atajos.FABRICA.items():
+            for secuencia in secuencias:
+                self.assertNotIn(secuencia, dueno, f"{secuencia}: {accion} y {dueno.get(secuencia)}")
+                dueno[secuencia] = accion
+
+    def test_la_llave_pareja_y_la_siguiente_aparicion(self):
+        vigentes = atajos.vigentes()
+        self.assertEqual(vigentes["codigo.parejaLlave"], ["Ctrl+Shift+\\"])
+        self.assertEqual(vigentes["cursor.siguiente"], ["Ctrl+Alt+D"])
+
     def test_normalizar(self):
         self.assertEqual(atajos.normalizar(" ctrl+shift+ñ "), "Ctrl+Shift+Ñ")
         self.assertEqual(atajos.normalizar("ctrl+k, ctrl+o"), "Ctrl+K, Ctrl+O")

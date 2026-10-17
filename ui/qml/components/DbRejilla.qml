@@ -20,6 +20,10 @@ Item {
     readonly property int filaActual: seleccion.currentIndex.valid ? seleccion.currentIndex.row : -1
     readonly property int columnaActual: seleccion.currentIndex.valid ? seleccion.currentIndex.column : -1
     readonly property bool conTeclado: tabla.activeFocus
+    //: La fila bajo el ratón: se aclara entera, como en una hoja de cálculo.
+    property int filaEncima: -1
+    //: Tinta con transparencia: rayado y fila bajo el ratón, sin añadir colores.
+    function _velo(a) { return Qt.rgba(theme.ink.r, theme.ink.g, theme.ink.b, a); }
 
     signal aviso(string texto)
 
@@ -27,7 +31,10 @@ Item {
 
     function _ancho(columna) {
         if (!rejilla.modelo) return 100;
-        return Math.min(420, Math.max(72, letra.advanceWidth * rejilla.modelo.ancho(columna) + 26));
+        // La línea del tipo («clave  int(11)») también tiene que caber, no sólo el nombre.
+        var info = rejilla.modelo.columna(columna);
+        var tipo = (info.tipo || "").length + (info.clave ? 8 : 0);
+        return Math.min(420, Math.max(72, letra.advanceWidth * Math.max(rejilla.modelo.ancho(columna), tipo) + 30));
     }
 
     //: Filas y columnas elegidas (o la celda actual): el rectángulo que las abarca.
@@ -90,6 +97,32 @@ Item {
         function onModelReset() { rejilla._ancla = null; }
     }
 
+    // La franja de títulos sigue hasta el borde aunque las columnas acaben antes.
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: cabecera.height
+        color: theme.surface
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border_strong }
+    }
+    Rectangle {
+        anchors.left: parent.left
+        anchors.top: parent.top
+        width: margen.width
+        height: cabecera.height
+        color: theme.surface
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border_strong }
+        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border_strong }
+        Text {
+            anchors.centerIn: parent
+            text: "#"
+            color: theme.ink_faint
+            font.pixelSize: theme.tiny
+            font.family: theme.mono
+        }
+    }
+
     HorizontalHeaderView {
         id: cabecera
         anchors.left: tabla.left
@@ -111,16 +144,20 @@ Item {
                 return rejilla.modelo.columna(titulo.column);
             }
             implicitHeight: theme.db_cabecera || 38
+            readonly property bool actual: titulo.column === rejilla.columnaActual
             color: tituloToque.hovered && !!rejilla.modelo && !rejilla.modelo.esConsulta ? theme.raised : theme.surface
+            Behavior on color { ColorAnimation { duration: theme.fast } }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border_strong }
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border }
+            // La columna de la celda actual: raya de tinta abajo.
+            Rectangle { visible: titulo.actual; anchors.bottom: parent.bottom; width: parent.width; height: 2; color: theme.ink }
             Column {
                 anchors.left: parent.left
-                anchors.leftMargin: 8
+                anchors.leftMargin: 10
                 anchors.right: flecha.left
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 1
+                spacing: 2
                 Text {
                     width: parent.width
                     text: titulo.display
@@ -128,16 +165,39 @@ Item {
                     color: theme.ink
                     font.pixelSize: theme.small
                     font.family: theme.ui
-                    font.weight: titulo.info.clave ? Font.Bold : Font.DemiBold
+                    font.weight: titulo.info.clave || titulo.actual ? Font.Bold : Font.DemiBold
                 }
-                Text {
+                // La clave, en etiqueta invertida; detrás, el tipo tal cual lo da la base.
+                Row {
                     width: parent.width
-                    visible: text !== ""
-                    text: (titulo.info.clave ? "clave · " : "") + (titulo.info.tipo || "").toLowerCase()
-                    elide: Text.ElideRight
-                    color: theme.ink_faint
-                    font.pixelSize: theme.tiny
-                    font.family: theme.mono
+                    spacing: 5
+                    visible: tipoTexto.text !== "" || !!titulo.info.clave
+                    Rectangle {
+                        visible: !!titulo.info.clave
+                        width: claveTexto.implicitWidth + 8
+                        height: claveTexto.implicitHeight + 1
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: 3
+                        color: theme.ink
+                        Text {
+                            id: claveTexto
+                            anchors.centerIn: parent
+                            text: "clave"
+                            color: theme.ink_inverse
+                            font.pixelSize: theme.tiny - 1
+                            font.family: theme.ui
+                            font.weight: Font.Bold
+                        }
+                    }
+                    Text {
+                        id: tipoTexto
+                        width: parent.width - (titulo.info.clave ? claveTexto.implicitWidth + 13 : 0)
+                        text: (titulo.info.tipo || "").toLowerCase()
+                        elide: Text.ElideRight
+                        color: theme.ink_faint
+                        font.pixelSize: theme.tiny
+                        font.family: theme.mono
+                    }
                 }
             }
             Text {
@@ -162,17 +222,26 @@ Item {
         syncView: tabla
         clip: true
         delegate: Rectangle {
+            id: margenFila
             required property string display
-            implicitWidth: Math.max(40, numero.implicitWidth + 16)
-            color: theme.surface
+            required property int row
+            readonly property bool actual: margenFila.row === rejilla.filaActual
+            implicitWidth: Math.max(44, numero.implicitWidth + 22)
+            color: margenFila.row === rejilla.filaEncima ? theme.raised : theme.surface
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border_strong }
+            // La fila de la celda actual: raya de tinta junto a los datos.
+            Rectangle { visible: margenFila.actual; anchors.right: parent.right; width: 2; height: parent.height; color: theme.ink }
             Text {
                 id: numero
-                anchors.centerIn: parent
-                text: display
-                color: theme.ink_faint
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: margenFila.display
+                color: margenFila.actual ? theme.ink : theme.ink_faint
                 font.pixelSize: theme.tiny
                 font.family: theme.mono
+                font.weight: margenFila.actual ? Font.Bold : Font.Normal
             }
         }
     }
@@ -251,6 +320,12 @@ Item {
             }
         }
 
+        // Coordenadas de las celdas, como el arrastre: dice qué fila aclarar.
+        HoverHandler {
+            onPointChanged: rejilla.filaEncima = hovered ? tabla.cellAtPosition(point.position, true).y : -1
+            onHoveredChanged: if (!hovered) rejilla.filaEncima = -1
+        }
+
         // Bajando se piden más filas (el modelo sabe si quedan).
         onContentYChanged: if (contentY + height > contentHeight - 400 && rejilla.modelo) rejilla.modelo.traerMas()
 
@@ -278,7 +353,8 @@ Item {
             implicitHeight: rejilla.altoFila
             color: celda.selected ? theme.accent_soft
                  : celda.estado === "nueva" ? theme.raised
-                 : celda.row % 2 ? Qt.rgba(1, 1, 1, 0.018) : "transparent"
+                 : celda.row === rejilla.filaEncima ? rejilla._velo(0.05)
+                 : celda.row % 2 ? rejilla._velo(0.022) : "transparent"
 
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border }
@@ -291,13 +367,13 @@ Item {
             }
             Text {
                 anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
                 text: celda.tipo === "defecto" ? "por defecto" : celda.display
                 horizontalAlignment: celda.tipo === "numero" ? Text.AlignRight : Text.AlignLeft
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
-                color: celda.tipo === "nulo" || celda.tipo === "defecto" || celda.tipo === "blob"
+                color: celda.tipo === "nulo" || celda.tipo === "defecto" || celda.tipo === "blob" || celda.tipo === "imagen"
                        || celda.estado === "borrada" ? theme.ink_faint : theme.ink
                 font.italic: celda.tipo === "nulo" || celda.tipo === "defecto"
                 font.strikeout: celda.estado === "borrada"
@@ -308,8 +384,8 @@ Item {
                 visible: celda.current
                 anchors.fill: parent
                 color: "transparent"
-                border.width: 1
-                border.color: theme.ink_dim
+                border.width: tabla.activeFocus ? 2 : 1
+                border.color: tabla.activeFocus ? theme.ink : theme.ink_dim
             }
             TapHandler {
                 acceptedButtons: Qt.RightButton
@@ -367,9 +443,7 @@ Item {
         ThemedMenuItem {
             text: "Ver el valor completo"
             onTriggered: {
-                valorVentana.texto = rejilla.modelo.valorCompleto(menuCelda.fila, menuCelda.columna);
-                valorVentana.title = rejilla.modelo.columnas[menuCelda.columna] || "";
-                valorVentana.open();
+                valorVentana.mostrar(menuCelda.fila, menuCelda.columna);
             }
         }
         MenuLine { visible: rejilla.editable; height: visible ? implicitHeight : 0 }
@@ -394,17 +468,94 @@ Item {
         }
     }
 
+    // El valor entero: texto (el JSON, ordenado), o la imagen y el volcado de los bytes.
     Ventanita {
         id: valorVentana
-        property string texto: ""
-        width: 560
+        property var f: ({})
+        property string vista: "texto"
+        readonly property bool binario: (valorVentana.f.bytes || 0) > 0 || valorVentana.f.tipo === "blob"
+        readonly property string copiable: valorVentana.binario ? (valorVentana.f.hex || "") : (valorVentana.f.texto || "")
+        width: 640
+        function mostrar(fila, columna) {
+            valorVentana.f = rejilla.modelo.ficha(fila, columna);
+            valorVentana.vista = valorVentana.f.imagen ? "imagen" : valorVentana.binario ? "hex" : "texto";
+            valorVentana.title = rejilla.modelo.columnas[columna] || "";
+            valorVentana.open();
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                Layout.fillWidth: true
+                text: valorVentana.f.imagen ? "Imagen " + valorVentana.f.formato + " · " + valorVentana.f.ancho + " × " + valorVentana.f.alto
+                                              + " píxeles · " + valorVentana.f.bytes + " bytes"
+                      : valorVentana.binario ? "Datos binarios · " + valorVentana.f.bytes + " bytes"
+                      : valorVentana.f.tipo === "json" ? "JSON (ordenado para leerlo)"
+                      : (valorVentana.f.texto || "").length + " caracteres"
+                elide: Text.ElideRight
+                color: theme.ink_dim
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+            IconButton {
+                visible: !!valorVentana.f.imagen
+                text: "Imagen"
+                active: valorVentana.vista === "imagen"
+                onClicked: valorVentana.vista = "imagen"
+            }
+            IconButton {
+                visible: valorVentana.binario
+                text: "Bytes"
+                active: valorVentana.vista === "hex"
+                onClicked: valorVentana.vista = "hex"
+            }
+        }
+
+        // La imagen, encajada sin agrandarla, sobre un damero gris para ver la transparencia.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 320
+            visible: valorVentana.vista === "imagen"
+            color: theme.background
+            radius: theme.radius_small
+            clip: true
+            Grid {
+                id: damero
+                anchors.fill: parent
+                columns: Math.max(1, Math.ceil(width / 12))
+                Repeater {
+                    model: valorVentana.vista === "imagen" ? damero.columns * Math.ceil(320 / 12) : 0
+                    delegate: Rectangle {
+                        required property int index
+                        width: 12
+                        height: 12
+                        color: (Math.floor(index / damero.columns) + index % damero.columns) % 2 ? theme.surface : theme.raised
+                    }
+                }
+            }
+            Image {
+                anchors.fill: parent
+                anchors.margins: 8
+                source: valorVentana.vista === "imagen" ? (valorVentana.f.imagen || "") : ""
+                fillMode: Image.PreserveAspectFit
+                horizontalAlignment: Image.AlignHCenter
+                verticalAlignment: Image.AlignVCenter
+                sourceSize.width: Math.min(valorVentana.f.ancho || 0, 2048)
+                asynchronous: true
+                smooth: false
+                cache: false
+            }
+        }
+
         ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: 280
+            Layout.preferredHeight: 320
+            visible: valorVentana.vista !== "imagen"
             TextArea {
                 readOnly: true
-                text: valorVentana.texto
-                wrapMode: TextEdit.WrapAnywhere
+                text: valorVentana.vista === "hex" ? (valorVentana.f.hex || "") : (valorVentana.f.texto || "")
+                wrapMode: valorVentana.vista === "hex" ? TextEdit.NoWrap : TextEdit.WrapAnywhere
                 selectByMouse: true
                 color: theme.ink
                 font.family: theme.mono
@@ -416,8 +567,8 @@ Item {
             Item { Layout.fillWidth: true },
             IconButton {
                 iconName: "copy"
-                text: "Copiar"
-                onClicked: { app.copyText(valorVentana.texto); valorVentana.close(); }
+                text: valorVentana.binario ? "Copiar los bytes" : "Copiar"
+                onClicked: { app.copyText(valorVentana.copiable); valorVentana.close(); }
             }
         ]
     }

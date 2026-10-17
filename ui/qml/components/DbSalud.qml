@@ -5,6 +5,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "DbCifras.js" as Cifras
 
 Flickable {
     id: salud
@@ -21,8 +22,12 @@ Flickable {
     signal abrirTabla(string nombre, string vista)
 
     readonly property var _hallazgos: salud.datos && salud.datos.hallazgos ? salud.datos.hallazgos : []
-    function _cuantos(nivel) { return salud._hallazgos.filter(function(h) { return h.nivel === nivel; }).length; }
-    function _numero(n) { return Number(n).toLocaleString(Qt.locale("es_CO"), "f", 0); }
+    // Cuántos hallazgos hay de cada nivel, contados una sola vez por informe.
+    readonly property var _conteo: {
+        var c = { grave: 0, aviso: 0, nota: 0 };
+        for (var i = 0; i < salud._hallazgos.length; i++) c[salud._hallazgos[i].nivel] = (c[salud._hallazgos[i].nivel] || 0) + 1;
+        return c;
+    }
 
     function revisar() {
         if (salud.cargando || !salud.ruta) return;
@@ -47,25 +52,6 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ThinScrollBar {}
 
-    component Pastilla: Rectangle {
-        property string texto: ""
-        property bool lleno: false
-        implicitWidth: pastillaTexto.implicitWidth + 18
-        implicitHeight: 22
-        radius: 11
-        color: lleno ? theme.accent : "transparent"
-        border.width: lleno ? 0 : 1
-        border.color: theme.border_strong
-        Text {
-            id: pastillaTexto
-            anchors.centerIn: parent
-            text: parent.texto
-            color: parent.lleno ? theme.ink_inverse : theme.ink_dim
-            font.pixelSize: theme.tiny
-            font.family: theme.ui
-            font.weight: Font.DemiBold
-        }
-    }
 
     ColumnLayout {
         id: cuerpo
@@ -131,15 +117,15 @@ Flickable {
             visible: !!salud.datos && !!salud.datos.resumen
             spacing: 8
             readonly property var r: salud.datos && salud.datos.resumen ? salud.datos.resumen : ({})
-            Pastilla { visible: salud._cuantos("grave") > 0; lleno: true; texto: salud._cuantos("grave") + (salud._cuantos("grave") === 1 ? " GRAVE" : " GRAVES") }
-            Pastilla { texto: salud._cuantos("aviso") + (salud._cuantos("aviso") === 1 ? " aviso" : " avisos") }
-            Pastilla { texto: salud._cuantos("nota") + (salud._cuantos("nota") === 1 ? " nota" : " notas") }
+            DbPastilla { visible: salud._conteo.grave > 0; lleno: true; texto: salud._conteo.grave + (salud._conteo.grave === 1 ? " GRAVE" : " GRAVES") }
+            DbPastilla { texto: salud._conteo.aviso + (salud._conteo.aviso === 1 ? " aviso" : " avisos") }
+            DbPastilla { texto: salud._conteo.nota + (salud._conteo.nota === 1 ? " nota" : " notas") }
             Rectangle { width: 1; height: 22; color: theme.border }
-            Pastilla { texto: (resumen.r.tablas || 0) + (resumen.r.tablas === 1 ? " tabla" : " tablas") }
-            Pastilla { texto: (resumen.r.vistas || 0) + (resumen.r.vistas === 1 ? " vista" : " vistas") }
-            Pastilla { texto: (resumen.r.aproximadas ? "≈ " : "") + salud._numero(resumen.r.filas || 0) + (resumen.r.filas === 1 ? " fila" : " filas") }
-            Pastilla { texto: (resumen.r.indices || 0) + (resumen.r.indices === 1 ? " índice" : " índices") }
-            Pastilla { texto: (resumen.r.foraneas || 0) + (resumen.r.foraneas === 1 ? " clave foránea" : " claves foráneas") }
+            DbPastilla { texto: (resumen.r.tablas || 0) + (resumen.r.tablas === 1 ? " tabla" : " tablas") }
+            DbPastilla { texto: (resumen.r.vistas || 0) + (resumen.r.vistas === 1 ? " vista" : " vistas") }
+            DbPastilla { texto: (resumen.r.aproximadas ? "≈ " : "") + Cifras.filas(resumen.r.filas || 0) }
+            DbPastilla { texto: (resumen.r.indices || 0) + (resumen.r.indices === 1 ? " índice" : " índices") }
+            DbPastilla { texto: (resumen.r.foraneas || 0) + (resumen.r.foraneas === 1 ? " clave foránea" : " claves foráneas") }
         }
 
         // ── qué arreglar ──
@@ -183,7 +169,7 @@ Flickable {
                         y: 8
                         width: parent.width - 16
                         spacing: 14
-                        Pastilla {
+                        DbPastilla {
                             Layout.alignment: Qt.AlignTop
                             Layout.preferredWidth: 64
                             lleno: hallazgo.modelData.nivel === "grave"
@@ -267,23 +253,17 @@ Flickable {
                             font.pixelSize: theme.small
                             font.family: theme.mono
                         }
-                        Rectangle {
+                        DbBarraParte {
                             Layout.fillWidth: true
                             implicitHeight: 6
-                            radius: 3
-                            color: theme.border
-                            Rectangle {
-                                width: Math.max(tamano.modelData.filas > 0 ? 2 : 0,
-                                                parent.width * tamano.modelData.filas / tamanos.maximo)
-                                height: parent.height
-                                radius: 3
-                                color: tamanoRaton.containsMouse ? theme.ink : theme.ink_dim
-                            }
+                            valor: tamano.modelData.filas
+                            total: tamanos.maximo
+                            fuerte: tamanoRaton.containsMouse
                         }
                         Text {
                             Layout.preferredWidth: 110
                             horizontalAlignment: Text.AlignRight
-                            text: salud._numero(tamano.modelData.filas)
+                            text: Cifras.numero(tamano.modelData.filas)
                             color: theme.ink_dim
                             font.pixelSize: theme.small
                             font.family: theme.mono

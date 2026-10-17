@@ -745,9 +745,13 @@ def render(name: str, size: int, color: str, ratio: float = 1.0) -> QImage:
             painter.setPen(Qt.NoPen)
             painter.setBrush(tint)
         else:
-            pen = QPen(tint, 1.7)
-            pen.setCapStyle(Qt.RoundCap)
-            pen.setJoinStyle(Qt.RoundJoin)
+            # Trazo de grosor CONSTANTE en pantalla (no en la rejilla): a 12 px un 1,7/24 se
+            # quedaba en 0,85 px y se emborronaba. Esquinas vivas y remates planos: la firma.
+            px = 1.2 if size <= 13 else 1.4 if size <= 16 else 1.6
+            pen = QPen(tint, px * GRID / max(1, size))
+            pen.setCapStyle(Qt.SquareCap)
+            pen.setJoinStyle(Qt.MiterJoin)
+            pen.setMiterLimit(2.5)
             painter.setPen(pen)
             painter.setBrush(Qt.NoBrush)
         painter.drawPath(path)

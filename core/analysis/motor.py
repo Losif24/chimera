@@ -57,6 +57,15 @@ def _completar_terminal(m: dict) -> list:
                                        m.get("shell", ""), m.get("carpetaEditor", ""))
 
 
+def _revisar_terminal(m: dict) -> dict:
+    """Los errores de la línea antes de Intro (el panel los enseña si se para de escribir)."""
+    from ...ui import terminal_revisar
+    try:
+        return terminal_revisar.revisar(m["linea"], m.get("shell", ""), m.get("cwd", ""), m.get("raizTerminal", ""))
+    except Exception:            # un caso raro del revisor no puede dejar sin sugerencias
+        return {"problemas": [], "tokens": []}
+
+
 def _bajar_prioridad() -> None:
     """Por debajo de la ventana: aunque lea a tope, el ratón y el teclado van primero."""
     if sys.platform == "win32":
@@ -207,7 +216,8 @@ class Motor:
                 self._responder(m, {"ruta": m["ruta"], "lista": _simbolos_del_texto(m["ruta"], m["texto"])})
                 return
             if tipo == "terminal":
-                self._responder(m, {"ruta": m["ruta"], "linea": m["linea"], "lista": _completar_terminal(m)})
+                self._responder(m, {"ruta": m["ruta"], "linea": m["linea"], "lista": _completar_terminal(m),
+                                    "revision": _revisar_terminal(m)})
                 return
             if tipo in ("completar", "simbolos", "ficha"):
                 # Se contesta YA con lo que haya (aunque la carpeta esté a medio leer) y, si está
