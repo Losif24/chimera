@@ -2084,6 +2084,26 @@ VentanaSinMarco {
         return root.standalone ? root.standaloneRoot + "/" + treeFolderPath : treeFolderPath;
     }
 
+    //: La carpeta del árbol ("" = raíz) de la fila elegida: ella misma, o la del archivo.
+    function _carpetaElegida() {
+        var filas = tree.model || [];
+        var i = sidebar._indiceDe(sidebar.elegida);
+        if (i < 0) return "";
+        var f = filas[i];
+        if (f.isFolder) return f.path;
+        return (!f.folder || f.folder === "(raíz)") ? "" : f.folder;
+    }
+
+    //: Nuevo archivo o carpeta donde se está (lo elegido en el árbol), como en cualquier
+    //: editor; sin nada elegido, en la raíz. El diálogo dice dónde («Dentro de: …»).
+    function nuevaEntrada(modo, carpetaArbol) {
+        if (carpetaArbol === undefined) carpetaArbol = root._carpetaElegida();
+        newEntryDialog.mode = modo;
+        newEntryDialog.carpetaArbol = carpetaArbol;
+        newEntryDialog.parentFolder = root._targetFolder(carpetaArbol);
+        newEntryDialog.open();
+    }
+
     // La ruta absoluta de una carpeta del árbol, para mandarla a la
     // terminal —a diferencia de `_targetFolder()`, que a propósito deja
     // las de modo proyecto SIN completar porque el bridge de crear
@@ -2451,11 +2471,7 @@ VentanaSinMarco {
         Qt.callLater(function() { var p = root._activePane(); if (p) p.focusEditor(); });
     }
 
-    function _newEntry(mode) {
-        newEntryDialog.mode = mode;
-        newEntryDialog.parentFolder = root._targetFolder("");
-        newEntryDialog.open();
-    }
+    function _newEntry(mode) { root.nuevaEntrada(mode); }
 
     function _openFolderPath() {
         var base = root.standalone ? root.standaloneRoot : root._projectRoot();
@@ -2935,6 +2951,10 @@ VentanaSinMarco {
                 spacing: 0
 
                 Rectangle {
+                    id: cabeceraIzq
+                    //: Estrecha, las pestañas pasan a icono: «nuevo archivo» y «nueva carpeta» no se
+                    //: esconden nunca (antes desaparecían bajo 230 px y no había cómo crear nada).
+                    readonly property bool estrecha: columnaIzquierda.width < 230
                     Layout.fillWidth: true
                     Layout.preferredHeight: root._barHeight
                     color: theme.surface
@@ -2958,14 +2978,23 @@ VentanaSinMarco {
                                 readonly property bool elegida: root._pestanaIzquierda === modelData
                                 //: Si no caben, se reparten el sitio a partes iguales (el texto se acorta con «…»):
                                 //: antes se pisaban y se cortaba una letra.
-                                width: Math.min(pestanaIzqTexto.implicitWidth + 14,
+                                width: cabeceraIzq.estrecha ? 24
+                                     : Math.min(pestanaIzqTexto.implicitWidth + 14,
                                                 Math.max(30, (filaPestanasIzq.width - filaPestanasIzq.spacing
                                                               * (repPestanasIzq.count - 1)) / Math.max(1, repPestanasIzq.count)))
-                                height: 16
+                                height: cabeceraIzq.estrecha ? 20 : 16
                                 radius: theme.radius_small
                                 color: elegida ? theme.accent : pestanaIzqRaton.containsMouse ? theme.raised : "transparent"
+                                Icon {
+                                    visible: cabeceraIzq.estrecha
+                                    anchors.centerIn: parent
+                                    name: pestanaIzq.modelData === "buscar" ? "search" : "tree"
+                                    size: 12
+                                    tint: pestanaIzqTexto.color
+                                }
                                 Text {
                                     id: pestanaIzqTexto
+                                    visible: !cabeceraIzq.estrecha
                                     anchors.centerIn: parent
                                     width: Math.min(implicitWidth, pestanaIzq.width - 10)
                                     elide: Text.ElideRight
@@ -3005,24 +3034,16 @@ VentanaSinMarco {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
                         BarButton {
-                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen && columnaIzquierda.width >= 230
-                            iconName: "file"
-                            tip: "Nuevo archivo en la raíz"
-                            onClicked: {
-                                newEntryDialog.mode = "file";
-                                newEntryDialog.parentFolder = root._targetFolder("");
-                                newEntryDialog.open();
-                            }
+                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen
+                            iconName: "file-plus"
+                            tip: "Nuevo archivo en " + (root._carpetaElegida() || "la raíz")
+                            onClicked: root.nuevaEntrada("file")
                         }
                         BarButton {
-                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen && columnaIzquierda.width >= 230
-                            iconName: "folder"
-                            tip: "Nueva carpeta en la raíz"
-                            onClicked: {
-                                newEntryDialog.mode = "folder";
-                                newEntryDialog.parentFolder = root._targetFolder("");
-                                newEntryDialog.open();
-                            }
+                            visible: root._pestanaIzquierda === "archivos" && !root._nothingOpen
+                            iconName: "folder-plus"
+                            tip: "Nueva carpeta en " + (root._carpetaElegida() || "la raíz")
+                            onClicked: root.nuevaEntrada("folder")
                         }
                         BarButton {
                             iconName: "external"
@@ -3118,7 +3139,8 @@ VentanaSinMarco {
                                     if (!node.children[part]) node.children[part] = { children: {}, files: [] };
                                     node = node.children[part];
                                 }
-                                node.files.push(f);
+                                // Una carpeta vacía (`vacia`) sólo abre su rama: no es un archivo.
+                                if (!f.vacia) node.files.push(f);
                             }
                             return root;
                         }
@@ -3224,8 +3246,8 @@ VentanaSinMarco {
                             var q = filterField.text.trim().toLowerCase();
                             if (q) {
                                 return sidebar._all.filter(function(f) {
-                                    return f.name.toLowerCase().indexOf(q) >= 0
-                                        || f.folder.toLowerCase().indexOf(q) >= 0;
+                                    return !f.vacia && (f.name.toLowerCase().indexOf(q) >= 0
+                                                        || f.folder.toLowerCase().indexOf(q) >= 0);
                                 }).map(function(f) {
                                     return { isFolder: false, name: f.name, depth: 0,
                                              path: f.path, roleColor: f.roleColor,
@@ -3272,22 +3294,14 @@ VentanaSinMarco {
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 2
                                 BarButton {
-                                    iconName: "file"
-                                    tip: "Nuevo archivo en la raíz"
-                                    onClicked: {
-                                        newEntryDialog.mode = "file";
-                                        newEntryDialog.parentFolder = root._targetFolder("");
-                                        newEntryDialog.open();
-                                    }
+                                    iconName: "file-plus"
+                                    tip: "Nuevo archivo en " + (root._carpetaElegida() || "la raíz")
+                                    onClicked: root.nuevaEntrada("file")
                                 }
                                 BarButton {
-                                    iconName: "folder"
-                                    tip: "Nueva carpeta en la raíz"
-                                    onClicked: {
-                                        newEntryDialog.mode = "folder";
-                                        newEntryDialog.parentFolder = root._targetFolder("");
-                                        newEntryDialog.open();
-                                    }
+                                    iconName: "folder-plus"
+                                    tip: "Nueva carpeta en " + (root._carpetaElegida() || "la raíz")
+                                    onClicked: root.nuevaEntrada("folder")
                                 }
                             }
                         }
@@ -3539,23 +3553,14 @@ VentanaSinMarco {
                             property string targetPath: ""
                             property bool targetIsFolder: false
 
+                            // En un archivo: en su carpeta, al lado.
                             MenuItem {
                                 text: "Nuevo archivo aquí…"
-                                visible: sidebarFileMenu.targetIsFolder
-                                onTriggered: {
-                                    newEntryDialog.mode = "file";
-                                    newEntryDialog.parentFolder = root._targetFolder(sidebarFileMenu.targetPath);
-                                    newEntryDialog.open();
-                                }
+                                onTriggered: root.nuevaEntrada("file", root._carpetaElegida())
                             }
                             MenuItem {
                                 text: "Nueva carpeta aquí…"
-                                visible: sidebarFileMenu.targetIsFolder
-                                onTriggered: {
-                                    newEntryDialog.mode = "folder";
-                                    newEntryDialog.parentFolder = root._targetFolder(sidebarFileMenu.targetPath);
-                                    newEntryDialog.open();
-                                }
+                                onTriggered: root.nuevaEntrada("folder", root._carpetaElegida())
                             }
                             // Sólo tiene sentido con un proyecto de verdad detrás
                             // —el modo CODE (`root.standalone`) no tiene índice con
@@ -6885,6 +6890,7 @@ VentanaSinMarco {
 
         property string mode: "file"          // "file" | "folder"
         property string parentFolder: ""      // ruta ya resuelta por _targetFolder()
+        property string carpetaArbol: ""      // la misma, como la ve el árbol ("" = raíz)
         property string error: ""
 
         background: Rectangle {
@@ -6978,7 +6984,18 @@ VentanaSinMarco {
                         newEntryDialog.close();
                         sidebar.reload();
                         if (!root.standalone) app.projects.reindex();
-                        if (newEntryDialog.mode === "file") root.openFile(relPath);
+                        // Que se vea dónde quedó: su carpeta abierta y la fila elegida.
+                        var enArbol = (newEntryDialog.carpetaArbol ? newEntryDialog.carpetaArbol + "/" : "")
+                                      + name.replace(/\\/g, "/").replace(/\/+$/, "");
+                        var corte = enArbol.lastIndexOf("/");
+                        if (newEntryDialog.mode === "folder") {
+                            sidebar.revealFolder(enArbol);
+                            sidebar.elegida = enArbol;          // lo siguiente que se cree, dentro
+                            return;
+                        }
+                        if (corte > 0) sidebar.revealFolder(enArbol.slice(0, corte));
+                        sidebar.elegida = relPath;
+                        root.openFile(relPath);
                     }
                 }
             }

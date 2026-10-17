@@ -728,6 +728,35 @@ class CodeHighlighter(QSyntaxHighlighter):
             else:
                 self.setFormat(inicio, largo, self._decorator)
 
+    # ── JSON ────────────────────────────────────────────────────────────────
+    # Tampoco es del indexador. Clave (cadena seguida de «:»), cadena, número y
+    # true/false/null; los // y /* */ de un .jsonc, también si siguen abajo.
+    _JSON_EN_COMENTARIO = 301
+    _JSON_TOKEN = re.compile(r'(?P<clave>"(?:\\.|[^"\\])*"(?=\s*:))'
+                             r'|(?P<cadena>"(?:\\.|[^"\\])*"?)'
+                             r"|(?P<linea>//.*)"
+                             r"|(?P<bloque>/\*.*?(?:\*/|$))"
+                             r"|(?P<palabra>\b(?:true|false|null)\b)"
+                             r"|(?P<numero>-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)")
+
+    def _highlight_json(self, text: str) -> None:
+        inicio = 0
+        if self._previo() == self._JSON_EN_COMENTARIO:
+            fin = text.find("*/")
+            if fin == -1:
+                self.setFormat(0, len(text), self._comment)
+                self._estado(self._JSON_EN_COMENTARIO)
+                return
+            inicio = fin + 2
+            self.setFormat(0, inicio, self._comment)
+        self._estado(-1)
+        formatos = {"clave": self._function, "cadena": self._string, "linea": self._comment,
+                    "bloque": self._comment, "palabra": self._conditional, "numero": self._number}
+        for m in self._JSON_TOKEN.finditer(text, inicio):
+            self.setFormat(m.start(), m.end() - m.start(), formatos[m.lastgroup])
+            if m.lastgroup == "bloque" and not m.group(0).endswith("*/"):
+                self._estado(self._JSON_EN_COMENTARIO)
+
     # ── SQL ─────────────────────────────────────────────────────────────────
     # Tampoco es del indexador. Una cadena y un /* comentario */ pueden seguir en
     # la línea de abajo: el estado del bloque dice en cuál de los dos se quedó.
@@ -816,6 +845,9 @@ class CodeHighlighter(QSyntaxHighlighter):
             return
         if self._language == "SQL":
             self._highlight_sql(text)
+            return
+        if self._language == "JSON":
+            self._highlight_json(text)
             return
         # El orden decide quién gana cuando dos pasadas se pisan: `_CALL`
         # va primero porque "if (" también encaja con "identificador antes

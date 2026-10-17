@@ -104,6 +104,34 @@ def _file(p: QPainterPath) -> None:
     p.lineTo(19, 8)
 
 
+def _file_plus(p: QPainterPath) -> None:
+    """Nuevo archivo: la hoja abierta abajo a la derecha, donde va el «+»."""
+    p.moveTo(13, 21)
+    p.lineTo(6, 21)
+    p.lineTo(6, 3)
+    p.lineTo(14, 3)
+    p.lineTo(19, 8)
+    p.lineTo(19, 13)
+    p.moveTo(14, 3)
+    p.lineTo(14, 8)
+    p.lineTo(19, 8)
+    _line(p, 18, 15.5, 18, 21.5)
+    _line(p, 15, 18.5, 21, 18.5)
+
+
+def _folder_plus(p: QPainterPath) -> None:
+    """Nueva carpeta: igual, con la carpeta."""
+    p.moveTo(12, 19)
+    p.lineTo(3, 19)
+    p.lineTo(3, 6)
+    p.lineTo(9.5, 6)
+    p.lineTo(11.5, 8.5)
+    p.lineTo(21, 8.5)
+    p.lineTo(21, 13)
+    _line(p, 18, 15, 18, 21)
+    _line(p, 15, 18, 21, 18)
+
+
 def _plus(p: QPainterPath) -> None:
     _line(p, 12, 5, 12, 19)
     _line(p, 5, 12, 19, 12)
@@ -669,6 +697,7 @@ def _arbol(p: QPainterPath) -> None:
 ICONS: dict[str, Draw] = {
     "edit": _edit, "move": _move, "flujo": _flujo, "arbol": _arbol,
     "search": _search, "refresh": _refresh, "folder": _folder, "file": _file,
+    "file-plus": _file_plus, "folder-plus": _folder_plus,
     "zoom-in": _zoom_in, "zoom-out": _zoom_out, "minus": _minus,
     "plus": _plus, "trash": _trash, "back": _back, "forward": _forward,
     "close": _close, "pin": _pin, "copy": _copy, "image": _image,

@@ -46,11 +46,14 @@ def _sha1(texto: str) -> str:
 
 def nombre_tuberia(rol: str) -> str:
     """Por usuario, para no cruzarse con otra sesión de Windows; y con
-    `CHIMERA_HOME` (las pruebas) aparte, para no hablar con la app real."""
+    `CHIMERA_HOME` (las pruebas) aparte, para no hablar con la app real.
+    Lo que corre desde el código fuente lleva «-fuente»: `ch-code` de la
+    terminal sólo habla con la Chimera instalada, nunca con una de desarrollo."""
     user = re.sub(r"[^A-Za-z0-9_-]", "", _usuario()) or "user"
     home = os.environ.get("CHIMERA_HOME", "")
     suffix = "-" + _sha1(home)[:8] if home else ""
-    return f"chimera-{rol}-{user}{suffix}"
+    fuente = "" if getattr(sys, "frozen", False) else "-fuente"
+    return f"chimera-{rol}-{user}{fuente}{suffix}"
 
 
 def encargo_por_ruta(rol: str, texto: str, cwd: Path) -> dict | None:

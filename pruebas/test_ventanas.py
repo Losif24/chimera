@@ -23,6 +23,60 @@ PAQUETE = Path(__file__).resolve().parents[1]
 RAPIDAS = bool(os.environ.get("CHIMERA_PRUEBAS_RAPIDAS"))
 
 
+def _job_que_mata_al_cerrar():
+    """Job de Windows: todo lo que lance el proceso (CODE, ANÁLISIS, sus hijos
+    de multiprocessing) muere con él aunque se haya quedado huérfano."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+
+    class Basica(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+                    ("c", ctypes.c_size_t), ("d", ctypes.c_size_t), ("e", wintypes.DWORD),
+                    ("f", ctypes.c_size_t), ("g", wintypes.DWORD), ("h", wintypes.DWORD)]
+
+    class Extendida(ctypes.Structure):
+        _fields_ = [("Basic", Basica), ("Io", ctypes.c_uint64 * 6), ("m1", ctypes.c_size_t),
+                    ("m2", ctypes.c_size_t), ("m3", ctypes.c_size_t), ("m4", ctypes.c_size_t)]
+
+    job = wintypes.HANDLE(k32.CreateJobObjectW(None, None))
+    info = Extendida()
+    info.Basic.LimitFlags = 0x2000                  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+    return k32, job
+
+
+def correr(argv: list[str], home: Path, *, timeout: int, **kw) -> subprocess.CompletedProcess:
+    """Como `subprocess.run`, pero la salida va a archivos (un nieto huérfano que
+    heredaba la tubería colgaba la suite entera, y con ella `publicar`) y al
+    acabar —o al pasarse del tiempo— muere el árbol completo."""
+    out, err = home / "_stdout.txt", home / "_stderr.txt"
+    k32 = job = None
+    if sys.platform == "win32":
+        k32, job = _job_que_mata_al_cerrar()
+    with open(out, "w", encoding="utf-8") as fo, open(err, "w", encoding="utf-8") as fe:
+        p = subprocess.Popen(argv, stdout=fo, stderr=fe, stdin=subprocess.DEVNULL, **kw)
+        if job:
+            k32.AssignProcessToJobObject(job, wintypes_handle(p))
+        try:
+            p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        finally:
+            if job:
+                k32.TerminateJobObject(job, 1)
+                k32.CloseHandle(job)
+    leer = lambda f: f.read_text(encoding="utf-8", errors="replace")
+    return subprocess.CompletedProcess(argv, p.returncode, leer(out), leer(err))
+
+
+def wintypes_handle(p: subprocess.Popen):
+    from ctypes import wintypes
+    return wintypes.HANDLE(int(p._handle))
+
+
 def escenario(nombre: str, plataforma: str | None = "offscreen", timeout: int = 240) -> dict:
     home = Path(tempfile.mkdtemp(prefix=f"chimera_{nombre}_"))
     salida = home / "resultado.json"
@@ -33,9 +87,8 @@ def escenario(nombre: str, plataforma: str | None = "offscreen", timeout: int = 
     if plataforma:
         env["QT_QPA_PLATFORM"] = plataforma
     try:
-        r = subprocess.run([sys.executable, "-m", f"{PAQUETE.name}.pruebas._ventanas", nombre, str(salida)],
-                           cwd=PAQUETE.parent, env=env, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+        r = correr([sys.executable, "-m", f"{PAQUETE.name}.pruebas._ventanas", nombre, str(salida)],
+                   home, cwd=PAQUETE.parent, env=env, timeout=timeout)
         if not salida.exists():
             raise AssertionError(f"El escenario «{nombre}» no dejó resultado:\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
         return json.loads(salida.read_text(encoding="utf-8"))
@@ -141,9 +194,7 @@ class Ventanas(unittest.TestCase):
                     env = {**os.environ, "CHIMERA_HOME": str(home), "CHIMERA_SIN_RED": "1",
                            "CHIMERA_SIN_RESERVA": "1", "QT_QPA_PLATFORM": "offscreen",
                            "CHIMERA_SMOKE_MS": "2500", "PYTHONIOENCODING": "utf-8"}
-                    r = subprocess.run([sys.executable, str(PAQUETE / "chimera.py"), comando], env=env,
-                                       capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                       timeout=120)
+                    r = correr([sys.executable, str(PAQUETE / "chimera.py"), comando], home, env=env, timeout=120)
                     registro = home / "logs" / f"{rol}.log"
                     texto = registro.read_text(encoding="utf-8", errors="replace") if registro.exists() else ""
                     self.assertEqual(r.returncode, 0, r.stderr[-1500:])

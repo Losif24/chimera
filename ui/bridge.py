@@ -41,7 +41,7 @@ from ..core.langs import of as language_of
 from ..core.model import EdgeKind, Role
 from ..core.scan.scanner import scan as scan_file
 from ..core.scan.scanner import symbols_of_text
-from ..core.scan.walker import walk
+from ..core.scan.walker import walk_arbol
 from ..core.store import Repository, registry
 from ..render import ColorScheme
 from ..render.charts import evolucion
@@ -103,6 +103,8 @@ def _lang_icon_url(lang: str) -> str:
         return _IMAGEN_ICONO
     if lang == "Shell":
         return "image://icono/terminal/89E051"          # el verde con el que GitHub marca Shell
+    if lang == "JSON":
+        return "image://icono/code/CBCB41"              # el amarillo con el que GitHub marca JSON
     name = LANG_ICONS.get(lang) or _DOC_ICONS.get(lang)
     if not name:
         return ""
@@ -114,7 +116,7 @@ def _lang_icon_url(lang: str) -> str:
 #: `langs` a propósito, para que un README no entre en el grafo ni en los
 #: informes del análisis.
 _DOC_LANGS = {".md": "Markdown", ".markdown": "Markdown", ".sh": "Shell", ".bash": "Shell",
-              ".sql": "SQL"}
+              ".sql": "SQL", ".json": "JSON", ".jsonc": "JSON"}
 _DOC_EXTS = frozenset(_DOC_LANGS)
 _DOC_ICONS = {"Markdown": "markdown", "SQL": "sql"}
 
@@ -146,32 +148,47 @@ def _fila_de_disco(path: str, rel: Path, file_path: Path) -> dict:
             "roleColor": "#5E5E66", "langIcon": _lang_icon_url_for_ext(file_path.suffix.lower())}
 
 
+def _fila_vacia(path: str, rel: Path) -> dict:
+    """Una carpeta sin nada dentro: no es un archivo (`vacia`), sólo hace que el árbol la pinte."""
+    return {"path": path, "name": "", "folder": rel.as_posix(), "vacia": True, "roleColor": "", "langIcon": ""}
+
+
 def _filas_carpeta(root_path: str) -> list[dict]:
     """Una carpeta cualquiera (CODE sin proyecto): rutas absolutas; el lenguaje, por la extensión."""
     root = _local_path(root_path)
     if root is None or not root.is_dir():
         return []
-    return [_fila_de_disco(f.as_posix(), f.relative_to(root), f)
-            for f in walk(root, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS)]
+    archivos, vacias = walk_arbol(root)
+    return ([_fila_de_disco(f.as_posix(), f.relative_to(root), f) for f in archivos]
+            + [_fila_vacia(c.as_posix(), c.relative_to(root)) for c in vacias])
 
 
 def _filas_proyecto(raiz: Path, indice: list[tuple]) -> list[dict]:
     """Un proyecto: lo indexado (con su papel) que sigue en disco, y lo que hay en disco y el índice
     aún no conoce —creado fuera hace un momento, los .md, las imágenes, los de construcción—.
-    `indice`: (ruta, nombre, carpeta, papel, lenguaje) de cada archivo indexado."""
-    en_disco = {f.relative_to(raiz).as_posix(): f
-                for f in walk(raiz, extra_exts=_DOC_EXTS | _IMAGE_EXTS, sin_limite=_IMAGE_EXTS)}
-    filas = [{"path": ruta, "name": nombre, "folder": carpeta, "roleColor": ROLE_COLORS.get(papel, "#5E5E66"),
-              "langIcon": _lang_icon_url(lang)}
-             for ruta, nombre, carpeta, papel, lang in indice if en_disco.pop(ruta, None) is not None]
+    `indice`: (ruta, papel, lenguaje) de cada archivo indexado.
+
+    Nombre y carpeta salen SIEMPRE de la ruta en disco: los del índice no valen para el árbol
+    (`folder` quita el prefijo común de las capas —todo `client/` salía en la raíz— y `name`
+    lleva la carpeta delante en los `index.js`: «server/index.js» colgaba de la raíz)."""
+    archivos, vacias = walk_arbol(raiz)
+    en_disco = {f.relative_to(raiz).as_posix(): f for f in archivos}
+    filas = []
+    for ruta, papel, lang in indice:
+        if en_disco.pop(ruta, None) is not None:
+            fila = _fila_de_disco(ruta, Path(ruta), Path(ruta))
+            fila.update(roleColor=ROLE_COLORS.get(papel, "#5E5E66"), langIcon=_lang_icon_url(lang))
+            filas.append(fila)
     filas.extend(_fila_de_disco(rel, Path(rel), f) for rel, f in en_disco.items())
+    filas.extend(_fila_vacia(c.relative_to(raiz).as_posix(), c.relative_to(raiz)) for c in vacias)
     return filas
 
 
 def _firma_arbol(filas: list[dict]) -> int:
     """Lo que el árbol enseña de cada fila: si no cambia, no se le manda nada.
-    Con papel y logo: un reindexado o un .exe en otra carpeta también cuentan."""
-    return hash(tuple((f["path"], f["roleColor"], f["langIcon"]) for f in filas))
+    Con papel, logo y carpeta: un reindexado, un .exe en otra carpeta o un árbol guardado
+    con las carpetas de antes también cuentan."""
+    return hash(tuple((f["path"], f["folder"], f["roleColor"], f["langIcon"]) for f in filas))
 
 
 def _guardar_arbol_aparte(raiz: Path | str, filas: list[dict]) -> None:
@@ -2981,7 +2998,7 @@ class Bridge(QObject):
 
     def _recordar_arbol(self, clave: str, filas: list) -> list:
         """Lo recién leído: para la paleta (Ctrl+P) y para no mandar dos veces lo mismo."""
-        self._paleta_archivos[clave] = paleta_code.Archivos(f["path"] for f in filas)
+        self._paleta_archivos[clave] = paleta_code.Archivos(f["path"] for f in filas if not f.get("vacia"))
         self._firma_arbol[clave] = _firma_arbol(filas)
         return filas
 
@@ -3004,8 +3021,7 @@ class Bridge(QObject):
             return
         self._releyendo = True
         clave, view = self._clave_arbol, self.session.view
-        indice = None if clave or view is None else (view.root, [(r.path, r.name, r.folder, r.role, r.lang)
-                                                                  for r in view.files])
+        indice = None if clave or view is None else (view.root, [(r.path, r.role, r.lang) for r in view.files])
 
         def leer() -> None:
             try:
@@ -3644,7 +3660,7 @@ class Bridge(QObject):
         view = self.session.view
         if view is None:
             return []
-        filas = _filas_proyecto(view.root, [(r.path, r.name, r.folder, r.role, r.lang) for r in view.files])
+        filas = _filas_proyecto(view.root, [(r.path, r.role, r.lang) for r in view.files])
         _guardar_arbol_aparte(view.root, filas)
         return self._recordar_arbol("", filas)
 

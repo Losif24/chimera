@@ -128,12 +128,34 @@ class FilasDeProyecto(unittest.TestCase):
             (raiz / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
             (raiz / "src" / "nuevo.py").write_text("y = 2\n", encoding="utf-8")
             (raiz / "README.md").write_text("# r\n", encoding="utf-8")
-            indice = [("src/a.py", "a.py", "src", "core", "Python"),
-                      ("src/borrado.py", "borrado.py", "src", "core", "Python")]
+            indice = [("src/a.py", "core", "Python"), ("src/borrado.py", "core", "Python")]
             filas = {f["path"]: f for f in _filas_proyecto(raiz, indice)}
             self.assertEqual(set(filas), {"src/a.py", "src/nuevo.py", "README.md"})
             self.assertEqual(filas["src/nuevo.py"]["folder"], "src")
             self.assertEqual(filas["README.md"]["folder"], "(raíz)")
+
+    def test_carpeta_y_nombre_de_verdad_cualquier_extension_y_carpetas_vacias(self):
+        # Stoic: casi todo en client/ → el índice quitaba «client» de las carpetas, todo client/
+        # salía en la raíz y server/index.js colgaba de ella como «server/index.js».
+        from ..ui.bridge import _filas_proyecto
+        with tempfile.TemporaryDirectory() as d:
+            raiz = Path(d)
+            for rel in ("client/main.js", "client/index.js", "server/index.js", "admin.json",
+                        "Change.txt", "stoic", "client/node_modules/x/y.js"):
+                (raiz / rel).parent.mkdir(parents=True, exist_ok=True)
+                (raiz / rel).write_text("x", encoding="utf-8")
+            (raiz / "nueva" / "dentro").mkdir(parents=True)
+            indice = [("client/main.js", "core", "JavaScript"), ("client/index.js", "core", "JavaScript"),
+                      ("server/index.js", "core", "JavaScript")]
+            filas = _filas_proyecto(raiz, indice)
+            archivos = {f["path"]: f for f in filas if not f.get("vacia")}
+            self.assertEqual(set(archivos), {"client/main.js", "client/index.js", "server/index.js",
+                                             "admin.json", "Change.txt", "stoic"})
+            self.assertEqual((archivos["server/index.js"]["name"], archivos["server/index.js"]["folder"]),
+                             ("index.js", "server"))
+            self.assertEqual(archivos["client/main.js"]["folder"], "client")
+            self.assertEqual(archivos["Change.txt"]["folder"], "(raíz)")
+            self.assertEqual([f["folder"] for f in filas if f.get("vacia")], ["nueva/dentro"])
 
 
 if __name__ == "__main__":

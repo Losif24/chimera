@@ -64,6 +64,40 @@ def walk(root: Path, skip: frozenset[str] = SKIP_DIRS,
     return found
 
 
+def walk_arbol(root: Path, skip: frozenset[str] = SKIP_DIRS) -> tuple[list[Path], list[Path]]:
+    """Para el árbol de CODE: TODOS los archivos (cualquier extensión y tamaño: un `.txt`
+    o un `.json` recién creados también se ven) y las carpetas sin nada dentro, que
+    sin esto no salían —una carpeta recién creada está vacía—."""
+    archivos: list[Path] = []
+    vacias: list[Path] = []
+
+    def bajar(carpeta: str) -> None:
+        try:
+            with os.scandir(carpeta) as entries:
+                hijos = list(entries)
+        except OSError:
+            return
+        algo = False
+        for entry in hijos:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name.lower() not in skip:
+                        algo = True
+                        bajar(entry.path)
+                elif entry.is_file(follow_symlinks=False):
+                    algo = True
+                    archivos.append(Path(entry.path))
+            except OSError:
+                continue
+        if not algo and carpeta != str(root):
+            vacias.append(Path(carpeta))
+
+    bajar(str(root))
+    archivos.sort()
+    vacias.sort()
+    return archivos, vacias
+
+
 def _descend(directory: str, skip: frozenset[str]) -> Iterator[os.DirEntry]:
     """Recorrido recursivo en profundidad, saltándose ramas enteras.
 
