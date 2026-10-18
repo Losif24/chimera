@@ -745,7 +745,9 @@ ApplicationWindow {
                     visible: opacity > 0.01
 
                     Behavior on anchors.bottomMargin { NumberAnimation { duration: theme.normal; easing.type: Easing.OutCubic } }
-                    Behavior on opacity { NumberAnimation { duration: theme.normal } }
+                    //: Entra en 190 ms y se va en 110: la salida, más corta. Flota con sombra.
+                    Behavior on opacity { NumberAnimation { duration: window.toast ? theme.normal : theme.fast } }
+                    Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#40000000" }
 
                     Text {
                         id: toastText
@@ -796,9 +798,13 @@ ApplicationWindow {
                     }
                 }
 
+                //: Al volver del Diagrama de flujo el informe entra con un fundido corto (110 ms).
                 ReportPane {
+                    id: informeDerecha
                     anchors.fill: parent
                     visible: !reportsPanel.collapsed && app.graph.mode !== "flujo"
+                    onVisibleChanged: if (visible) fundidoInforme.restart()
+                    NumberAnimation { id: fundidoInforme; target: informeDerecha; property: "opacity"; from: 0; to: 1; duration: theme.fast }
                     onFlash: function(message) { window.flash(message); }
                 }
 
@@ -806,8 +812,17 @@ ApplicationWindow {
                 // Asíncrono: crearlo no frena el cambio de vista, aparece unos fotogramas después.
                 Loader {
                     anchors.fill: parent
+                    id: cargaFlujo
                     asynchronous: true
                     active: !reportsPanel.collapsed && app.graph.mode === "flujo"
+                    //: Cuando termina de crearse aparece con fundido y 6 px desde abajo (190 ms).
+                    transform: Translate { id: cargaFlujoY }
+                    onLoaded: entradaFlujo.restart()
+                    ParallelAnimation {
+                        id: entradaFlujo
+                        NumberAnimation { target: cargaFlujo; property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: cargaFlujoY; property: "y"; from: theme.reducedMotion === true ? 0 : 6; to: 0; duration: theme.normal; easing.type: Easing.OutCubic }
+                    }
                     sourceComponent: Component {
                         FlujoPanel {
                             onFlash: function(message) { window.flash(message); }
@@ -1077,10 +1092,22 @@ ApplicationWindow {
     }
 
     // ── sin proyecto: decir qué hacer, no dejar la ventana vacía ────────────
+    //: Al aparecer, icono, título, texto y botón entran uno tras otro (100 ms entre cada uno,
+    //: 300 ms cada uno, fundido y 12 px). Con animaciones reducidas, sólo el fundido.
     Rectangle {
+        id: sinProyecto
         anchors.fill: parent
         color: theme.background
         visible: app.projects.current === "" && !app.projects.busy
+        property real _entrada: 1
+        function _paso(i) {
+            var t = Math.max(0, Math.min(1, (_entrada * 600 - i * 100) / 300));
+            return 1 - Math.pow(1 - t, 3);
+        }
+        function _baja(i) { return theme.reducedMotion === true ? 0 : 12 * (1 - _paso(i)); }
+        NumberAnimation { id: entradaSinProyecto; target: sinProyecto; property: "_entrada"; from: 0; to: 1; duration: 600 }
+        onVisibleChanged: if (visible) entradaSinProyecto.restart()
+        Component.onCompleted: if (visible) entradaSinProyecto.restart()
 
         Column {
             anchors.centerIn: parent
@@ -1092,8 +1119,12 @@ ApplicationWindow {
                 size: 46
                 tint: theme.accent
                 anchors.horizontalCenter: parent.horizontalCenter
+                opacity: sinProyecto._paso(0)
+                transform: Translate { y: sinProyecto._baja(0) }
             }
             Text {
+                opacity: sinProyecto._paso(1)
+                transform: Translate { y: sinProyecto._baja(1) }
                 text: "Todavía no hay ningún proyecto indexado"
                 color: theme.ink
                 font.pixelSize: theme.title
@@ -1103,6 +1134,8 @@ ApplicationWindow {
             }
             Text {
                 width: parent.width
+                opacity: sinProyecto._paso(2)
+                transform: Translate { y: sinProyecto._baja(2) }
                 text: "Elige una carpeta y Chimera lee el código, deduce qué "
                     + "hace cada archivo y dibuja cómo se conecta todo. No "
                     + "hace falta configurar nada."
@@ -1119,6 +1152,8 @@ ApplicationWindow {
                 iconName: "plus"
                 text: "Añadir proyecto"
                 accent: true
+                opacity: sinProyecto._paso(3)
+                transform: Translate { y: sinProyecto._baja(3) }
                 enabled: !app.projects.busy
                 onClicked: projectBar.openAddProjectDialog()
             }

@@ -62,6 +62,17 @@ Rectangle {
     border.width: 1
     border.color: theme.border
 
+    //: Al abrirse entra con fundido y 4 px desde arriba (190 ms); flota sobre el mapa con sombra.
+    transform: Translate { id: entradaY }
+    onVisibleChanged: if (visible) entrada.restart()
+    ParallelAnimation {
+        id: entrada
+        NumberAnimation { target: root; property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+        NumberAnimation { target: entradaY; property: "y"; from: theme.reducedMotion === true ? 0 : -4; to: 0; duration: theme.normal; easing.type: Easing.OutCubic }
+    }
+    Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+    Rectangle { z: -2; x: -3; y: 4; width: parent.width + 6; height: parent.height + 6; radius: parent.radius + 3; color: "#1a000000" }
+
     ColumnLayout {
         id: columna
         anchors.fill: parent

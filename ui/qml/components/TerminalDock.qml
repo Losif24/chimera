@@ -242,6 +242,16 @@ Item {
                 clip: true
                 model: terminalsModel
                 boundsBehavior: Flickable.StopAtBounds
+                //: Como las pestañas del editor: la nueva entra con fundido y un 6 % de escala,
+                //: y al cerrar una las vecinas se deslizan a su sitio. Sólo transform y opacidad.
+                add: Transition { ParallelAnimation {
+                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                    NumberAnimation { property: "scale"; from: theme.reducedMotion === true ? 1 : 0.94; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                } }
+                displaced: Transition { ParallelAnimation {
+                    NumberAnimation { property: "x"; duration: theme.fast; easing.type: Easing.OutCubic }
+                    NumberAnimation { properties: "opacity,scale"; to: 1; duration: theme.fast }
+                } }
 
                 delegate: Rectangle {
                     id: tab
@@ -255,7 +265,20 @@ Item {
                          : tab.hovered ? theme.raised : "transparent"
                     Behavior on color { ColorAnimation { duration: theme.fast } }
 
-                    Rectangle { visible: tab.current; width: parent.width; height: 2; color: theme.accent }
+                    //: La raya de la abierta crece desde el centro (110 ms), como en el editor.
+                    Rectangle {
+                        width: parent.width
+                        height: 2
+                        color: theme.accent
+                        opacity: tab.current ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity { NumberAnimation { duration: theme.fast } }
+                        transform: Scale {
+                            origin.x: tab.width / 2
+                            xScale: tab.current || theme.reducedMotion === true ? 1 : 0.3
+                            Behavior on xScale { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
+                        }
+                    }
                     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border }
 
                     Row {
@@ -336,7 +359,7 @@ Item {
                             anchors.centerIn: parent
                             name: "close"
                             size: 10
-                            tint: closeMouse.containsMouse ? theme.danger
+                            tint: closeMouse.containsMouse ? theme.ink
                                 : tab.current ? theme.ink_dim : theme.ink_faint
                         }
                         MouseArea {

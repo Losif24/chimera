@@ -54,7 +54,7 @@ Rectangle {
         Behavior on color { ColorAnimation { duration: theme.fast } }
     }
 
-    Icon {
+    IconoFundido {
         anchors.centerIn: parent
         name: "chevron-right"
         size: 12

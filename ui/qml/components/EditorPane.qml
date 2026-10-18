@@ -153,6 +153,8 @@ Item {
         pane._remaquetar();
     }
     readonly property int currentColumn: { editor.length; return tools.columnOf(editor.cursorPosition); }
+    //: Cuántos caracteres hay seleccionados (0 = nada), para el pie.
+    readonly property int seleccionLargo: Math.max(0, editor.selectionEnd - editor.selectionStart)
 
     signal zoomInRequested()
     signal zoomOutRequested()
@@ -559,6 +561,7 @@ Item {
         highlighter.pausar(false);
         highlighter.applyLineSpacing();
         if (primero !== texto && tools.quedaResto()) {
+            pane._lineasCargadas = pane._lineasPrimerTramo;
             pane.cargando = true;
             tools.deshacerActivo(false);        // lo que llega no es una edición
             cargaTramos.start();
@@ -568,6 +571,9 @@ Item {
     // ── abrir por tramos ─────────────────────────────────────────────────
     //: Llegando todavía: sólo lectura y sin guardar (se guardaría a medias).
     property bool cargando: false
+    //: Líneas ya puestas mientras llegan los tramos (aproximado: tramos × líneas por tramo),
+    //: para la barra de progreso de arriba. No lee `editor.lineCount`.
+    property int _lineasCargadas: 0
     property int _saltoPendiente: 0
     readonly property int _lineasPrimerTramo: 1500
     readonly property int _lineasPorTramo: 400
@@ -579,6 +585,7 @@ Item {
         onTriggered: {
             var trozo = tools.siguienteTramo(pane._lineasPorTramo);
             if (trozo) editor.insert(editor.length, trozo);
+            pane._lineasCargadas += pane._lineasPorTramo;
             if (!tools.quedaResto()) {
                 stop();
                 pane._terminarCarga();
@@ -2464,6 +2471,10 @@ Item {
     Rectangle {
         id: aviso
         visible: pane.loadError || pane.diskConflict
+        //: Rara y importante: entra con un fundido (190 ms) en vez de saltar; el hueco que
+        //: abre es el mismo de siempre (no se anima la altura: movería el código).
+        onVisibleChanged: if (visible && theme.reducedMotion !== true) entradaAviso.restart()
+        NumberAnimation { id: entradaAviso; target: aviso; property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -2723,8 +2734,10 @@ Item {
                     Item {
                         id: flecha
                         readonly property bool plegada: !!filaMargen.info && filaMargen.info.folded
+                        //: Aparecen y se van con un fundido corto (110 ms) al entrar el ratón en el margen.
                         visible: !!filaMargen.info && filaMargen.info.foldable
-                                 && (plegada || gutterHover.hovered)
+                        opacity: plegada || gutterHover.hovered ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: theme.fast } }
                         x: gutter._foldX
                         width: gutter._foldWidth
                         height: parent.height
@@ -3766,6 +3779,16 @@ Item {
     // pedida cerca del final de una línea larga —o de la última línea
     // visible— se cortaría a la mitad ahí dentro. Aquí, en las
     // coordenadas de `pane` directamente, no la recorta nadie.
+    //: Su sombra, de hermana (la lista recorta a sus hijas): flota igual que la barra de buscar.
+    //: Aparece y se va de golpe, como la lista: al escribir no se anima nada.
+    Rectangle {
+        visible: completionPopup.visible
+        z: 999
+        x: completionPopup.x - 2; y: completionPopup.y + 3
+        width: completionPopup.width + 4; height: completionPopup.height + 4
+        radius: completionPopup.radius + 2
+        color: "#33000000"
+    }
     Rectangle {
         id: completionPopup
         visible: false
@@ -4080,6 +4103,17 @@ Item {
         }
         visible: f !== null && pane._fichaRango !== null
         z: 900
+        //: Aparece con fundido y 4 px de bajada (190 ms); cambiar de símbolo con la ficha ya
+        //: abierta no la vuelve a animar.
+        onVisibleChanged: if (visible && theme.reducedMotion !== true) entradaFicha.restart()
+        transform: Translate { id: fichaY }
+        ParallelAnimation {
+            id: entradaFicha
+            NumberAnimation { target: fichaCard; property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+            NumberAnimation { target: fichaY; property: "y"; from: -4; to: 0; duration: theme.normal; easing.type: Easing.OutCubic }
+        }
+        Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+        Rectangle { z: -2; x: -3; y: 4; width: parent.width + 6; height: parent.height + 6; radius: parent.radius + 3; color: "#1a000000" }
         width: Math.min(480, pane.width - 16)
         height: fichaColumna.implicitHeight + 12
         x: Math.max(8, Math.min(ancla.x - 8, pane.width - width - 8))
@@ -4376,6 +4410,55 @@ Item {
         }
     }
 
+    // ── abriendo un archivo grande: progreso arriba, sin tocar el código ──
+    //: Una raya de 2 px que se llena (escala, no ancho) y una etiqueta «Abriendo · 40 %».
+    //: Sólo existe mientras llegan los tramos: en reposo no se pinta nada.
+    Item {
+        id: progresoCarga
+        readonly property real fraccion: pane._lineasAlAbrir > 0
+                                         ? Math.min(1, pane._lineasCargadas / pane._lineasAlAbrir) : 0
+        visible: opacity > 0
+        opacity: pane.cargando ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: theme.normal } }
+        z: 950
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: aviso.height
+        height: 26
+        Rectangle {
+            width: parent.width
+            height: 2
+            color: theme.accent
+            opacity: 0.85
+            transform: Scale {
+                xScale: progresoCarga.fraccion
+                Behavior on xScale { NumberAnimation { duration: theme.normal; easing.type: Easing.OutCubic } }
+            }
+        }
+        Rectangle {
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.top: parent.top
+            anchors.topMargin: 8
+            width: textoCarga.implicitWidth + 16
+            height: 20
+            radius: theme.radius_small
+            color: theme.overlay
+            border.width: 1
+            border.color: theme.border_strong
+            Text {
+                id: textoCarga
+                anchors.centerIn: parent
+                text: "Abriendo · " + Math.round(progresoCarga.fraccion * 100) + " %"
+                color: theme.ink_dim
+                font.pixelSize: theme.small
+                font.family: theme.ui
+                font.features: { "tnum": 1 }
+            }
+        }
+    }
+
     // ── buscar / reemplazar en este archivo (Ctrl+F) ────────────────────
     // Hermana del `RowLayout`, como `completionPopup`: flota encima del
     // editor sin que nadie la recorte.
@@ -4393,7 +4476,20 @@ Item {
         border.width: 1
         border.color: theme.border_strong
 
-        onVisibleChanged: if (visible) findField.forceActiveFocus()
+        onVisibleChanged: if (visible) {
+            findField.forceActiveFocus();
+            if (theme.reducedMotion !== true) entradaBuscar.restart();
+        }
+        //: Baja 6 px con fundido al abrirse (190 ms); al cerrarse, de golpe.
+        transform: Translate { id: buscarY }
+        ParallelAnimation {
+            id: entradaBuscar
+            NumberAnimation { target: findBar; property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+            NumberAnimation { target: buscarY; property: "y"; from: -6; to: 0; duration: theme.normal; easing.type: Easing.OutCubic }
+        }
+        //: Flota sobre el código: sombra en dos capas (elevación) bajo el borde.
+        Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+        Rectangle { z: -2; x: -3; y: 4; width: parent.width + 6; height: parent.height + 6; radius: parent.radius + 3; color: "#1a000000" }
 
         ColumnLayout {
             id: findColumn

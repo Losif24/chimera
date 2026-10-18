@@ -7,6 +7,7 @@ deshacer desde Windows); copiar nunca pisa: pone «nombre - copia».
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
@@ -94,6 +95,95 @@ def renombrar(raiz: str | Path, rel: str, nuevo: str) -> str:
         raise ValueError(f"Ya existe «{nuevo}» en esa carpeta.")
     origen.rename(destino)
     return _relativa(raiz, destino)
+
+
+def renombrar_ruta(origen: str | Path, nuevo: str) -> Path:
+    """Renombra un archivo o carpeta por su ruta ABSOLUTA (el árbol de CODE no
+    siempre cuelga de un proyecto). Mismas reglas que `renombrar`."""
+    origen = Path(origen)
+    if not origen.exists():
+        raise ValueError("Ya no existe.")
+    if origen.parent == origen:
+        raise ValueError("Esa ruta no se renombra desde Chimera.")
+    nuevo = validar_nombre(nuevo)
+    destino = origen.with_name(nuevo)
+    if destino.name == origen.name:
+        return origen
+    if destino.exists() and destino.name.lower() != origen.name.lower():
+        raise ValueError(f"Ya existe «{nuevo}» en esa carpeta.")
+    try:
+        origen.rename(destino)
+    except PermissionError:
+        raise ValueError("Windows no deja renombrarlo: algo lo está usando (una terminal o un "
+                         "programa con él abierto). Ciérralo y vuelve a intentarlo.") from None
+    return destino
+
+
+#: Tope de lo que se cuenta dentro de una carpeta, y de tiempo, para no colgar la ventana.
+_TOPE_CUENTA = 5000
+_TOPE_SEGUNDOS = 0.25
+#: Un archivo de texto más grande que esto no se lee entero sólo para contar líneas.
+_TOPE_LECTURA = 8 * 1024 * 1024
+
+
+def _fecha(t: float) -> str:
+    return time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(t))
+
+
+def propiedades(ruta: str | Path) -> dict:
+    """La ficha de un archivo o carpeta tal como está en el disco."""
+    from . import codificacion
+    p = Path(ruta)
+    info = p.stat()
+    es_carpeta = p.is_dir()
+    atributos = getattr(info, "st_file_attributes", 0)
+    out = {
+        "name": p.name or str(p), "path": str(p), "folder": str(p.parent), "isFolder": es_carpeta,
+        "ext": "" if es_carpeta else p.suffix.lower().lstrip("."),
+        "size": 0 if es_carpeta else info.st_size,
+        "sizeText": "" if es_carpeta else f"{_tamano(info.st_size)} ({info.st_size:,} bytes)".replace(",", " "),
+        "created": _fecha(info.st_ctime), "modified": _fecha(info.st_mtime), "accessed": _fecha(info.st_atime),
+        "readOnly": bool(atributos & 0x1) or not (info.st_mode & 0o200),
+        "hidden": bool(atributos & 0x2) or p.name.startswith("."),
+        "lines": -1, "encoding": "", "newline": "", "files": 0, "folders": 0, "truncated": False,
+    }
+    if es_carpeta:
+        t0, archivos_n, carpetas_n, total, pila = time.monotonic(), 0, 0, 0, [p]
+        while pila and not out["truncated"]:
+            try:
+                with os.scandir(pila.pop()) as it:
+                    for e in it:
+                        if e.name in OCULTOS:
+                            continue
+                        if e.is_dir(follow_symlinks=False):
+                            carpetas_n += 1
+                            pila.append(e.path)
+                        else:
+                            archivos_n += 1
+                            try:
+                                total += e.stat(follow_symlinks=False).st_size
+                            except OSError:
+                                pass
+                        if archivos_n + carpetas_n >= _TOPE_CUENTA or time.monotonic() - t0 > _TOPE_SEGUNDOS:
+                            out["truncated"] = True
+                            break
+            except OSError:
+                continue
+        out.update(files=archivos_n, folders=carpetas_n,
+                   sizeText=f"{_tamano(total)}" + ("+" if out["truncated"] else ""))
+    elif info.st_size <= _TOPE_LECTURA:
+        try:
+            crudo = p.read_bytes()
+        except OSError:
+            return out
+        leido = codificacion.leer(crudo)
+        if leido is not None and "\0" not in leido[0]:      # con ceros es binario
+            texto, nombre = leido
+            out["encoding"] = nombre
+            out["lines"] = (texto.count("\n") + (0 if not texto or texto.endswith("\n") else 1))
+            crlf, lf = texto.count("\r\n"), texto.count("\n")
+            out["newline"] = "" if not lf else ("CRLF" if crlf * 2 > lf else "LF")
+    return out
 
 
 def mover(raiz: str | Path, rel: str, rel_carpeta: str) -> str:

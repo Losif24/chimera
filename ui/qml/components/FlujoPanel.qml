@@ -166,23 +166,59 @@ ColumnLayout {
     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
     // ── sin nada que enseñar: decir por qué ────────────────────────────────
-    Text {
+    RowLayout {
         Layout.fillWidth: true
         Layout.margins: theme.space_3
         visible: root.pasos.length === 0
-        text: app.graph.flujoCargando
-              ? "Leyendo el código para seguir el recorrido… La primera vez tarda unos segundos; "
-                + "después queda guardado mientras no cambie ningún archivo."
-              : !app.graph.flujoDisponible
-                ? "El diagrama de flujo no está disponible para este proyecto. Reindexarlo (Ctrl+R) puede arreglarlo."
-                : root.entradas.length === 0
-                  ? "No se ha encontrado ningún punto de entrada (un main, el arranque de la app…): "
-                    + "no hay desde dónde empezar a recorrer el programa."
-                  : "Desde esta entrada no sale ninguna llamada que se pueda demostrar."
-        wrapMode: Text.WordWrap
-        color: theme.ink_dim
-        font.pixelSize: theme.body
-        font.family: theme.ui
+        spacing: theme.space_2
+
+        //: Mientras lee el código, el aro con punto del pie (sólo gira a la vista y sin animaciones
+        //: reducidas). El texto entra con un fundido corto cada vez que cambia el motivo.
+        Item {
+            id: aroFlujo
+            visible: app.graph.flujoCargando
+            Layout.alignment: Qt.AlignTop
+            Layout.topMargin: 3
+            implicitWidth: 12
+            implicitHeight: 12
+            Rectangle {
+                anchors.centerIn: parent
+                width: 10; height: 10; radius: 5
+                color: "transparent"
+                border.width: 2
+                border.color: Qt.alpha(theme.accent, 0.25)
+                Rectangle {
+                    x: (parent.width - width) / 2
+                    width: 4; height: 4; radius: 2
+                    color: theme.accent
+                }
+                RotationAnimation on rotation {
+                    running: aroFlujo.visible && theme.reducedMotion !== true
+                    loops: Animation.Infinite
+                    from: 0; to: 360; duration: 900
+                }
+            }
+        }
+
+        Text {
+            id: motivoVacio
+            Layout.fillWidth: true
+            onTextChanged: fundidoMotivo.restart()
+            NumberAnimation { id: fundidoMotivo; target: motivoVacio; property: "opacity"; from: 0.3; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+            text: app.graph.flujoCargando
+                  ? "Leyendo el código para seguir el recorrido… La primera vez tarda unos segundos; "
+                    + "después queda guardado mientras no cambie ningún archivo."
+                  : !app.graph.flujoDisponible
+                    ? "El diagrama de flujo no está disponible para este proyecto. Reindexarlo (Ctrl+R) puede arreglarlo."
+                    : root.entradas.length === 0
+                      ? "No se ha encontrado ningún punto de entrada (un main, el arranque de la app…): "
+                        + "no hay desde dónde empezar a recorrer el programa."
+                      : "Desde esta entrada no sale ninguna llamada que se pueda demostrar."
+            wrapMode: Text.WordWrap
+            color: theme.ink_dim
+            font.pixelSize: theme.body
+            font.family: theme.ui
+        }
     }
 
     // Una sola lista que sólo crea lo que se ve: un recorrido puede tener cientos de pasos.
@@ -423,6 +459,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     text: fila.titulo
                     color: fila.tenue ? theme.ink_dim : (fila.elegida ? theme.accent : theme.ink)
+                    Behavior on color { ColorAnimation { duration: theme.fast } }
                     font.pixelSize: theme.small
                     font.family: theme.mono
                     font.weight: fila.elegida ? Font.DemiBold : Font.Normal

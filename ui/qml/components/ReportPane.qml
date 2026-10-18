@@ -70,7 +70,7 @@ ColumnLayout {
                         anchors.centerIn: parent
                         spacing: 6
                         // En compacta, sólo el nombre: caben dos pestañas más sin el botón de «más».
-                        Icon {
+                        IconoFundido {
                             visible: !theme.compacta
                             name: tabDelegate.modelData.icon
                             size: 14
@@ -132,6 +132,9 @@ ColumnLayout {
                 radius: theme.radius
                 border.width: 1
                 border.color: theme.border_strong
+                //: Sombra en dos capas, como ThemedMenu.
+                Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+                Rectangle { z: -2; x: -3; y: 4; width: parent.width + 6; height: parent.height + 6; radius: parent.radius + 3; color: "#1a000000" }
             }
             delegate: MenuItem {
                 id: entry
@@ -201,9 +204,19 @@ ColumnLayout {
         ScrollBar.horizontal: ThinScrollBar {}
 
         // Cada pestaña empieza arriba: seguir a media altura de la anterior desorienta.
+        //: Y el documento nuevo entra con un fundido corto (sólo opacidad, 190 ms) en vez de saltar.
         Connections {
             target: app.reportsPane
-            function onTabChanged() { scroller.contentY = 0; scroller.contentX = 0; }
+            function onTabChanged() { scroller.contentY = 0; scroller.contentX = 0; fundidoPestana.restart(); }
+        }
+        NumberAnimation {
+            id: fundidoPestana
+            target: body
+            property: "opacity"
+            from: 0.3
+            to: 1
+            duration: theme.normal
+            easing.type: Easing.OutCubic
         }
 
         // Columnas para la versión en texto (la que se copia), medidas con la letra fija.

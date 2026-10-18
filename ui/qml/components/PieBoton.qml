@@ -23,6 +23,9 @@ Item {
 
     implicitWidth: Math.ceil(Math.max(etiqueta.implicitWidth, medida.advanceWidth)) + 2 * theme.space_2
     implicitHeight: 24
+    //: Se hunde al 96 % mientras se pulsa (150 ms), como IconButton; sin animaciones reducidas.
+    scale: raton.pressed && boton.enabled && theme.reducedMotion !== true ? 0.96 : 1.0
+    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
 
     activeFocusOnTab: true
     Accessible.role: Accessible.Button

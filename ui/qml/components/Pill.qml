@@ -34,6 +34,9 @@ Rectangle {
 
     Behavior on color { ColorAnimation { duration: theme.fast } }
     Behavior on border.color { ColorAnimation { duration: theme.fast } }
+    //: Se hunde al 96 % mientras se pulsa (150 ms), como IconButton; sin animaciones reducidas.
+    scale: mouse.pressed && pill.enabled && theme.reducedMotion !== true ? 0.96 : 1.0
+    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
 
     //: Se alcanza con Tab y se activa con Espacio o Intro, igual que con el clic; el doble clic
     //: (`activated`) sigue siendo sólo del ratón.
@@ -60,7 +63,7 @@ Rectangle {
             visible: pill.dot.a > 0
             anchors.verticalCenter: parent.verticalCenter
         }
-        Icon {
+        IconoFundido {
             name: pill.iconName
             visible: pill.iconName !== ""
             size: 14

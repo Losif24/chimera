@@ -94,6 +94,8 @@ class GraphItem(QQuickPaintedItem):
     nodeMenuRequested = Signal(str, float, float)
     backgroundClicked = Signal()
     viewChanged = Signal()
+    #: Zoom pedido a mano (rueda, + / −, los botones): QML enseña un momento el «N %».
+    zoomManual = Signal()
     insetsChanged = Signal()
     #: El hueco útil ha cambiado y ya está quieto: las vistas a medida se rehacen.
     viewportSettled = Signal()
@@ -835,6 +837,7 @@ class GraphItem(QQuickPaintedItem):
         target = max(MIN_ZOOM, min(MAX_ZOOM, self._zoom * factor))
         focus = self._usable_rect().center()
         self._animate_to(target, focus - (focus - self._pan) * (target / self._zoom))
+        self.zoomManual.emit()
 
     @Slot()
     def encajar(self) -> None:
@@ -1304,6 +1307,7 @@ class GraphItem(QQuickPaintedItem):
         step =WHEEL_STEP if event.angleDelta().y() > 0 else 1 / WHEEL_STEP
         self._zoom_at(step, QPointF(event.position()))
         event.accept()
+        self.zoomManual.emit()
 
     def geometryChange(self, new_geometry, old_geometry) -> None:
         super().geometryChange(new_geometry, old_geometry)

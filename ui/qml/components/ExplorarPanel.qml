@@ -602,7 +602,34 @@ Rectangle {
                 return d && d.ms !== undefined ? base + " · " + d.ms + " ms" : base;
             }
         }
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+        //: Buscando o leyendo la carpeta: un tramo claro recorre la raya (sólo mientras dura;
+        //: en reposo no se anima nada). Entra despacio: una búsqueda de pocos ms no parpadea.
+        Rectangle {
+            id: rayaOcupado
+            readonly property bool ocupado: panel._esperando || motor.estado === "leyendo"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: theme.border
+            clip: true
+            Rectangle {
+                id: tramoOcupado
+                width: Math.max(40, rayaOcupado.width * 0.3)
+                height: 1
+                color: theme.ink_dim
+                x: theme.reducedMotion === true ? 0 : -width
+                opacity: rayaOcupado.ocupado ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: theme.slow } }
+                NumberAnimation on x {
+                    running: tramoOcupado.visible && theme.reducedMotion !== true
+                    loops: Animation.Infinite
+                    from: -tramoOcupado.width
+                    to: rayaOcupado.width
+                    duration: 900
+                    easing.type: Easing.InOutQuad
+                }
+            }
+        }
 
         // ── la lista ──────────────────────────────────────────────────────
         ListView {

@@ -14,6 +14,13 @@ Popup {
     height: Math.min(620, (parent ? parent.height : 700) - 60)
     modal: true
     padding: theme.space_4
+    //: Como las ventanitas: fundido y crecer del 97 % al entrar, salida más corta.
+    Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.5) }
+    enter: Transition { ParallelAnimation {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "scale"; from: theme.reducedMotion === true ? 1 : 0.97; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+    } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: theme.fast } }
     background: Rectangle {
         color: theme.overlay
         radius: theme.radius

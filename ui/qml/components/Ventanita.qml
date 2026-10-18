@@ -18,14 +18,25 @@ Popup {
     width: 460
 
     Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.5) }
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.fast } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: theme.fast } }
+    //: Entra con fundido y crece del 97 % (190 ms); sale más corta (110 ms) y apenas encoge.
+    //: Con animaciones reducidas, sólo el fundido y de golpe (las duraciones del tema son 0).
+    enter: Transition { ParallelAnimation {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "scale"; from: theme.reducedMotion === true ? 1 : 0.97; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+    } }
+    exit: Transition { ParallelAnimation {
+        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: theme.fast; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "scale"; from: 1; to: theme.reducedMotion === true ? 1 : 0.98; duration: theme.fast; easing.type: Easing.OutCubic }
+    } }
 
     background: Rectangle {
         color: theme.overlay
         radius: theme.radius_large
         border.width: 1
         border.color: theme.border_strong
+        //: Sombra en dos capas bajo el canto (entra y sale con la ventanita).
+        Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+        Rectangle { z: -2; x: -3; y: 4; width: parent.width + 6; height: parent.height + 6; radius: parent.radius + 3; color: "#1a000000" }
     }
 
     contentItem: ColumnLayout {

@@ -26,7 +26,7 @@ Item {
     //: El archivo que se lleva pegado al ratón para soltarlo en otra carpeta ("" si ninguno).
     readonly property string carrying: canvas.carrying
 
-    function fit() { canvas.encajar(); }
+    function fit() { canvas.encajar(); zoomHud.mostrar(); }
     //: Abre el buscador del dibujo (lupa o Ctrl+F con el lienzo enfocado).
     function buscar() { buscador.abrir(); }
     function vecino(path, dx, dy) { return canvas.vecino(path, dx, dy); }
@@ -51,10 +51,13 @@ Item {
 
     Rectangle { anchors.fill: parent; color: theme.canvas }
 
+    //: Aparece y se va con un fundido corto, a la vez que el dibujo de antes se apaga.
     Text {
         z: 4
         anchors.centerIn: parent
-        visible: root.dibujando
+        opacity: root.dibujando ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: theme.fast } }
         text: "Dibujando…"
         color: theme.ink_dim
         font.pixelSize: theme.medium
@@ -71,16 +74,19 @@ Item {
         height: 2
         visible: app.graph.construyendo
         clip: true
+        //: Con animaciones reducidas la raya no corre: queda quieta a todo lo ancho, más tenue.
+        readonly property bool quieta: theme.reducedMotion === true
         Rectangle {
-            width: progreso.width * 0.22
+            width: progreso.quieta ? progreso.width : progreso.width * 0.22
             height: progreso.height
             color: theme.ink_dim
+            opacity: progreso.quieta ? 0.5 : 1
             NumberAnimation on x {
                 from: -progreso.width * 0.22
                 to: progreso.width
                 duration: 900
                 loops: Animation.Infinite
-                running: progreso.visible
+                running: progreso.visible && !progreso.quieta
                 easing.type: Easing.InOutQuad
             }
         }
@@ -114,6 +120,7 @@ Item {
         onNodeMenuRequested: function(path, x, y) { root.menuRequested(path, x, y); }
         onZoneMenuRequested: function(folder, x, y) { root.zoneMenuRequested(folder, x, y); }
         onNodeDropped: function(path, folder) { root.dropped(path, folder); }
+        onZoomManual: zoomHud.mostrar()
 
         // Ctrl+F es de la lista de archivos para la ventana; con el lienzo enfocado busca en el dibujo.
         // Esc, con el buscador abierto, lo cierra y vuelve a donde se estaba.
@@ -151,6 +158,8 @@ Item {
             color: Qt.alpha(theme.overlay, 0.94)
             border.width: 1
             border.color: theme.border
+            //: Flota sobre el mapa: una sombra cercana la separa del dibujo de debajo.
+            Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
 
             Row {
                 id: modeRow
@@ -186,6 +195,9 @@ Item {
                                 ? (theme.invert ? theme.ink_inverse : theme.accent)
                                 : modeMouse.containsMouse ? theme.ink : theme.ink_faint
 
+                            //: Al pulsar se hunde al 96 % (sólo escala: las vecinas no se mueven).
+                            scale: modeMouse.pressed && theme.reducedMotion !== true ? 0.96 : 1
+                            Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
                             Rectangle {
                                 anchors.fill: parent
                                 radius: theme.radius_small
@@ -197,7 +209,7 @@ Item {
                                 id: modeLabel
                                 anchors.centerIn: parent
                                 spacing: 6
-                                Icon {
+                                IconoFundido {
                                     name: modeTab.modelData.icon
                                     size: 14
                                     tint: modeTab.ink
@@ -227,6 +239,7 @@ Item {
             width: nombreVista.implicitWidth + 24
             radius: theme.radius
             color: theme.invert ? theme.accent : theme.accent_soft
+            //: Al cambiar de vista el nombre nuevo entra con fundido y 4 px desde abajo (190 ms).
             Text {
                 id: nombreVista
                 anchors.centerIn: parent
@@ -235,6 +248,13 @@ Item {
                 font.pixelSize: theme.small
                 font.family: theme.ui
                 font.weight: Font.DemiBold
+                transform: Translate { id: nombreVistaY }
+                onTextChanged: entradaNombreVista.restart()
+                ParallelAnimation {
+                    id: entradaNombreVista
+                    NumberAnimation { target: nombreVista; property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: nombreVistaY; property: "y"; from: theme.reducedMotion === true ? 0 : 4; to: 0; duration: theme.normal; easing.type: Easing.OutCubic }
+                }
             }
         }
 
@@ -326,6 +346,7 @@ Item {
                 Text {
                     text: modelData.nombre
                     color: ultima ? theme.ink : (miga.containsMouse ? theme.ink : theme.ink_faint)
+                    Behavior on color { ColorAnimation { duration: theme.fast } }
                     font.pixelSize: theme.body
                     font.family: theme.ui
                     font.weight: ultima ? Font.DemiBold : Font.Normal
@@ -408,9 +429,10 @@ Item {
         IconButton {
             iconName: "fit"
             tip: "Encajar todo  (F)"
-            onClicked: canvas.encajar()
+            onClicked: root.fit()
         }
         IconButton {
+            id: botonAcercar
             iconName: "zoom-in"
             tip: "Acercar  (+ o rueda)"
             onClicked: canvas.acercar(1.25)
@@ -434,6 +456,44 @@ Item {
             tip: (root.hayHojas ? "Guardar el grafo: PNG, SVG, PDF u hojas para una IA"
                                 : "Guardar el grafo: PNG, SVG o PDF") + "  (Ctrl+S)"
             onClicked: root.askForPng()
+        }
+    }
+
+    //: Al acercar, alejar o encajar a mano, cuánto: «N %» junto a los botones de zoom, 800 ms.
+    //: Los vuelos de cámara (buscar, entrar en un módulo) no lo enseñan. Cifras de ancho fijo.
+    Rectangle {
+        id: zoomHud
+        z: 6
+        anchors.right: tools.left
+        anchors.rightMargin: theme.space_2
+        y: tools.y + botonAcercar.y + botonAcercar.height + tools.spacing / 2 - height / 2
+        width: zoomTexto.implicitWidth + 20
+        height: 28
+        radius: theme.radius
+        color: Qt.alpha(theme.overlay, 0.97)
+        border.width: 1
+        border.color: theme.border_strong
+        property bool viva: false
+        opacity: viva ? 1 : 0
+        visible: opacity > 0
+        scale: viva || theme.reducedMotion === true ? 1 : 0.96
+        Behavior on opacity { NumberAnimation { duration: theme.fast } }
+        Behavior on scale { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
+        function mostrar() { viva = true; apagarZoom.restart(); }
+        Timer { id: apagarZoom; interval: 800; onTriggered: zoomHud.viva = false }
+        Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+        Text {
+            id: zoomTexto
+            anchors.centerIn: parent
+            text: {
+                var z = canvas.zoom * 100;
+                return (z >= 10 ? String(Math.round(z)) : z.toFixed(1).replace(".", ",")) + " %";
+            }
+            color: theme.ink
+            font.pixelSize: theme.small
+            font.family: theme.ui
+            font.weight: Font.DemiBold
+            font.features: { "tnum": 1 }
         }
     }
 

@@ -21,6 +21,10 @@ MenuItem {
     property bool marked: false
     //: Un título que agrupa las entradas de debajo: más pequeño, sin resaltarse ni poder pulsarse.
     property bool titulo: false
+    //: Icono de línea a la izquierda (nombre de `render/icons.py`); sin él la entrada queda como siempre.
+    property string iconName: ""
+    //: Acción que borra o pierde algo: se tiñe de peligro.
+    property bool danger: false
 
     enabled: !entry.titulo
     implicitHeight: entry.titulo ? 20 : 22
@@ -47,7 +51,7 @@ MenuItem {
 
     contentItem: Item {
         implicitWidth: label.implicitWidth + hintText.implicitWidth
-                       + (entry.checkColumn ? 24 : 12) + 40
+                       + (entry.iconName !== "" ? 32 : entry.checkColumn ? 24 : 12) + 40
         implicitHeight: entry.implicitHeight
 
         Icon {
@@ -58,16 +62,26 @@ MenuItem {
             size: 10
             tint: theme.accent
         }
+        Icon {
+            visible: entry.iconName !== ""
+            x: 10
+            anchors.verticalCenter: parent.verticalCenter
+            name: entry.iconName
+            size: 13
+            opacity: entry.enabled ? 1 : 0.5
+            tint: entry.danger ? theme.danger : entry.highlighted ? theme.accent : theme.ink_faint
+        }
         Text {
             id: label
             anchors.left: parent.left
-            anchors.leftMargin: entry.checkColumn ? 24 : 12
+            anchors.leftMargin: entry.iconName !== "" ? 32 : entry.checkColumn ? 24 : 12
             anchors.right: hintText.left
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             text: entry.text
             elide: Text.ElideRight
             color: !entry.enabled ? theme.ink_faint
+                 : entry.danger ? theme.danger
                  : entry.highlighted ? theme.accent : theme.ink_dim
             font.pixelSize: entry.titulo ? theme.tiny : theme.small
             font.weight: entry.titulo ? Font.DemiBold : Font.Normal

@@ -134,6 +134,29 @@ VentanaSinMarco {
         }
         return ultima;
     }
+    //: Cambia una pestaña de sitio dentro de su mitad (arrastrar o el menú). La abierta sigue
+    //: abierta: se busca por su ruta, que no cambia; los editores no se rehacen (el Repeater mueve).
+    function moverPestana(de, a) {
+        if (de === a || de < 0 || a < 0 || de >= openTabsModel.count || a >= openTabsModel.count) return;
+        if (root._grupoDe(de) !== root._grupoDe(a)) return;
+        var activa = root.currentIndex >= 0 && root.currentIndex < openTabsModel.count
+                     ? openTabsModel.get(root.currentIndex).path : "";
+        openTabsModel.move(de, a, 1);
+        for (var i = 0; i < openTabsModel.count; i++) {
+            if (openTabsModel.get(i).path !== activa) continue;
+            if (root.currentIndex !== i) root.currentIndex = i;
+            break;
+        }
+        root._revGrupos++;
+        root._sesionCambio();
+    }
+    //: La pestaña de al lado en la misma mitad (`paso` -1 izquierda, +1 derecha), o -1.
+    function _vecinaEnGrupo(i, paso) {
+        var g = root._grupoDe(i);
+        for (var j = i + paso; j >= 0 && j < openTabsModel.count; j += paso)
+            if (root._grupoDe(j) === g) return j;
+        return -1;
+    }
     //: Lleva una pestaña a la otra mitad (y el foco con ella). Con una sola pestaña en su
     //: mitad no hay nada que dividir: se dice cómo, en vez de dejar la otra mitad vacía.
     function moverALaOtraMitad(index) {
@@ -1431,9 +1454,9 @@ VentanaSinMarco {
     readonly property real _minFontScale: 0.6
     readonly property real _maxFontScale: 3.0
 
-    function zoomIn() { root.fontScale = Math.min(root._maxFontScale, Math.round((root.fontScale + 0.1) * 100) / 100); root._saveColors(); }
-    function zoomOut() { root.fontScale = Math.max(root._minFontScale, Math.round((root.fontScale - 0.1) * 100) / 100); root._saveColors(); }
-    function zoomReset() { root.fontScale = 1.0; root._saveColors(); }
+    function zoomIn() { root.fontScale = Math.min(root._maxFontScale, Math.round((root.fontScale + 0.1) * 100) / 100); root._saveColors(); zoomHud.mostrar(); }
+    function zoomOut() { root.fontScale = Math.max(root._minFontScale, Math.round((root.fontScale - 0.1) * 100) / 100); root._saveColors(); zoomHud.mostrar(); }
+    function zoomReset() { root.fontScale = 1.0; root._saveColors(); zoomHud.mostrar(); }
 
     function _saveColors() {
         app.setEditorPrefs({
@@ -1627,7 +1650,11 @@ VentanaSinMarco {
         case "codigo.definicion": { var p = root._paneEditable(); if (p) p.goToDefinition(); } break;
         case "codigo.referencias": { var p = root._paneEditable(); if (p) p.findReferences(); } break;
         case "codigo.usos": { var p = root._paneEditable(); if (p) p.possibleUses(); } break;
-        case "codigo.renombrar": { var p = root._paneEditable(); if (p) p.renameSymbol(); } break;
+        case "codigo.renombrar": {
+            // Con el teclado en el árbol, F2 es renombrar el ARCHIVO elegido; en el editor, el símbolo.
+            if (sidebar.teclado && sidebar.elegida !== "") { sidebar.renombrarElegida(); break; }
+            var p = root._paneEditable(); if (p) p.renameSymbol();
+        } break;
         case "buscar.proyecto": root.openSearch(); break;
         case "buscar.simbolos": root.buscarSimbolos(root._seleccionCorta(), ""); break;
         case "buscar.relacionado": root.relacionadoDelCursor(); break;
@@ -2542,6 +2569,7 @@ VentanaSinMarco {
         sidebar.reload();
         root.refreshGit(true);
         root.flash(root._conNotas("Guardado como " + shown.split("/").pop(), result));
+        pieGuardado.destello();
     }
     //: «Guardado» y, si al guardar se arregló algo (espacios del final, otra codificación), el qué.
     function _conNotas(frase, resultado) {
@@ -2652,6 +2680,7 @@ VentanaSinMarco {
             buscarPanel.motor.tocar(pane.diskPath);
             root._pedirSimbolos();
             root.flash(root._conNotas("Guardado", result));
+            pieGuardado.destello();
         } else {
             errorNote.text = "No se ha podido guardar: " + result.error;
         }
@@ -2985,6 +3014,10 @@ VentanaSinMarco {
                                 height: cabeceraIzq.estrecha ? 20 : 16
                                 radius: theme.radius_small
                                 color: elegida ? theme.accent : pestanaIzqRaton.containsMouse ? theme.raised : "transparent"
+                                Behavior on color { ColorAnimation { duration: theme.fast } }
+                                //: Se hunde al 96 % al pulsar (150 ms), como los demás botones.
+                                scale: pestanaIzqRaton.pressed && theme.reducedMotion !== true ? 0.96 : 1
+                                Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
                                 Icon {
                                     visible: cabeceraIzq.estrecha
                                     anchors.centerIn: parent
@@ -3067,11 +3100,24 @@ VentanaSinMarco {
                         anchors.fill: parent
                         visible: root.suelto("archivos") || root._pestanaIzquierda === "archivos"
                         spacing: 0
+                        //: Al volver a esta pestaña, el árbol entra con un fundido corto (110 ms).
+                        onVisibleChanged: if (visible && theme.reducedMotion !== true) fundidoArbol.restart()
+                        NumberAnimation { id: fundidoArbol; target: sidebar; property: "opacity"; from: 0; to: 1; duration: theme.fast; easing.type: Easing.OutCubic }
 
                         property var _all: []
                         //: {rutaDeCarpeta: true} = abierta. Todo nace cerrado y lo que se
                         //: abre se recuerda por proyecto o carpeta (`app.treeOpenFolders`).
                         property var _open: ({})
+                        //: La carpeta que se acaba de abrir o cerrar y cuándo: sus filas nuevas entran
+                        //: con fundido y su flecha gira. Pasados 300 ms no cuenta (filas que crea el scroll).
+                        property string _tocada: ""
+                        property double _tocadaEn: 0
+                        function _reciente() { return sidebar._tocada !== "" && Date.now() - sidebar._tocadaEn < 300; }
+                        //: La carpeta del archivo abierto y su nivel: su guía se enciende en las filas
+                        //: que cuelgan de ella (como la guía activa del código). -1 = en la raíz.
+                        readonly property string _carpetaAbierta: root.path.lastIndexOf("/") > 0
+                                                                  ? root.path.substring(0, root.path.lastIndexOf("/")) : ""
+                        readonly property int _nivelAbierta: _carpetaAbierta === "" ? -1 : _carpetaAbierta.split("/").length - 1
                         readonly property string _treeKey: root._claveActual
                         function _loadOpen() {
                             var next = {}, saved = sidebar._treeKey ? app.treeOpenFolders(sidebar._treeKey) : [];
@@ -3163,6 +3209,44 @@ VentanaSinMarco {
                         }
                         //: La fila elegida (clic o flechas): sobre ella actúan Intro y Supr.
                         property string elegida: ""
+                        //: La ruta que se está renombrando en línea ("" = ninguna) y el motivo del último rechazo.
+                        property string renombrando: ""
+                        property string renombrarError: ""
+                        function renombrarElegida() {
+                            var i = sidebar._indiceDe(sidebar.elegida);
+                            if (i < 0) return;
+                            sidebar.renombrarError = "";
+                            sidebar.renombrando = (tree.model || [])[i].path;
+                            tree.positionViewAtIndex(i, ListView.Contain);
+                        }
+                        function terminarRenombrar() {
+                            sidebar.renombrando = "";
+                            sidebar.renombrarError = "";
+                            arbolTeclas.forceActiveFocus();
+                        }
+                        //: Pide el cambio al disco; pestañas, árbol, git e índice se ponen al día al instante.
+                        function confirmarRenombrar(de, nombreNuevo) {
+                            var viejo = de.slice(de.lastIndexOf("/") + 1);
+                            nombreNuevo = nombreNuevo.trim();
+                            if (nombreNuevo === "" || nombreNuevo === viejo) { sidebar.terminarRenombrar(); return; }
+                            var deAbs = root._rutaDeFila(de);
+                            var r = app.renamePath(deAbs, nombreNuevo);
+                            if (!r.ok) { sidebar.renombrarError = r.error; return; }
+                            var aAbs = r.a.replace(/\\/g, "/");
+                            root.rutaMovida(deAbs, aAbs);
+                            sidebar.renombrando = "";
+                            sidebar.renombrarError = "";
+                            var relNueva = de.slice(0, de.lastIndexOf("/") + 1) + aAbs.slice(aAbs.lastIndexOf("/") + 1);
+                            sidebar.reload(true);
+                            root.refreshGit(true);
+                            if (!root.standalone) app.projects.reindex();
+                            sidebar.elegida = relNueva;
+                            Qt.callLater(function() {
+                                var j = sidebar._indiceDe(relNueva);
+                                if (j >= 0) sidebar.elegir(j);
+                                arbolTeclas.forceActiveFocus();
+                            });
+                        }
                         //: El teclado del árbol vive aquí y no en el ListView: éste pasa el foco a una fila, y
                         //: las filas se rehacen al abrir una carpeta o al cambiar algo en disco (se perdía).
                         Item {
@@ -3218,6 +3302,9 @@ VentanaSinMarco {
                                 if (f && f.isFolder) sidebar.toggleFolder(f.path);
                                 else if (f) root.openFile(f.path);
                                 return true;
+                            case Qt.Key_F2:
+                                if (f && !mods) { sidebar.renombrarElegida(); return true; }
+                                return false;
                             case Qt.Key_Delete:
                                 if (f && !mods) { root.aPapelera(f.path, f.isFolder); return true; }
                                 return false;
@@ -3236,6 +3323,8 @@ VentanaSinMarco {
                             return false;
                         }
                         function toggleFolder(path) {
+                            sidebar._tocada = path;
+                            sidebar._tocadaEn = Date.now();
                             var next = {};
                             for (var k in sidebar._open) next[k] = true;
                             if (next[path]) delete next[path]; else next[path] = true;
@@ -3396,8 +3485,24 @@ VentanaSinMarco {
                                 border.color: theme.ink_faint
                                 Behavior on color { ColorAnimation { duration: theme.fast } }
 
+                                //: Lo que cuelga de la carpeta recién abierta entra con fundido y 4 px
+                                //: de bajada (190 ms). Sólo opacidad y transform; el árbol no se mueve.
+                                transform: Translate { id: entradaFilaY }
+                                Component.onCompleted: {
+                                    if (theme.reducedMotion === true || !sidebar._reciente()) return;
+                                    if (modelData.path.indexOf(sidebar._tocada + "/") === 0) entradaFila.start();
+                                    else if (modelData.path === sidebar._tocada) giroFlecha.start();
+                                }
+                                ParallelAnimation {
+                                    id: entradaFila
+                                    NumberAnimation { target: filaArbol; property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                                    NumberAnimation { target: entradaFilaY; property: "y"; from: -4; to: 0; duration: theme.normal; easing.type: Easing.OutCubic }
+                                }
+
                                 // Guías de nivel: una raya tenue por carpeta de encima, como
                                 // en el código. Se ve de un vistazo qué cuelga de qué.
+                                readonly property int _guiaViva: sidebar._nivelAbierta >= 0
+                                    && modelData.path.indexOf(sidebar._carpetaAbierta + "/") === 0 ? sidebar._nivelAbierta : -1
                                 Repeater {
                                     model: modelData.depth
                                     delegate: Rectangle {
@@ -3405,17 +3510,25 @@ VentanaSinMarco {
                                         x: 12 + index * 15
                                         width: 1
                                         height: filaArbol.height
-                                        color: theme.border
+                                        color: index === filaArbol._guiaViva ? (theme.muted || theme.border_strong) : theme.border
                                     }
                                 }
 
                                 Icon {
+                                    id: flechaCarpeta
                                     visible: modelData.isFolder
                                     name: modelData.isFolder && modelData.expanded ? "chevron-down" : "chevron-right"
                                     size: 11
                                     tint: theme.ink_faint
                                     x: 7 + modelData.depth * 15
                                     anchors.verticalCenter: parent.verticalCenter
+                                    //: La flecha de la carpeta recién tocada gira desde donde estaba (110 ms).
+                                    NumberAnimation {
+                                        id: giroFlecha
+                                        target: flechaCarpeta; property: "rotation"
+                                        from: modelData.expanded ? -90 : 90; to: 0
+                                        duration: theme.fast; easing.type: Easing.OutCubic
+                                    }
                                 }
                                 Icon {
                                     visible: modelData.isFolder
@@ -3493,6 +3606,7 @@ VentanaSinMarco {
                                 //: Git: la letra a la derecha (M cambiado, U nuevo…) y el nombre de su color.
                                 readonly property string _git: root.gitLetra(modelData)
                                 Text {
+                                    visible: sidebar.renombrando !== modelData.path
                                     anchors.left: parent.left
                                     anchors.leftMargin: modelData.depth * 15 + (modelData.isFolder ? 42 : 32)
                                     anchors.right: parent.right
@@ -3531,6 +3645,8 @@ VentanaSinMarco {
                                         if (mouse.button === Qt.RightButton) {
                                             sidebarFileMenu.targetPath = modelData.path;
                                             sidebarFileMenu.targetIsFolder = modelData.isFolder;
+                                            sidebarFileMenu.targetName = modelData.name;
+                                            sidebarFileMenu.targetLogo = modelData.isFolder ? "" : (modelData.langIcon || "");
                                             sidebarFileMenu.popup();
                                             return;
                                         }
@@ -3542,6 +3658,53 @@ VentanaSinMarco {
                                     // Doble clic: abierto y a escribir.
                                     onDoubleClicked: if (!modelData.isFolder) root.openFile(modelData.path)
                                 }
+                                //: Renombrar en línea: el campo ocupa el sitio del nombre. Intro confirma, Esc cancela.
+                                Rectangle {
+                                    id: campoRenombrar
+                                    visible: sidebar.renombrando === modelData.path
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: modelData.depth * 15 + (modelData.isFolder ? 38 : 28)
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: 20
+                                    radius: theme.radius_small
+                                    color: theme.surface
+                                    border.width: 1
+                                    border.color: sidebar.renombrarError !== "" ? theme.danger : theme.accent
+                                    onVisibleChanged: if (visible) {
+                                        editorNombre.text = modelData.name;
+                                        editorNombre.forceActiveFocus();
+                                        var punto = modelData.name.lastIndexOf(".");
+                                        editorNombre.select(0, !modelData.isFolder && punto > 0 ? punto : modelData.name.length);
+                                    }
+                                    TextInput {
+                                        id: editorNombre
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 5
+                                        anchors.rightMargin: 5
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        clip: true
+                                        selectByMouse: true
+                                        color: theme.ink
+                                        selectionColor: theme.accent_soft
+                                        selectedTextColor: theme.ink
+                                        font.pixelSize: theme.small
+                                        font.family: theme.ui
+                                        onTextEdited: sidebar.renombrarError = ""
+                                        Keys.onReturnPressed: sidebar.confirmarRenombrar(modelData.path, text)
+                                        Keys.onEnterPressed: sidebar.confirmarRenombrar(modelData.path, text)
+                                        Keys.onEscapePressed: sidebar.terminarRenombrar()
+                                        onActiveFocusChanged: if (!activeFocus && campoRenombrar.visible
+                                                                  && sidebar.renombrarError === "")
+                                            sidebar.terminarRenombrar()
+                                    }
+                                    ToolTip {
+                                        visible: campoRenombrar.visible && sidebar.renombrarError !== ""
+                                        text: sidebar.renombrarError
+                                        y: parent.height + 2
+                                    }
+                                }
                                 ToolTip.visible: tHover.containsMouse && !modelData.isFolder
                                 ToolTip.delay: 700
                                 ToolTip.text: modelData.isFolder ? "" : modelData.folder
@@ -3552,56 +3715,101 @@ VentanaSinMarco {
                             id: sidebarFileMenu
                             property string targetPath: ""
                             property bool targetIsFolder: false
+                            property string targetName: ""
+                            property string targetLogo: ""
+                            menuWidth: 252
+                            itemHeight: 26
+                            elevated: true
 
+                            MenuCabecera {
+                                text: sidebarFileMenu.targetName
+                                logo: sidebarFileMenu.targetLogo
+                                iconName: sidebarFileMenu.targetIsFolder ? "folder" : "file"
+                                detalle: sidebarFileMenu.targetIsFolder ? "Carpeta"
+                                       : (sidebarFileMenu.targetName.indexOf(".") > 0
+                                          ? "Archivo ." + sidebarFileMenu.targetName.split(".").pop().toLowerCase() : "Archivo")
+                            }
+                            MenuLine {}
                             // En un archivo: en su carpeta, al lado.
-                            MenuItem {
+                            ThemedMenuItem {
                                 text: "Nuevo archivo aquí…"
+                                iconName: "file-plus"
+                                checkColumn: false
                                 onTriggered: root.nuevaEntrada("file", root._carpetaElegida())
                             }
-                            MenuItem {
+                            ThemedMenuItem {
                                 text: "Nueva carpeta aquí…"
+                                iconName: "folder-plus"
+                                checkColumn: false
                                 onTriggered: root.nuevaEntrada("folder", root._carpetaElegida())
+                            }
+                            ThemedMenuItem {
+                                text: "Abrir a un lado"
+                                hint: "Alt+clic"
+                                iconName: "split"
+                                checkColumn: false
+                                visible: !sidebarFileMenu.targetIsFolder
+                                height: visible ? implicitHeight : 0
+                                onTriggered: root.abrirAUnLado(sidebarFileMenu.targetPath)
+                            }
+                            ThemedMenuItem {
+                                text: "Abrir terminal aquí"
+                                iconName: "terminal"
+                                checkColumn: false
+                                onTriggered: root.openTerminalAt(sidebarFileMenu.targetPath, sidebarFileMenu.targetIsFolder)
+                            }
+                            MenuLine {}
+                            ThemedMenuItem {
+                                text: "Renombrar"
+                                hint: "F2"
+                                iconName: "edit"
+                                checkColumn: false
+                                onTriggered: Qt.callLater(function() { sidebar.elegida = sidebarFileMenu.targetPath; sidebar.renombrarElegida(); })
                             }
                             // Sólo tiene sentido con un proyecto de verdad detrás
                             // —el modo CODE (`root.standalone`) no tiene índice con
                             // el que saber qué imports reescribir—, así que ahí ni
                             // se ofrece.
-                            MenuItem {
+                            ThemedMenuItem {
                                 text: "Mover a otra capa…"
-                                visible: !sidebarFileMenu.targetIsFolder
-                                enabled: !root.standalone
-                                onTriggered: {
-                                    moveDialog.targetPath = sidebarFileMenu.targetPath;
-                                    moveDialog.open();
-                                }
+                                iconName: "move"
+                                checkColumn: false
+                                visible: !sidebarFileMenu.targetIsFolder && !root.standalone
+                                height: visible ? implicitHeight : 0
+                                onTriggered: { moveDialog.targetPath = sidebarFileMenu.targetPath; moveDialog.open(); }
                             }
-                            MenuItem {
-                                text: "Abrir a un lado  (Alt+clic)"
-                                visible: !sidebarFileMenu.targetIsFolder
-                                onTriggered: root.abrirAUnLado(sidebarFileMenu.targetPath)
-                            }
-                            MenuItem {
-                                text: "Abrir terminal aquí"
-                                onTriggered: root.openTerminalAt(sidebarFileMenu.targetPath,
-                                                                 sidebarFileMenu.targetIsFolder)
+                            ThemedMenuItem {
+                                text: "Propiedades"
+                                iconName: "info"
+                                checkColumn: false
+                                onTriggered: propiedadesCode.cargar().mostrar(root._rutaDeFila(sidebarFileMenu.targetPath))
                             }
                             MenuLine {}
-                            MenuItem {
+                            ThemedMenuItem {
                                 text: "Copiar la ruta"
+                                iconName: "copy"
+                                checkColumn: false
                                 onTriggered: root.copiarRutaDeFila(sidebarFileMenu.targetPath, false)
                             }
-                            MenuItem {
+                            ThemedMenuItem {
                                 text: "Copiar la ruta relativa"
+                                iconName: "link"
+                                checkColumn: false
                                 onTriggered: root.copiarRutaDeFila(sidebarFileMenu.targetPath, true)
                             }
-                            MenuItem {
+                            ThemedMenuItem {
                                 text: "Mostrar en el Explorador"
+                                iconName: "external"
+                                checkColumn: false
                                 onTriggered: app.revealInExplorer(root._rutaDeFila(sidebarFileMenu.targetPath))
                             }
                             MenuLine {}
-                            MenuAction {
+                            ThemedMenuItem {
                                 text: "Enviar a la Papelera…"
                                 hint: "Supr"
+                                iconName: "trash"
+                                checkColumn: false
+                                danger: true
                                 onTriggered: root.aPapelera(sidebarFileMenu.targetPath, sidebarFileMenu.targetIsFolder)
                             }
                         }
@@ -3612,6 +3820,9 @@ VentanaSinMarco {
                         parent: root.suelto("buscar") ? ventanaBuscar.hueco : huecoIzquierda
                         anchors.fill: parent
                         visible: root.suelto("buscar") || root._pestanaIzquierda === "buscar"
+                        //: Igual que el árbol: entra con un fundido corto al elegir BUSCAR.
+                        onVisibleChanged: if (visible && theme.reducedMotion !== true) fundidoBuscar.restart()
+                        NumberAnimation { id: fundidoBuscar; target: buscarPanel; property: "opacity"; from: 0; to: 1; duration: theme.fast; easing.type: Easing.OutCubic }
                         raiz: root._raizBusqueda
                         rutaActiva: root.rutaDisco
                         activo: root._buscarALaVista
@@ -3693,6 +3904,7 @@ VentanaSinMarco {
                                    + (hint ? tabHintText.implicitWidth + 6 : 0)
                                    + (iconSource ? 21 : 0) + 50))
                             height: lista ? lista.height : 0
+                            z: tabMouse._arrastrando ? 2 : 0
                             color: tab.current ? theme.background
                                  : tab.hovered ? theme.raised : "transparent"
                             Behavior on color { ColorAnimation { duration: theme.fast } }
@@ -3700,13 +3912,23 @@ VentanaSinMarco {
                             Accessible.name: model.path.split("/").pop() + (model.dirty ? " (sin guardar)" : "")
                             Accessible.selected: tab.current
 
+                            //: La raya crece desde el centro al elegir la pestaña (escala y fundido,
+                            //: 110 ms: no re-maqueta nada). Con animaciones reducidas, de golpe.
                             Rectangle {
-                                visible: tab.current
                                 x: 10
                                 width: parent.width - 20
                                 height: 2
                                 radius: 1
                                 color: tab.enfocada || !root.dividido ? theme.accent : theme.border_strong
+                                opacity: tab.current ? 1 : 0
+                                visible: opacity > 0
+                                transform: Scale {
+                                    origin.x: (tab.width - 20) / 2
+                                    xScale: tab.current || theme.reducedMotion === true ? 1 : 0.3
+                                    Behavior on xScale { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
+                                }
+                                Behavior on opacity { NumberAnimation { duration: theme.fast } }
+                                Behavior on color { ColorAnimation { duration: theme.fast } }
                             }
                             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.border }
 
@@ -3759,6 +3981,28 @@ VentanaSinMarco {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                                //: Arrastrar con el botón izquierdo la cambia de sitio: pasa a la de al lado
+                                //: cuando el ratón cruza el centro de esa (sin vaivén con anchos distintos).
+                                //: La lista no se queda el arrastre para desplazarse (la rueda sigue moviéndola).
+                                preventStealing: true
+                                cursorShape: _arrastrando ? Qt.ClosedHandCursor : Qt.ArrowCursor
+                                property real _x0: 0
+                                property bool _arrastrando: false
+                                onPressed: function(mouse) { _x0 = mouse.x; _arrastrando = false; }
+                                onReleased: _arrastrando = false
+                                onPositionChanged: function(mouse) {
+                                    if (!(mouse.buttons & Qt.LeftButton) || !tab.lista) return;
+                                    if (!_arrastrando && Math.abs(mouse.x - _x0) < 8) return;
+                                    _arrastrando = true;
+                                    var p = tabMouse.mapToItem(tab.lista.contentItem, mouse.x, tab.height / 2);
+                                    var destino = tab.lista.indexAt(p.x, p.y);
+                                    if (destino < 0 || destino === index) return;
+                                    var otra = tab.lista.itemAtIndex(destino);
+                                    if (!otra) return;
+                                    var centro = otra.x + otra.width / 2;
+                                    if ((destino > index && p.x > centro) || (destino < index && p.x < centro))
+                                        root.moverPestana(index, destino);
+                                }
                                 onClicked: function(mouse) {
                                     if (mouse.button === Qt.MiddleButton) root.closeTab(index);
                                     else if (mouse.button === Qt.RightButton) {
@@ -3788,20 +4032,25 @@ VentanaSinMarco {
                                 color: closeMouse.containsMouse ? theme.overlay : "transparent"
                                 Behavior on color { ColorAnimation { duration: theme.fast } }
 
+                                //: El punto de «sin guardar» aparece con un pequeño crecimiento la
+                                //: primera vez (raro); el cambio punto↔aspa al pasar el ratón, de golpe.
                                 Rectangle {
-                                    visible: !!model.dirty && !closeBtn.showClose
+                                    readonly property bool sucia: !!model.dirty
+                                    visible: sucia && !closeBtn.showClose
                                     anchors.centerIn: parent
                                     width: 8
                                     height: 8
                                     radius: 4
                                     color: theme.ink_dim
+                                    scale: sucia || theme.reducedMotion === true ? 1 : 0.25
+                                    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                                 }
                                 Icon {
                                     visible: closeBtn.showClose
                                     anchors.centerIn: parent
                                     name: "close"
                                     size: 10
-                                    tint: closeMouse.containsMouse ? theme.danger
+                                    tint: closeMouse.containsMouse ? theme.ink
                                         : tab.current ? theme.ink_dim : theme.ink_faint
                                 }
                                 MouseArea {
@@ -3838,6 +4087,19 @@ VentanaSinMarco {
                         currentIndex: root._visibleDe(grupo)
                         highlightMoveDuration: 0
                         delegate: pestanaDelegado
+                        //: Abrir: la pestaña entra con fundido y un 6 % de escala (190 ms); cerrar:
+                        //: las vecinas se deslizan a su sitio (110 ms). Sólo transform y opacidad.
+                        add: Transition { ParallelAnimation {
+                            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "scale"; from: theme.reducedMotion === true ? 1 : 0.94; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                        } }
+                        //: Una entrada interrumpida no deja la pestaña a medio fundir.
+                        displaced: Transition { ParallelAnimation {
+                            NumberAnimation { property: "x"; duration: theme.fast; easing.type: Easing.OutCubic }
+                            NumberAnimation { properties: "opacity,scale"; to: 1; duration: theme.fast }
+                        } }
+                        move: Transition { NumberAnimation { property: "x"; duration: theme.fast; easing.type: Easing.OutCubic } }
+                        moveDisplaced: Transition { NumberAnimation { property: "x"; duration: theme.fast; easing.type: Easing.OutCubic } }
                     }
 
                     // Con el editor dividido: la raya del asa sigue por la banda y, a su
@@ -3864,6 +4126,16 @@ VentanaSinMarco {
                         currentIndex: root._visibleDe(grupo)
                         highlightMoveDuration: 0
                         delegate: pestanaDelegado
+                        add: Transition { ParallelAnimation {
+                            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "scale"; from: theme.reducedMotion === true ? 1 : 0.94; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                        } }
+                        displaced: Transition { ParallelAnimation {
+                            NumberAnimation { property: "x"; duration: theme.fast; easing.type: Easing.OutCubic }
+                            NumberAnimation { properties: "opacity,scale"; to: 1; duration: theme.fast }
+                        } }
+                        move: Transition { NumberAnimation { property: "x"; duration: theme.fast; easing.type: Easing.OutCubic } }
+                        moveDisplaced: Transition { NumberAnimation { property: "x"; duration: theme.fast; easing.type: Easing.OutCubic } }
                     }
 
                     // Cuando no caben: un fundido en el borde cortado dice
@@ -4336,8 +4608,25 @@ VentanaSinMarco {
                                     return true;
                                 }).slice(0, 5);
                             }
-                            onVisibleChanged: if (visible) recargar()
-                            Component.onCompleted: recargar()
+                            onVisibleChanged: if (visible) { recargar(); entrar(); }
+                            Component.onCompleted: { recargar(); entrar(); }
+
+                            //: Entrada escalonada (rara: sin pestañas abiertas): cabecera, acciones y
+                            //: atajos, 100 ms uno tras otro, 300 ms cada uno, fundido y 12 px de subida.
+                            //: Sólo opacidad y transform: no re-maqueta. Con animaciones reducidas, nada.
+                            property real _entrada: 1
+                            function entrar() {
+                                if (theme.reducedMotion === true) { _entrada = 1; return; }
+                                entradaBienvenida.restart();
+                            }
+                            function _paso(i) {
+                                var t = Math.max(0, Math.min(1, (_entrada * 500 - i * 100) / 300));
+                                return 1 - Math.pow(1 - t, 3);
+                            }
+                            NumberAnimation {
+                                id: entradaBienvenida
+                                target: bienvenida; property: "_entrada"; from: 0; to: 1; duration: 500
+                            }
 
                             ColumnLayout {
                                 id: bienvenidaCol
@@ -4349,6 +4638,8 @@ VentanaSinMarco {
 
                                 RowLayout {
                                     spacing: 14
+                                    opacity: bienvenida._paso(0)
+                                    transform: Translate { y: 12 * (1 - bienvenida._paso(0)) }
                                     Image {
                                         source: Qt.resolvedUrl("../../../icon/chimera-sello.png")
                                         Layout.preferredWidth: 40
@@ -4388,6 +4679,8 @@ VentanaSinMarco {
 
                                 GridLayout {
                                     Layout.fillWidth: true
+                                    opacity: bienvenida._paso(1)
+                                    transform: Translate { y: 12 * (1 - bienvenida._paso(1)) }
                                     columns: bienvenida.width >= 760 && bienvenida.recientes.length > 0 ? 2 : 1
                                     columnSpacing: 32
                                     rowSpacing: 22
@@ -4484,6 +4777,8 @@ VentanaSinMarco {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 6
+                                    opacity: bienvenida._paso(2)
+                                    transform: Translate { y: 12 * (1 - bienvenida._paso(2)) }
                                     RotuloSeccion { text: "ATAJOS QUE AHORRAN TIEMPO" }
                                     Flow {
                                         Layout.fillWidth: true
@@ -4538,6 +4833,14 @@ VentanaSinMarco {
                             readonly property bool preparando: depuracion.estado === "preparando"
                             visible: root.depurando
                             z: 60
+                            //: Al empezar a depurar baja 6 px con fundido (190 ms); al acabar, de golpe.
+                            onVisibleChanged: if (visible && theme.reducedMotion !== true) entradaDepurar.restart()
+                            transform: Translate { id: depurarY }
+                            ParallelAnimation {
+                                id: entradaDepurar
+                                NumberAnimation { target: barraDepurar; property: "opacity"; from: 0; to: 1; duration: theme.normal; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: depurarY; property: "y"; from: -6; to: 0; duration: theme.normal; easing.type: Easing.OutCubic }
+                            }
                             anchors.right: parent.right
                             anchors.rightMargin: root.minimapOpen ? 96 : 18
                             anchors.top: parent.top
@@ -4903,6 +5206,14 @@ VentanaSinMarco {
                             visible: root.terminalOpen
                             active: false
                             source: active ? "TerminalDock.qml" : ""
+                            //: Al abrirla, su contenido aparece con un fundido corto y 6 px de subida
+                            //: (110 ms); el hueco no se anima: crecer el panel re-maquetaría el editor.
+                            opacity: root.terminalOpen ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
+                            transform: Translate {
+                                y: root.terminalOpen || theme.reducedMotion === true ? 0 : 6
+                                Behavior on y { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
+                            }
                         }
                         Binding { target: terminalCarga.item; property: "puedeSoltar"; value: !root.suelto("terminal"); when: terminalCarga.item !== null }
                         Binding { target: terminalCarga.item; property: "cwd"; value: root.standalone ? root.standaloneRoot : root._projectRoot(); when: terminalCarga.item !== null }
@@ -5475,12 +5786,24 @@ VentanaSinMarco {
                 anchors.rightMargin: theme.space_3
                 spacing: theme.space_4
 
+                //: Al guardar, «guardado» se enciende en blanco y se apaga despacio (~1 s): se
+                //: ve que el guardado llegó sin mirar el aviso. Sólo color: el pie no se mueve.
                 Text {
+                    id: pieGuardado
+                    property real _brillo: 0
+                    function destello() { destelloGuardado.restart(); }
                     visible: root.path !== ""
                     text: root.dirty ? "●  sin guardar" : "guardado"
-                    color: root.dirty ? theme.ink : theme.ink_faint
+                    color: root.dirty ? theme.ink
+                         : Qt.tint(theme.ink_faint, Qt.rgba(theme.ink.r, theme.ink.g, theme.ink.b, _brillo))
                     font.pixelSize: theme.small
                     font.family: theme.ui
+                    SequentialAnimation {
+                        id: destelloGuardado
+                        NumberAnimation { target: pieGuardado; property: "_brillo"; to: 1; duration: theme.fast }
+                        PauseAnimation { duration: 600 }
+                        NumberAnimation { target: pieGuardado; property: "_brillo"; to: 0; duration: theme.slow; easing.type: Easing.OutCubic }
+                    }
                 }
 
                 // Cómo va la ejecución; un clic abre la terminal.
@@ -5688,6 +6011,16 @@ VentanaSinMarco {
                         tip: "Ir a la línea…  (" + root.textoAtajo("ir.linea") + ")"
                         Layout.fillHeight: true
                         onPulsado: root.irALinea()
+                    }
+                    //: Con algo seleccionado, cuántos caracteres (sale a la izquierda de la posición).
+                    Text {
+                        readonly property int largo: root._activePane() ? (root._activePane().seleccionLargo || 0) : 0
+                        visible: largo > 0
+                        text: "Selección: " + largo
+                        color: theme.ink_dim
+                        font.pixelSize: theme.small
+                        font.family: theme.mono
+                        Layout.alignment: Qt.AlignVCenter
                     }
                     PieBoton {
                         id: pieSangria
@@ -5942,6 +6275,17 @@ VentanaSinMarco {
             hint: pestanaMenu.indice === root.currentIndex ? root.textoAtajo("editor.dividir") : ""
             enabled: openTabsModel.count > 1
             onTriggered: root.moverALaOtraMitad(pestanaMenu.indice)
+        }
+        //: Lo mismo que arrastrarla, sin arrastrar.
+        MenuAction {
+            text: "Moverla a la izquierda"
+            enabled: root._vecinaEnGrupo(pestanaMenu.indice, -1) >= 0
+            onTriggered: root.moverPestana(pestanaMenu.indice, root._vecinaEnGrupo(pestanaMenu.indice, -1))
+        }
+        MenuAction {
+            text: "Moverla a la derecha"
+            enabled: root._vecinaEnGrupo(pestanaMenu.indice, 1) >= 0
+            onTriggered: root.moverPestana(pestanaMenu.indice, root._vecinaEnGrupo(pestanaMenu.indice, 1))
         }
         MenuLine {}
         MenuAction {
@@ -7005,6 +7349,7 @@ VentanaSinMarco {
     // Diálogos que no se ven al abrir: se compilan y crean al primer uso (ver `Perezoso`).
     Perezoso { id: atajosDialog; archivo: "AtajosDialog.qml"; padre: root.contentItem }
     Perezoso { id: confirmarCode; archivo: "ConfirmarPopup.qml"; padre: root.contentItem }
+    Perezoso { id: propiedadesCode; archivo: "PropiedadesPopup.qml"; padre: root.contentItem }
     Perezoso {
         id: paletaCode
         archivo: "Paleta.qml"
@@ -7189,6 +7534,38 @@ VentanaSinMarco {
         }
     }
 
+    //: Al cambiar el zoom (Ctrl+rueda, Ctrl+±), su cifra en grande en el centro un momento:
+    //: con la rueda no hace falta mirar el pie. Fundido y un 4 % de escala; se va sola en 0,8 s.
+    Rectangle {
+        id: zoomHud
+        property bool _a: false
+        function mostrar() { zoomHud._a = true; zoomHudFin.restart(); }
+        Timer { id: zoomHudFin; interval: 800; onTriggered: zoomHud._a = false }
+        z: 50001
+        anchors.centerIn: parent
+        width: zoomHudTexto.implicitWidth + 36
+        height: 52
+        radius: theme.radius_large
+        color: theme.overlay
+        border.width: 1
+        border.color: theme.border_strong
+        opacity: _a ? 1 : 0
+        visible: opacity > 0
+        scale: _a || theme.reducedMotion === true ? 1 : 0.96
+        Behavior on opacity { NumberAnimation { duration: zoomHud._a ? theme.fast : theme.normal; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
+        Text {
+            id: zoomHudTexto
+            anchors.centerIn: parent
+            text: Math.round(root.fontScale * 100) + " %"
+            color: theme.ink
+            font.pixelSize: 22
+            font.family: theme.ui
+            font.weight: Font.DemiBold
+            font.features: { "tnum": 1 }
+        }
+    }
+
     Rectangle {
         z: 50000
         anchors.right: parent.right
@@ -7203,7 +7580,18 @@ VentanaSinMarco {
         border.color: theme.border_strong
         opacity: root._toastShown ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: theme.normal } }
+        Behavior on opacity { NumberAnimation { duration: root._toastShown ? theme.normal : theme.fast; easing.type: Easing.OutCubic } }
+        //: Sube 8 px al aparecer (190 ms) y se va más rápido (110 ms); con sombra en capas: flota.
+        transform: Translate {
+            y: root._toastShown || theme.reducedMotion === true ? 0 : 8
+            Behavior on y { NumberAnimation { duration: root._toastShown ? theme.normal : theme.fast; easing.type: Easing.OutCubic } }
+        }
+        Rectangle {
+            z: -1
+            x: -2; y: 3; width: parent.width + 4; height: parent.height + 4
+            radius: parent.radius + 2
+            color: "#40000000"
+        }
         Text {
             id: toastLabel
             anchors.centerIn: parent

@@ -98,7 +98,9 @@ Ventanita {
             height: 28
             radius: theme.radius_small
             color: esElegida ? theme.accent : raton.containsMouse && !esOrigen ? theme.raised : "transparent"
-            Icon {
+            //: Fondo y texto se funden a la vez (110 ms); el icono cruza su imagen (IconoFundido).
+            Behavior on color { ColorAnimation { duration: theme.fast } }
+            IconoFundido {
                 id: icono
                 anchors.left: parent.left
                 anchors.leftMargin: 9
@@ -117,6 +119,7 @@ Ventanita {
                       : parent.modelData === "." ? "(raíz del proyecto)" : parent.modelData + "/"
                 elide: Text.ElideMiddle
                 color: parent.esElegida ? theme.ink_inverse : parent.esOrigen ? theme.ink_faint : theme.ink
+                Behavior on color { ColorAnimation { duration: theme.fast } }
                 font.pixelSize: theme.body
                 font.family: parent.esNueva ? theme.ui : theme.mono
                 font.weight: parent.esNueva ? Font.DemiBold : Font.Normal

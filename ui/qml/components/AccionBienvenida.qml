@@ -11,11 +11,13 @@ Rectangle {
     signal clicked()
     implicitHeight: 32
     radius: 6
-    color: accionMouse.containsMouse ? theme.raised : "transparent"
+    color: accionMouse.pressed ? theme.accent_soft : accionMouse.containsMouse ? theme.raised : "transparent"
     Behavior on color { ColorAnimation { duration: theme.fast } }
+    //: Al pasar el ratón, el icono se adelanta 2 px (150 ms): señala la fila sin mover el texto.
     Icon {
         id: accionIcono
-        x: 10
+        x: accionMouse.containsMouse && theme.reducedMotion !== true ? 12 : 10
+        Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
         anchors.verticalCenter: parent.verticalCenter
         name: accion.iconName
         size: 14
@@ -23,8 +25,8 @@ Rectangle {
     }
     Text {
         id: accionTexto
-        anchors.left: accionIcono.right
-        anchors.leftMargin: 10
+        anchors.left: parent.left
+        anchors.leftMargin: 34      // 10 + icono de 14 + 10: fijo, el icono se mueve solo
         anchors.verticalCenter: parent.verticalCenter
         text: accion.texto
         color: accionMouse.containsMouse ? theme.ink : theme.ink_dim

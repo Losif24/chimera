@@ -26,15 +26,21 @@ Rectangle {
             height: 12
             visible: strip.busy
             anchors.verticalCenter: parent.verticalCenter
+            //: Un aro tenue con un punto que da la vuelta (un aro liso girando no se ve moverse).
+            //: Sólo gira mientras hay trabajo y sin animaciones reducidas; quieto, lo dice el texto.
             Rectangle {
                 anchors.centerIn: parent
                 width: 10; height: 10; radius: 5
                 color: "transparent"
                 border.width: 2
-                border.color: theme.accent
-                opacity: 0.9
+                border.color: Qt.alpha(theme.accent, 0.25)
+                Rectangle {
+                    x: (parent.width - width) / 2
+                    width: 4; height: 4; radius: 2
+                    color: theme.accent
+                }
                 RotationAnimation on rotation {
-                    running: strip.busy
+                    running: strip.busy && theme.reducedMotion !== true
                     loops: Animation.Infinite
                     from: 0; to: 360; duration: 900
                 }

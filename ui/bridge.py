@@ -3064,6 +3064,34 @@ class Bridge(QObject):
             return {"ok": False, "error": str(error)}
         return {"ok": True, "error": ""}
 
+    @Slot(str, str, result="QVariantMap")
+    def renamePath(self, path: str, nuevo: str) -> dict:
+        """Renombra un archivo o carpeta del árbol de CODE por su ruta absoluta.
+        Devuelve la ruta nueva; el vigía del árbol y `rutaMovida` hacen el resto."""
+        absoluta = self._resolve_editable_path(path)
+        if absoluta is None:
+            return {"ok": False, "error": "Ya no existe.", "a": ""}
+        view = self.session.view
+        raices = {Path(r).resolve() for r in (str(view.root) if view is not None else "", self._vigia.raiz) if r}
+        if absoluta.resolve() in raices:
+            return {"ok": False, "error": "La carpeta abierta se renombra desde fuera de Chimera.", "a": ""}
+        try:
+            destino = archivos.renombrar_ruta(absoluta, nuevo)
+        except (OSError, ValueError) as error:
+            return {"ok": False, "error": str(error), "a": ""}
+        return {"ok": True, "error": "", "a": str(destino)}
+
+    @Slot(str, result="QVariantMap")
+    def pathProperties(self, path: str) -> dict:
+        """Las propiedades en disco de un archivo o carpeta (para la ficha de CODE)."""
+        absoluta = self._resolve_editable_path(path)
+        if absoluta is None or not absoluta.exists():
+            return {"ok": False, "error": "Ya no existe."}
+        try:
+            return {"ok": True, "error": "", **archivos.propiedades(absoluta)}
+        except OSError as error:
+            return {"ok": False, "error": str(error)}
+
     @Slot(result="QVariantMap")
     def editorColorDefaults(self) -> dict:
         """El resaltado de fábrica, para «Restablecer»."""

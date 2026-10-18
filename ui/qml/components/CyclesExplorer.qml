@@ -72,6 +72,7 @@ ColumnLayout {
             width: catLabel.implicitWidth + 20
             radius: 11
             color: rompe ? theme.ink : "transparent"
+            Behavior on color { ColorAnimation { duration: theme.fast } }
             border.width: rompe ? 0 : 1
             border.color: theme.ink_dim
             Text {
@@ -79,6 +80,7 @@ ColumnLayout {
                 anchors.centerIn: parent
                 text: root.activeCycle ? root.activeCycle.etiqueta : ""
                 color: parent.rompe ? theme.canvas : theme.ink
+                Behavior on color { ColorAnimation { duration: theme.fast } }
                 font.pixelSize: theme.tiny
                 font.family: theme.ui
                 font.weight: Font.DemiBold

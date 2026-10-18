@@ -18,6 +18,7 @@ ComboBox {
     background: Rectangle {
         radius: theme.radius
         color: control.hovered ? theme.raised : theme.background
+        Behavior on color { ColorAnimation { duration: theme.fast } }
         border.width: 1
         border.color: control.activeFocus || control.popup.visible
                       ? theme.accent : theme.border
@@ -59,12 +60,18 @@ ComboBox {
         width: control.width
         implicitHeight: Math.min(contentItem.implicitHeight + 8, 340)
         padding: 4
+        //: Como los menús: un fundido corto de opacidad al abrir y otro más corto al cerrar.
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: theme.fast } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Math.round(theme.fast * 0.7) } }
 
         background: Rectangle {
             color: theme.overlay
             radius: theme.radius
             border.width: 1
             border.color: theme.border_strong
+            //: Sombra en dos capas, como ThemedMenu.
+            Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+            Rectangle { z: -2; x: -3; y: 4; width: parent.width + 6; height: parent.height + 6; radius: parent.radius + 3; color: "#1a000000" }
         }
 
         contentItem: ListView {

@@ -33,6 +33,9 @@ Rectangle {
     color: Qt.alpha(theme.overlay, 0.97)
     border.width: 1
     border.color: theme.border_strong
+    //: Flota sobre el dibujo: sombra en dos capas bajo el borde (se funde con él al abrir y cerrar).
+    Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+    Rectangle { z: -2; x: -3; y: 4; width: parent.width + 6; height: parent.height + 6; radius: parent.radius + 3; color: "#1a000000" }
 
     function abrir() {
         if (!root.abierto) {
@@ -178,6 +181,8 @@ Rectangle {
             visible: count > 0
             clip: true
             model: root.filas
+            //: Al filtrar, las filas se encienden en cascada corta (sólo opacidad; ver EntradaFiltrada).
+            populate: EntradaFiltrada {}
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
 

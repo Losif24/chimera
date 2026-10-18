@@ -85,7 +85,7 @@ Button {
         id: contentRow
         spacing: (control.text && control.iconName) ? 7 : 0
 
-        Icon {
+        IconoFundido {
             id: icon
             name: control.iconName
             tint: control.ink
@@ -111,6 +111,9 @@ Button {
         }
     }
 
+    //: Los de sólo icono se anuncian con su ayuda, sin el atajo entre paréntesis.
+    Accessible.name: text !== "" ? text : (tip !== "" ? tip.replace(/\s+\(.*\)$/, "") : iconName)
+    Accessible.description: tip
     ToolTip.visible: hovered && (tip !== "" || text === "")
     ToolTip.delay: 500
     ToolTip.text: tip || text

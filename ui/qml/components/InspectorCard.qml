@@ -49,6 +49,13 @@ Rectangle {
     Behavior on opacity { NumberAnimation { duration: theme.fast } }
     Behavior on height { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
     Behavior on border.color { ColorAnimation { duration: theme.fast } }
+    //: Al aparecer sube 4 px a la vez que el fundido; flota sobre el mapa: sombra en dos capas.
+    transform: Translate {
+        y: card.hasInfo && !card.oculta || theme.reducedMotion === true ? 0 : 4
+        Behavior on y { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
+    }
+    Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#33000000" }
+    Rectangle { z: -2; x: -3; y: 4; width: parent.width + 6; height: parent.height + 6; radius: parent.radius + 3; color: "#1a000000" }
 
     // Pasivo: sabe si el ratón está encima aunque esté sobre uno de los botones de dentro.
     HoverHandler { id: sobre }

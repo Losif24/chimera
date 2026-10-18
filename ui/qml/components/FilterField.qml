@@ -110,7 +110,8 @@ Rectangle {
             anchors.centerIn: parent
             name: "close"
             size: field.compact ? 10 : 13
-            tint: clearMouse.containsMouse ? theme.danger : theme.ink_faint
+            //: Vaciar el filtro no es peligroso: al pasar se aclara, sin rojo.
+            tint: clearMouse.containsMouse ? theme.ink : theme.ink_faint
             visible: input.text !== ""
         }
         MouseArea {

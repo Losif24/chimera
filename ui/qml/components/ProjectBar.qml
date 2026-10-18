@@ -117,7 +117,7 @@ Rectangle {
             danger: true
             enabled: !app.projects.busy && app.projects.current !== ""
             tip: "Olvidar este proyecto. Borra el índice; el código no se toca."
-            onClicked: confirm.open()
+            onClicked: bar.preguntarOlvidar()
         }
 
         Rectangle {
@@ -168,40 +168,18 @@ Rectangle {
         onAccepted: bar.openCode(selectedFolder)
     }
 
-    Dialog {
-        id: confirm
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        title: "Olvidar «" + app.projects.current + "»"
-        standardButtons: Dialog.Yes | Dialog.No
-        onAccepted: {
-            var name = app.projects.current;
-            app.projects.forget(name);
-            bar.flash("Olvidado: " + name);
-        }
-
-        background: Rectangle {
-            color: theme.overlay
-            radius: theme.radius_large
-            border.width: 1
-            border.color: theme.border_strong
-        }
-        header: Text {
-            text: confirm.title
-            color: theme.ink
-            font.pixelSize: theme.medium
-            font.family: theme.ui
-            font.weight: Font.DemiBold
-            padding: theme.space_4
-        }
-        contentItem: Text {
-            text: "Se borra el índice y sale de la lista.\nEl código fuente no se toca."
-            color: theme.ink_dim
-            font.pixelSize: theme.body
-            font.family: theme.ui
-            leftPadding: theme.space_4
-            rightPadding: theme.space_4
-            bottomPadding: theme.space_2
-        }
+    //: La pregunta con la piel de la ventana (el `Dialog` de serie ponía «Yes / No» en inglés).
+    //: El nombre se fija al preguntar: si el proyecto cambia con el aviso abierto, se olvida el preguntado.
+    ConfirmarPopup { id: confirm }
+    function preguntarOlvidar() {
+        var name = app.projects.current;
+        confirm.preguntar("Olvidar «" + name + "»",
+                          "Se borra el índice y sale de la lista.",
+                          "El código fuente no se toca.",
+                          "Olvidar", "trash",
+                          function() {
+                              app.projects.forget(name);
+                              bar.flash("Olvidado: " + name);
+                          });
     }
 }

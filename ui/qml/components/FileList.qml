@@ -154,6 +154,7 @@ ColumnLayout {
             clip: true
             spacing: 1
             model: root.symbolHits
+            populate: EntradaFiltrada {}
             ScrollBar.vertical: ThinScrollBar {}
 
             delegate: Rectangle {
@@ -216,6 +217,8 @@ ColumnLayout {
         Layout.fillHeight: true
         clip: true
         model: app.files
+        //: Al filtrar, las filas se encienden en cascada corta (sólo opacidad; ver EntradaFiltrada).
+        populate: EntradaFiltrada {}
         spacing: 1
         cacheBuffer: 400
         ScrollBar.vertical: ThinScrollBar {}
