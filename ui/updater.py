@@ -180,6 +180,13 @@ def argumentos_instalador(log: Path) -> str:
     return " ".join([*SILENT_ARGS, f'/LOG="{log}"'])
 
 
+def arrancado(resultado) -> bool:
+    """Lo que da `startDetached`: la estática, `(bool, pid)`; la de un `QProcess`, sólo el bool
+    (PySide6 6.10). Desempaquetar el bool lanzaba TypeError con el instalador YA en marcha: el
+    launcher no se cerraba y se colgaba mientras el instalador le borraba `_internal`."""
+    return bool(resultado[0] if isinstance(resultado, tuple) else resultado)
+
+
 def escribir_marca(destino: str, instalador: str, ahora: float | None = None) -> bool:
     """Apunta qué se va a instalar, para comprobar en el arranque siguiente que llegó."""
     datos = {"de": __version__, "a": destino, "instalador": instalador,
@@ -492,7 +499,7 @@ class Updater(QObject):
         proceso = QProcess()
         proceso.setProgram(self._installer)
         proceso.setNativeArguments(argumentos_instalador(log_instalador()))
-        ok, _pid = proceso.startDetached()
+        ok = arrancado(proceso.startDetached())
         if not ok:
             marca_instalacion().unlink(missing_ok=True)
         return bool(ok)

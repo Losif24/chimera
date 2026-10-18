@@ -164,6 +164,38 @@ def deliver(role: str, message: dict, patience_ms: int = _ACK_MS) -> bool:
         time.sleep(0.1)
 
 
+#: Los «quit» de `despedir` en vuelo: uno por rol.
+_DESPEDIDAS: dict[str, QLocalSocket] = {}
+#: Sin respuesta ni desconexión en este plazo, se suelta y se puede volver a pedir.
+_DESPEDIDA_MS = 30000
+
+
+def despedir(role: str) -> None:
+    """Pide a `role` que se cierre SIN esperar su «ok», para repetirlo desde un temporizador.
+    Con `deliver`, el launcher se congelaba al actualizar: 1,5 s por reserva y vuelta, y con la
+    reserva ya saliendo (sin bucle de eventos) nadie contesta. Sin escuchar aún, la vuelta
+    siguiente reintenta; conectado, no se repite hasta que se vaya o caduque."""
+    if role in _DESPEDIDAS or not is_running(role):
+        return
+    sock = QLocalSocket()
+    _DESPEDIDAS[role] = sock
+    payload = json.dumps({"cmd": "quit"}).encode("utf-8") + b"\n"
+
+    def soltar(*_):
+        if _DESPEDIDAS.get(role) is sock:
+            del _DESPEDIDAS[role]
+            sock.deleteLater()
+
+    reloj = QTimer(sock)
+    reloj.setSingleShot(True)
+    reloj.timeout.connect(soltar)
+    reloj.start(_DESPEDIDA_MS)
+    sock.connected.connect(lambda: sock.write(payload))
+    sock.disconnected.connect(soltar)
+    sock.errorOccurred.connect(soltar)
+    sock.connectToServer(server_name(role))
+
+
 def launch_command(role: str, message: dict | None = None) -> tuple[str, list[str]]:
     """Programa y argumentos para arrancar un rol: el .exe hermano si está
     empaquetado; si no, `pythonw chimera.py <comando>` (sin consola)."""

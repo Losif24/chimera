@@ -71,6 +71,32 @@ class Canal(unittest.TestCase):
         self.assertIn('"focus"', args[3])
         self.assertIn(Path(programa).name.lower(), ("python.exe", "pythonw.exe", "python", "pythonw"))
 
+    def test_despedir_no_espera_y_no_se_repite(self):
+        # Con candado y sin escuchar (una reserva a medio montar): vuelve al instante y no deja
+        # nada en vuelo, para que la vuelta siguiente reintente.
+        self.assertTrue(ipc._acquire("db"))
+        try:
+            inicio = time.monotonic()
+            ipc.despedir("db")
+            self.assertLess(time.monotonic() - inicio, 0.5)
+            self.assertTrue(_esperar(lambda: "db" not in ipc._DESPEDIDAS, 2))
+        finally:
+            ipc._release("db")
+        # Escuchando: le llega «quit» una sola vez aunque se pida en cada vuelta.
+        hub = ipc.Hub("analysis")
+        recibidos = []
+        hub.messageReceived.connect(recibidos.append)
+        self.assertTrue(hub.listen())
+        try:
+            for _ in range(3):
+                ipc.despedir("analysis")
+            self.assertTrue(_esperar(lambda: recibidos, 3))
+            self.assertFalse(_esperar(lambda: len(recibidos) > 1, 0.3))
+            self.assertEqual(recibidos, [{"cmd": "quit"}])
+        finally:
+            hub.close()
+        self.assertTrue(_esperar(lambda: "analysis" not in ipc._DESPEDIDAS, 3))
+
     def test_mensajes_de_ida_y_candado_por_rol(self):
         hub = ipc.Hub("code")
         recibidos = []
@@ -352,6 +378,23 @@ class ActualizacionSegura(unittest.TestCase):
 
     def test_carpeta_inexistente_no_rompe(self):
         self.assertEqual(updater.instaladores_obsoletos(self._dir / "nada"), [])
+
+    def test_arrancado_vale_con_bool_y_con_tupla(self):
+        self.assertTrue(updater.arrancado(True))
+        self.assertTrue(updater.arrancado((True, 1234)))
+        self.assertFalse(updater.arrancado(False))
+        self.assertFalse(updater.arrancado((False, 0)))
+
+    def test_instalar_lanza_y_devuelve_true(self):
+        # 1.18.2-1.21.0: `ok, _pid = startDetached()` reventaba con el instalador ya lanzado y el
+        # launcher no se cerraba. Aquí el «instalador» es pythonw: sin ventana, sale con error.
+        programa = Path(sys.executable).with_name("pythonw.exe")
+        if not programa.is_file():
+            self.skipTest("sin pythonw.exe")
+        u = updater.Updater()
+        u._state, u._installer, u._target = "ready", str(programa), "99.0.0"
+        self.assertTrue(u.install())
+        self.assertEqual(updater.leer_marca()["a"], "99.0.0")
 
 
 if __name__ == "__main__":

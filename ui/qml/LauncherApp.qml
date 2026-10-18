@@ -323,8 +323,10 @@ ApplicationWindow {
         }
         updater.limpiarDescargas();
     }
+    //: El instalador ya va: un segundo clic lanzaba otro encima (17/10, dos a la vez).
+    property bool _instalando: false
     function startInstall() {
-        if (updater.state !== "ready") return;
+        if (updater.state !== "ready" || installWait.running || win._instalando) return;
         app.pausarReservas(true);
         if (app.anyAppRunning()) installDialog.open();
         else win._esperarYInstalar();
@@ -334,8 +336,9 @@ ApplicationWindow {
         installWait.start();
     }
     function _runInstaller() {
+        win._instalando = true;
         if (updater.install()) Qt.quit();
-        else { app.pausarReservas(false); win.notify("No se pudo lanzar el instalador."); }
+        else { win._instalando = false; app.pausarReservas(false); win.notify("No se pudo lanzar el instalador."); }
     }
     Timer {
         id: installWait

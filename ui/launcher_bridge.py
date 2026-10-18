@@ -201,9 +201,9 @@ class LauncherBridge(QObject):
 
     @staticmethod
     def _soltar_reservas() -> None:
+        # Sin esperar respuesta: se repite cada 700 ms al actualizar (ver `ipc.despedir`).
         for reserva in ipc.RESERVAS.values():
-            if ipc.is_running(reserva):
-                ipc.deliver(reserva, {"cmd": "quit"})
+            ipc.despedir(reserva)
 
     @Slot(result=bool)
     def anyAppRunning(self) -> bool:
