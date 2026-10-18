@@ -395,6 +395,19 @@ class ActualizacionSegura(unittest.TestCase):
         u._state, u._installer, u._target = "ready", str(programa), "99.0.0"
         self.assertTrue(u.install())
         self.assertEqual(updater.leer_marca()["a"], "99.0.0")
+        self.assertEqual(len(list((self._dir / "copias").glob("antes-de-99.0.0-*"))), 1)
+
+    def test_copia_los_datos_y_guarda_las_ultimas(self):
+        (self._dir / "proyectos.json").write_text('{"X": {}}', encoding="utf-8")
+        (self._dir / "sesion_code.json").write_text("{}", encoding="utf-8")
+        (self._dir / "logs").mkdir()
+        (self._dir / "logs" / "launcher.log").write_text("x", encoding="utf-8")
+        hechas = [updater.copiar_datos(v, ahora=1_760_000_000 + i * 60)
+                  for i, v in enumerate(("1.9.0", "1.10.0", "1.2.0", "1.21.2", "1.21.3"))]
+        quedan = sorted(p.name for p in (self._dir / "copias").iterdir())
+        self.assertEqual(quedan, sorted(p.name for p in hechas[-updater.COPIAS_GUARDADAS:]))
+        self.assertEqual(sorted(p.name for p in hechas[-1].iterdir()), ["proyectos.json", "sesion_code.json"])
+        self.assertEqual((hechas[-1] / "proyectos.json").read_text(encoding="utf-8"), '{"X": {}}')
 
 
 if __name__ == "__main__":

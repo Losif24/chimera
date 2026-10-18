@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -185,6 +186,33 @@ def arrancado(resultado) -> bool:
     (PySide6 6.10). Desempaquetar el bool lanzaba TypeError con el instalador YA en marcha: el
     launcher no se cerraba y se colgaba mientras el instalador le borraba `_internal`."""
     return bool(resultado[0] if isinstance(resultado, tuple) else resultado)
+
+
+#: Copias de los datos antes de instalar que se guardan (las más nuevas).
+COPIAS_GUARDADAS = 3
+
+
+def copiar_datos(destino: str, ahora: float | None = None) -> Path | None:
+    """Antes de instalar, los `.json` de `registry.HOME` (proyectos, recientes, sesiones, atajos)
+    a `HOME/copias/antes-de-<versión>-<fecha>`. El instalador no los toca; si algo los pisara,
+    ahí siguen. Nunca impide actualizar: lo que no se pueda copiar se salta."""
+    carpeta = registry.HOME / "copias" / f"antes-de-{destino}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(ahora))}"
+    try:
+        carpeta.mkdir(parents=True, exist_ok=True)
+        archivos = list(registry.HOME.glob("*.json"))
+    except OSError:
+        return None
+    for archivo in archivos:
+        try:
+            shutil.copy2(archivo, carpeta / archivo.name)
+        except OSError:
+            pass
+    # El nombre acaba en fecha-hora: ordenar por ese final es ordenar por antigüedad.
+    copias = sorted((p for p in carpeta.parent.glob("antes-de-*") if p.is_dir()),
+                    key=lambda p: p.name.rsplit("-", 2)[-2:])
+    for vieja in copias[:-COPIAS_GUARDADAS]:
+        shutil.rmtree(vieja, ignore_errors=True)
+    return carpeta
 
 
 def escribir_marca(destino: str, instalador: str, ahora: float | None = None) -> bool:
@@ -495,6 +523,7 @@ class Updater(QObject):
             log_instalador().parent.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
+        copiar_datos(self._target)
         escribir_marca(self._target, self._installer)
         proceso = QProcess()
         proceso.setProgram(self._installer)

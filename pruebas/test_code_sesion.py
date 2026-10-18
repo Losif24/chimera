@@ -8,6 +8,7 @@ indexador, que sólo deja pasar código.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -101,6 +102,13 @@ class Markdown(_Temporal):
 
 
 class SesionDeCode(_Temporal):
+    def setUp(self):
+        super().setUp()
+        # Sin lista, los recientes salen de `HOME/sesion_code.json`: nunca de los de verdad.
+        parche = mock.patch.object(registry, "HOME", self.dir)
+        parche.start()
+        self.addCleanup(parche.stop)
+
     def test_recuerda_proyecto_o_carpeta_y_entiende_el_formato_viejo(self):
         prefs = self.dir / "launcher_prefs.json"
         prefs.write_text('{"lastCodeFolder": "C:/viejo"}', encoding="utf-8")
@@ -134,6 +142,28 @@ class SesionDeCode(_Temporal):
             self.assertEqual(len(bridge.Bridge.recentCodeSessions(None)), bridge._RECENT_MAX)
             bridge.Bridge.clearRecentCodeSessions(None)
             self.assertEqual(bridge.Bridge.recentCodeSessions(None), [])
+
+    def test_lista_perdida_sale_de_las_sesiones_y_vaciarla_no_la_resucita(self):
+        # 18/10: «Continuar en CODE» sólo con lo abierto después, y las sesiones aún guardadas.
+        prefs = self.dir / "launcher_prefs.json"
+        guardado = {"launcher.selectedApp": "analysis", "recentCode": [{"kind": "project", "value": "Stoic"}]}
+        prefs.write_text(json.dumps(guardado), encoding="utf-8")
+        carpeta = escribir(self.dir, {"Eje 4/x.py": ""}) / "Eje 4"
+        clave = bridge.sesion_code._normalizar(f"folder:{carpeta}")
+        (self.dir / "sesion_code.json").write_text(json.dumps(
+            {"project:Cartas": {"hora": 1}, clave: {"hora": 3}, "project:Stoic": {"hora": 2}}), encoding="utf-8")
+        with mock.patch.object(bridge, "_LAUNCHER_PREFS_FILE", prefs), \
+                mock.patch.object(bridge.registry, "all_projects", return_value=[]):
+            recientes = bridge.Bridge.recentCodeSessions(None)
+            self.assertEqual([r["kind"] for r in recientes], ["project", "folder", "project"])
+            self.assertEqual([recientes[0]["value"], recientes[2]["value"]], ["Stoic", "Cartas"])
+            self.assertEqual(Path(recientes[1]["value"]), carpeta.resolve())
+            self.assertTrue(recientes[1]["value"].endswith("Eje 4"), "la clave va en minúsculas")
+            self.assertEqual(json.loads(prefs.read_text(encoding="utf-8")), guardado, "leer no escribe")
+            bridge.Bridge.clearRecentCodeSessions(None)
+            self.assertEqual(bridge.Bridge.recentCodeSessions(None), [])
+            bridge.Bridge.setLastCodeSession(None, "project", "Cartas")
+            self.assertEqual([r["value"] for r in bridge.Bridge.recentCodeSessions(None)], ["Cartas"])
 
 
 class ResaltadoMarkdown(unittest.TestCase):

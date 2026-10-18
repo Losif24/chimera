@@ -8,16 +8,17 @@ from __future__ import annotations
 import math
 import threading
 import time
+from collections import deque
 
-from PySide6.QtCore import (Property, QAbstractAnimation, QPointF, QRectF, QSizeF, Qt, QThread, QTimer,
-                            Signal, Slot, QEasingCurve, QVariantAnimation)
+from PySide6.QtCore import (Property, QAbstractAnimation, QObject, QPointF, QRectF, QSizeF, Qt, QThread,
+                            QTimer, Signal, Slot, QEasingCurve, QVariantAnimation)
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtQml import QmlElement
 from PySide6.QtQuick import QQuickPaintedItem
 
 from ..render.painter import ScenePainter
 from ..render.scene import RECTANGULARES, Scene
-from ..render.theme import THEME
+from ..render.theme import THEME, animaciones_reducidas
 from .paleta_code import plano
 from .turnos import cediendo
 from .rasterizador import Fondo, Pedido, Rasterizador, pintar_fondos, pintar_rejilla
@@ -63,6 +64,18 @@ HOLD_TO_CARRY_MS = 420
 #: Transiciones: cambiar de escena funde la anterior; encender un archivo sube la luz poco a poco.
 FUNDIDO_MS = 200
 LUZ_MS = 110
+#: La rueda: una muesca (120) multiplica el zoom por WHEEL_STEP y un panel táctil avanza en proporción.
+#: El zoom persigue su objetivo con esta constante (~95 % en 3τ = 120 ms), sin saltos de escalón.
+RUEDA_TAU_MS = 40.0
+#: Soltar un arrastre rápido: el dibujo sigue y frena solo. Velocidades en px/ms; frenado exponencial.
+INERCIA_TAU_MS = 160.0
+INERCIA_ARRANQUE, INERCIA_TOPE, INERCIA_FIN = 0.25, 4.0, 0.02
+#: La velocidad sale de los últimos 80 ms del arrastre; parado 50 ms antes de soltar, no hay inercia.
+INERCIA_VENTANA_MS, INERCIA_QUIETO_MS = 80.0, 50.0
+#: Luz de su color detrás de lo encendido, (alcance en px de pantalla, opacidad en el centro):
+#: el foco siempre; sus vecinos sólo si son pocos (con muchos sería niebla). Capas de dentro a fuera.
+BRILLO_FOCO, BRILLO_VECINO, BRILLO_VECINOS = (22.0, 0.34), (12.0, 0.2), 24
+BRILLO_CAPAS = (1.0, 0.8, 0.6, 0.42, 0.26, 0.12)
 
 #: Desde este tamaño de escena, o si su último fondo costó esto, se pinta en el hilo del rasterizador
 #: y el lienzo enseña entretanto la imagen anterior estirada o un boceto: nunca se congela.
@@ -106,6 +119,8 @@ class GraphItem(QQuickPaintedItem):
     carryChanged = Signal()
     #: Llegó otra escena (otra vista, otro proyecto): el buscador abierto vuelve a buscar en ella.
     escenaCambiada = Signal()
+    #: Cambió el archivo encendido (señalado, elegido o anclado): el minimapa lo marca.
+    focoCambiado = Signal()
     #: Una escena puesta desde otro hilo, reenviada al de la ventana: (escena, conservar encuadre).
     _escenaDeOtroHilo = Signal(object, bool)
     #: Desde `paint` (hilo de render): que el de la ventana arranque el temporizador de afilar.
@@ -213,6 +228,18 @@ class GraphItem(QQuickPaintedItem):
         self._vista_guardada: tuple | None = None
         self._escenaDeOtroHilo.connect(self._poner_de_otro_hilo, Qt.QueuedConnection)
 
+        # La cámara que se mueve sola: el zoom de la rueda persiguiendo su objetivo y la inercia al
+        # soltar. Con las animaciones del sistema apagadas, ni una ni otra: la rueda salta como antes.
+        self._quieto = animaciones_reducidas()
+        self._rueda_objetivo: float | None = None
+        self._rueda_foco = QPointF()
+        self._inercia: tuple[float, float] | None = None
+        self._rastro: deque = deque(maxlen=16)
+        self._camara_t = 0.0
+        self._pulso_camara = QTimer(self)
+        self._pulso_camara.setInterval(16)
+        self._pulso_camara.timeout.connect(self._al_mover_camara)
+
         # Los fondos de las escenas grandes, en otro hilo: el último que llegó y el que se espera.
         self._rasterizador = Rasterizador(self._fondoListo.emit)
         self._fondoListo.connect(self._al_llegar_fondo, Qt.QueuedConnection)
@@ -227,6 +254,7 @@ class GraphItem(QQuickPaintedItem):
             self._escenaDeOtroHilo.emit(scene, keep_view)
             return
         self._soltar_sin_mover()
+        self._parar_camara()
         if self._animation is not None:
             self._animation.stop()                   # el acercamiento de entrar en un módulo acaba aquí
         if self._scene is not None and scene is not None and self.width() > 1 and self.isVisible():
@@ -309,6 +337,8 @@ class GraphItem(QQuickPaintedItem):
         vivo = luz if fundiendo else 1.0            # de un archivo a otro sólo sube lo encendido
         self._blit(painter, self._base_below)
         painter.setOpacity(vivo)
+        if dimmed:
+            self._pintar_brillo(painter, scene)
         self._live(painter, "abajo", dimmed)
         painter.setOpacity(luz if previo is not None else 1.0)
         self._blit(painter, self._base_above)
@@ -715,6 +745,7 @@ class GraphItem(QQuickPaintedItem):
     def fit(self) -> None:
         """Encaja la escena entera en el hueco que dejan libre los mandos."""
         self._user_view = False
+        self._parar_camara()
         if self._scene is None or self.width() <= 1 or self.height() <= 1:
             # Sin tamaño todavía: lo pedirá `geometryChange` cuando lo tenga.
             return
@@ -865,6 +896,7 @@ class GraphItem(QQuickPaintedItem):
         self.update()
 
     def _animate_to(self, zoom: float, pan: QPointF) -> None:
+        self._parar_camara()
         if self._animation is not None:
             self._animation.stop()
         start_zoom, start_pan = self._zoom, QPointF(self._pan)
@@ -878,6 +910,78 @@ class GraphItem(QQuickPaintedItem):
                                        start_pan + (pan - start_pan) * t))
         animation.start()
         self._animation = animation
+
+    # ── la cámara que se mueve sola: rueda suave e inercia ──────────────────
+    def _arrancar_camara(self) -> None:
+        if not self._pulso_camara.isActive():
+            self._camara_t = time.perf_counter()
+            self._pulso_camara.start()
+
+    def _parar_camara(self) -> None:
+        self._rueda_objetivo = None
+        self._inercia = None
+        self._pulso_camara.stop()
+
+    @Slot()
+    def _al_mover_camara(self) -> None:
+        """Un paso de la rueda suave y de la inercia, por RELOJ como los fundidos: un fotograma
+        que llega tarde avanza más, no deja la cámara atrás."""
+        ahora = time.perf_counter()
+        ms = min(50.0, (ahora - self._camara_t) * 1000)
+        self._camara_t = ahora
+        zoom, pan = self._zoom, QPointF(self._pan)
+        objetivo = self._rueda_objetivo
+        if objetivo is not None:
+            nuevo = zoom * (objetivo / zoom) ** (1.0 - math.exp(-ms / RUEDA_TAU_MS))
+            if abs(math.log(objetivo / nuevo)) < 0.002:
+                nuevo, self._rueda_objetivo = objetivo, None
+            # El punto bajo el cursor se queda quieto, como con el salto de antes.
+            foco = self._rueda_foco
+            pan = foco - (foco - pan) * (nuevo / zoom)
+            zoom = nuevo
+        if self._inercia is not None:
+            vx, vy = self._inercia
+            pan += QPointF(vx * ms, vy * ms)
+            frena = math.exp(-ms / INERCIA_TAU_MS)
+            vx, vy = vx * frena, vy * frena
+            self._inercia = (vx, vy) if math.hypot(vx, vy) > INERCIA_FIN else None
+        if self._rueda_objetivo is None and self._inercia is None:
+            self._pulso_camara.stop()
+        self._apply_view(zoom, pan)
+
+    def _soltar_con_inercia(self) -> None:
+        """Al soltar un arrastre rápido el dibujo sigue y frena solo, como un mapa. La velocidad, de
+        los últimos `INERCIA_VENTANA_MS`; si la mano ya se había parado, se queda donde está."""
+        if self._quieto or len(self._rastro) < 2:
+            return
+        t1, p1 = self._rastro[-1]
+        if (time.perf_counter() - t1) * 1000 > INERCIA_QUIETO_MS:
+            return
+        t0, p0 = next((t, p) for t, p in self._rastro if (t1 - t) * 1000 <= INERCIA_VENTANA_MS)
+        ms = (t1 - t0) * 1000
+        if ms < 8.0:
+            return
+        vx, vy = (p1.x() - p0.x()) / ms, (p1.y() - p0.y()) / ms
+        rapidez = math.hypot(vx, vy)
+        if rapidez < INERCIA_ARRANQUE:
+            return
+        tope = min(1.0, INERCIA_TOPE / rapidez)
+        self._inercia = (vx * tope, vy * tope)
+        self._arrancar_camara()
+
+    def mirar_a(self, x: float, y: float, suave: bool = False) -> None:
+        """Centra el hueco útil en el punto (x, y) de la escena sin cambiar el zoom (el minimapa)."""
+        self._cortar_vuelo()
+        self._user_view = True
+        centro = self._usable_rect().center()
+        pan = QPointF(centro.x() - x * self._zoom, centro.y() - y * self._zoom)
+        if suave and not self._quieto:
+            self._animate_to(self._zoom, pan)
+        else:
+            if self._animation is not None:
+                self._animation.stop()
+            self._parar_camara()
+            self._apply_view(self._zoom, pan)
 
     # ── buscar y volar ──────────────────────────────────────────────────────
     def _nodo(self, path: str):
@@ -942,6 +1046,7 @@ class GraphItem(QQuickPaintedItem):
     def _volar(self, x: float, y: float, zoom: float, al_llegar=None) -> None:
         """Vuela hasta dejar el punto (x, y) de la escena en el centro del hueco útil con ese zoom."""
         self._cortar_vuelo()
+        self._parar_camara()
         if self._animation is not None:
             self._animation.stop()
         self._pulso_halo.stop()
@@ -1058,6 +1163,43 @@ class GraphItem(QQuickPaintedItem):
                          painter.fontMetrics().elidedText(texto, Qt.ElideMiddle, int(ancho - 20)))
         painter.restore()
 
+    def _pintar_brillo(self, painter: QPainter, scene: Scene) -> None:
+        """Luz del color de cada archivo detrás de lo encendido, como una lámpara bajo la tarjeta. Va
+        entre el fondo de abajo y las tarjetas: sólo asoma alrededor. Capas de relleno concéntricas
+        (un degradado de verdad no se ajusta a una tarjeta alargada); unas decenas en pantalla."""
+        luz = scene.luz()
+        foco = self._nodo(self._focus())
+        if luz is None or foco is None:
+            return
+        nodos = [(foco, BRILLO_FOCO)]
+        if len(luz[2]) <= BRILLO_VECINOS:
+            nodos += [(scene.nodes[i], BRILLO_VECINO) for i in luz[2]
+                      if scene.nodes[i] is not foco and not scene.nodes[i].fantasma]
+        ancho, alto = self.width(), self.height()
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        for nodo, (alcance, fuerza) in nodos:
+            caja = self._caja(nodo)
+            rect = QRectF(self._pan.x() + caja.left() * self._zoom, self._pan.y() + caja.top() * self._zoom,
+                          caja.width() * self._zoom, caja.height() * self._zoom)
+            if (rect.right() + alcance < 0 or rect.left() - alcance > ancho
+                    or rect.bottom() + alcance < 0 or rect.top() - alcance > alto):
+                continue
+            redondo = nodo.shape not in RECTANGULARES
+            esquina = min(nodo.radius * self._zoom, rect.width() / 2, rect.height() / 2)
+            color = QColor(nodo.color)
+            color.setAlphaF(fuerza / len(BRILLO_CAPAS))
+            painter.setBrush(color)
+            for paso in BRILLO_CAPAS:
+                d = alcance * paso
+                borde = rect.adjusted(-d, -d, d, d)
+                if redondo:
+                    painter.drawEllipse(borde)
+                else:
+                    painter.drawRoundedRect(borde, esquina + d, esquina + d)
+        painter.restore()
+
     def _pintar_halo(self, painter: QPainter) -> None:
         """Aros que crecen y se apagan alrededor de lo encontrado, encima de todo (sólo en pantalla)."""
         nodo = self._nodo(self._halo_path) if self._halo_path else None
@@ -1098,6 +1240,8 @@ class GraphItem(QQuickPaintedItem):
         self._scene.spotlight(foco or None)
         self._scene.anclar(self._anchor)
         self.update()
+        if foco != antes:
+            self.focoCambiado.emit()
 
     @Slot(str)
     def select(self, path: str) -> None:
@@ -1230,6 +1374,8 @@ class GraphItem(QQuickPaintedItem):
         position = event.position()
         # Pulsar el lienzo lo enfoca (Ctrl+F busca en él) y corta un vuelo del buscador en marcha.
         self._cortar_vuelo()
+        self._parar_camara()
+        self._rastro.clear()
         if not self.hasActiveFocus():
             self.forceActiveFocus(Qt.MouseFocusReason)
         if event.button() == Qt.RightButton:
@@ -1266,6 +1412,7 @@ class GraphItem(QQuickPaintedItem):
         if self._moved > 4.0:
             self._user_view = True
             self._hold_timer.stop()
+        self._rastro.append((time.perf_counter(), QPointF(event.position())))
         self._apply_view(self._zoom, self._pan_from + delta)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -1281,6 +1428,7 @@ class GraphItem(QQuickPaintedItem):
         self._dragging = False
         if self._moved > 4.0:
             if was_dragging:
+                self._soltar_con_inercia()
                 self._settle_timer.start()
             return              # eso era arrastrar el lienzo, no pulsar nada
         path = self._node_at(event.position().x(), event.position().y())
@@ -1304,9 +1452,22 @@ class GraphItem(QQuickPaintedItem):
 
     def wheelEvent(self, event) -> None:
         self._cortar_vuelo()
-        step =WHEEL_STEP if event.angleDelta().y() > 0 else 1 / WHEEL_STEP
-        self._zoom_at(step, QPointF(event.position()))
         event.accept()
+        # Una muesca son 120: el panel táctil manda trozos, y cada uno contaba como un paso entero.
+        muescas = event.angleDelta().y() / 120.0
+        if not muescas:
+            return                  # rueda de lado: no es zoom (antes alejaba)
+        self._inercia = None
+        if self._animation is not None:
+            self._animation.stop()
+        base = self._rueda_objetivo or self._zoom
+        objetivo = max(MIN_ZOOM, min(MAX_ZOOM, base * WHEEL_STEP ** muescas))
+        if self._quieto:
+            self._zoom_at(objetivo / self._zoom, QPointF(event.position()))
+        else:
+            self._user_view = True
+            self._rueda_objetivo, self._rueda_foco = objetivo, QPointF(event.position())
+            self._arrancar_camara()
         self.zoomManual.emit()
 
     def geometryChange(self, new_geometry, old_geometry) -> None:

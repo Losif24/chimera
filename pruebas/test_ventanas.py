@@ -96,6 +96,27 @@ def escenario(nombre: str, plataforma: str | None = "offscreen", timeout: int = 
         shutil.rmtree(home, ignore_errors=True)
 
 
+class SinDatosReales(unittest.TestCase):
+    def test_a_mano_y_sin_carpeta_aparte_no_arranca(self):
+        # APPDATA falso: aunque el candado fallara, escribiría aquí y no en los datos de verdad.
+        appdata = Path(tempfile.mkdtemp(prefix="chimera_appdata_"))
+        try:
+            for propia in (None, appdata / "Chimera"):
+                env = {**os.environ, "APPDATA": str(appdata), "CHIMERA_SIN_RED": "1",
+                       "QT_QPA_PLATFORM": "offscreen", "PYTHONIOENCODING": "utf-8"}
+                env.pop("CHIMERA_HOME", None)
+                if propia:
+                    env["CHIMERA_HOME"] = str(propia)
+                r = subprocess.run([sys.executable, "-m", f"{PAQUETE.name}.pruebas._ventanas", "carga",
+                                    str(appdata / "r.json")], cwd=PAQUETE.parent, env=env,
+                                   capture_output=True, text=True, encoding="utf-8", timeout=120)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("datos reales", r.stderr)
+                self.assertFalse((appdata / "Chimera" / "launcher_prefs.json").exists())
+        finally:
+            shutil.rmtree(appdata, ignore_errors=True)
+
+
 class Ventanas(unittest.TestCase):
     def _revisar(self, resultado: dict) -> None:
         fallidos = [f"{nombre}  ({detalle})" if detalle else nombre

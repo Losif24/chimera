@@ -2308,6 +2308,21 @@ _RECENT_MAX = 10
 
 
 def _load_launcher_prefs() -> dict[str, str]:
+    data = _leer_launcher_prefs()
+    # Una vez: lo que falte en los recientes sale de las sesiones de CODE, que guardan su hora
+    # (el 18/10 se perdió la lista). La marca va con el siguiente guardado; vaciar no lo resucita.
+    if not data.get("recentCodeRehecho"):
+        clave = lambda r: (r.get("kind"), os.path.normcase(r.get("value") or "").replace("\\", "/"))
+        actuales = [r for r in data.get("recentCode") or [] if isinstance(r, dict)]
+        vistos = {clave(r) for r in actuales}
+        faltan = [r for r in sesion_code.recientes(_RECENT_MAX) if clave(r) not in vistos]
+        if faltan:
+            data["recentCode"] = (actuales + faltan)[:_RECENT_MAX]
+        data["recentCodeRehecho"] = True
+    return data
+
+
+def _leer_launcher_prefs() -> dict:
     if not _LAUNCHER_PREFS_FILE.exists():
         return {}
     # Con reintentos: el launcher y CODE lo reescriben (`os.replace`) y leerlo a la
@@ -2905,7 +2920,7 @@ class Bridge(QObject):
     @Slot()
     def clearRecentCodeSessions(self) -> None:
         prefs = _load_launcher_prefs()
-        prefs.pop("recentCode", None)
+        prefs["recentCode"] = []
         try:
             _save_launcher_prefs(prefs)
         except OSError:

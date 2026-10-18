@@ -70,6 +70,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
+; Dos instaladores a la vez se borraban `_internal` el uno al otro (17/10): el segundo no arranca.
+SetupMutex=ChimeraSetup
 ; La carpeta entra en el PATH del usuario: avisa a Windows del cambio.
 ChangesEnvironment=yes
 ChangesAssociations=yes

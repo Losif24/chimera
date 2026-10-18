@@ -40,6 +40,22 @@ def _todas() -> dict:
     return datos if isinstance(datos, dict) else {}
 
 
+def recientes(maximo: int = 10) -> list[dict]:
+    """Lo último abierto en CODE según sus sesiones, lo más nuevo primero, como `recentCode`
+    (`{kind, value}`). Si esa lista se pierde, «Continuar en CODE» sale de aquí."""
+    todas = {k: v for k, v in _todas().items() if isinstance(v, dict)}
+    hora = lambda k: todas[k]["hora"] if isinstance(todas[k].get("hora"), (int, float)) else 0
+    out = []
+    for clave in sorted(todas, key=hora, reverse=True)[:maximo]:
+        tipo, _, valor = clave.partition(":")
+        if tipo == "folder" and valor:
+            # La clave va en minúsculas (`_normalizar`); la ruta real recupera las mayúsculas.
+            out.append({"kind": "folder", "value": os.path.realpath(valor).replace("\\", "/")})
+        elif tipo == "project" and valor:
+            out.append({"kind": "project", "value": valor})
+    return out
+
+
 def _entero(valor, defecto: int = 1) -> int:
     try:
         return max(1, int(valor))

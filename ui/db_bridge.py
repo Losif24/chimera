@@ -36,7 +36,7 @@ from ..db.motores.base import ErrorDeBase
 from ..db.motores.sqlite import Sqlite
 from ..render.theme import SINTAXIS_CODE, tema_code
 from . import ipc
-from .bridge import ESCALA_ARRANQUE, _local_path, para_qml
+from .bridge import ESCALA_ARRANQUE, _local_path, _save_json_atomico, para_qml
 from .db_modelo import PAGINA, ModeloDatos, texto_de, tipo_de
 from .db_servidor import ServidorPuente
 from .db_trabajo import Conexion, Tareas
@@ -545,10 +545,8 @@ class DbBridge(QObject):
             self.poner_tema()
 
     def _guardar_pref(self, clave: str, valor) -> None:
-        datos = {**_prefs(), clave: valor}
-        ruta = _prefs_archivo()
-        ruta.parent.mkdir(parents=True, exist_ok=True)
-        ruta.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        # A .tmp y luego reemplazar: matado a mitad (el instalador), no queda el archivo roto.
+        _save_json_atomico(_prefs_archivo(), {**_prefs(), clave: valor})
 
     @Slot(result="QVariantList")
     def escalas(self) -> list:

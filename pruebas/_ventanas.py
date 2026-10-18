@@ -1007,8 +1007,10 @@ def editor_avanzado() -> None:
         js(v, f"codeEditor.openFile('{repo.as_posix()}/{nombre}')")
         esperar(250)
     check("pestañas: tres abiertas", js(v, cuantas) == 3, js(v, cuantas))
+    # Cada pestaña está en las dos listas (una por mitad); en la que no es la suya mide cero.
     pestanas = sorted(items(lambda it: it.property("iconSource") is not None and it.property("hint") is not None
-                            and it.property("current") is not None), key=lambda it: it.mapToScene(QPointF(0, 0)).x())
+                            and it.property("current") is not None and it.property("mia") is True
+                            and it.width() > 0), key=lambda it: it.mapToScene(QPointF(0, 0)).x())
     if pestanas:
         centro = pestanas[0].mapToScene(QPointF(pestanas[0].width() / 2, pestanas[0].height() / 2))
         QTest.mouseClick(v.root, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier,
@@ -3175,5 +3177,17 @@ def principal() -> int:
     return 0
 
 
+def exigir_home_aparte() -> None:
+    """Los escenarios pisan preferencias, atajos y proyectos de `registry.HOME`: lanzados a mano,
+    sin `CHIMERA_HOME`, borraron los datos reales el 18/10. Sólo con una carpeta aparte, como
+    la que pone `test_ventanas.escenario`."""
+    propia = os.environ.get("CHIMERA_HOME")
+    real = Path(os.environ.get("APPDATA") or Path.home()) / "Chimera"
+    if not propia or Path(propia).resolve() == real.resolve():
+        sys.exit("_ventanas.py escribiría en tus datos reales de Chimera: se lanza con "
+                 "`pytest pruebas/test_ventanas.py`, que le da una carpeta temporal.")
+
+
 if __name__ == "__main__":
+    exigir_home_aparte()
     os._exit(principal())

@@ -224,5 +224,8 @@
   ],
   "1.21.1": [
     "Fix cuelgue al actualizar version"
+  ],
+  "1.21.2": [
+    "Fixes: Actualizador arreglado"
   ]
 }

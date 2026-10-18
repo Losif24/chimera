@@ -25,7 +25,7 @@ from ..core.store import registry
 from ..r import ayuda, codigo, recientes, runtime
 from ..render.theme import SINTAXIS_CODE, tema_code
 from . import ipc
-from .bridge import _local_path, para_qml
+from .bridge import _local_path, _save_json_atomico, para_qml
 from .db_bridge import DENSIDADES
 from .r_modelo import ModeloR
 
@@ -247,10 +247,8 @@ class RBridge(QObject):
         return str(documentos if documentos.is_dir() else Path.home())
 
     def _guardar_pref(self, clave: str, valor) -> None:
-        datos = {**_prefs(), clave: valor}
-        ruta = _prefs_archivo()
-        ruta.parent.mkdir(parents=True, exist_ok=True)
-        ruta.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        # A .tmp y luego reemplazar: matado a mitad (el instalador), no queda el archivo roto.
+        _save_json_atomico(_prefs_archivo(), {**_prefs(), clave: valor})
 
     # ── datos, gráficas y ayuda ─────────────────────────────────────────────
     @Slot(str, str, result=QObject)
