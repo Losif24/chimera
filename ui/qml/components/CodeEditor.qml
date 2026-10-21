@@ -3209,6 +3209,46 @@ VentanaSinMarco {
                         }
                         //: La fila elegida (clic o flechas): sobre ella actúan Intro y Supr.
                         property string elegida: ""
+                        //: Marcadas con Ctrl/Mayús+clic: se arrastran juntas a otra app (o Ctrl+C las copia
+                        //: como archivos). `ancla` = desde dónde cuenta Mayús. Ruta → true.
+                        property var marcadas: ({})
+                        property string ancla: ""
+                        readonly property int nMarcadas: Object.keys(sidebar.marcadas).length
+                        function alternarMarca(ruta, sola) {
+                            var m = {};
+                            for (var k in sidebar.marcadas) m[k] = true;
+                            // La primera Ctrl+clic se lleva también la que ya estaba elegida, como en el Explorador
+                            // (la casilla no: marca sólo la suya).
+                            if (!sola && sidebar.nMarcadas === 0 && sidebar.elegida && sidebar.elegida !== ruta) m[sidebar.elegida] = true;
+                            if (m[ruta]) delete m[ruta]; else m[ruta] = true;
+                            sidebar.marcadas = m;
+                            sidebar.ancla = ruta;
+                        }
+                        function marcarHasta(ruta) {
+                            var filas = tree.model || [];
+                            var a = sidebar._indiceDe(sidebar.ancla || sidebar.elegida), b = sidebar._indiceDe(ruta);
+                            if (a < 0) a = b;
+                            var m = {};
+                            for (var i = Math.min(a, b); i <= Math.max(a, b); i++) m[filas[i].path] = true;
+                            sidebar.marcadas = m;
+                        }
+                        function limpiarMarcas() { if (sidebar.nMarcadas) sidebar.marcadas = {}; }
+                        //: Lo que se lleva un arrastre o Ctrl+C: las marcadas (si la fila va entre ellas) o sólo ella.
+                        function rutasDe(ruta) {
+                            var lista = ruta && !sidebar.marcadas[ruta] ? [ruta] : Object.keys(sidebar.marcadas);
+                            if (!lista.length && ruta) lista = [ruta];
+                            return lista.map(function(r) { return root._rutaDeFila(r); });
+                        }
+                        function arrastrar(ruta) {
+                            var n = app.arrastrarArchivos(sidebar.rutasDe(ruta));
+                            if (n === 0) root.flash("Ese archivo ya no está en el disco");
+                        }
+                        function copiarArchivos(ruta) {
+                            var n = app.copiarArchivos(sidebar.rutasDe(ruta));
+                            root.flash(n === 0 ? "No hay archivos que copiar"
+                                       : n === 1 ? "Archivo copiado: pégalo con Ctrl+V en el chat o la carpeta"
+                                       : n + " archivos copiados: pégalos con Ctrl+V en el chat o la carpeta");
+                        }
                         //: La ruta que se está renombrando en línea ("" = ninguna) y el motivo del último rechazo.
                         property string renombrando: ""
                         property string renombrarError: ""
@@ -3308,7 +3348,22 @@ VentanaSinMarco {
                             case Qt.Key_Delete:
                                 if (f && !mods) { root.aPapelera(f.path, f.isFolder); return true; }
                                 return false;
+                            case Qt.Key_C:
+                                if (mods === Qt.ControlModifier && (f || sidebar.nMarcadas)) {
+                                    sidebar.copiarArchivos(f && sidebar.marcadas[f.path] ? f.path : (sidebar.nMarcadas ? "" : f.path));
+                                    return true;
+                                }
+                                return false;
+                            case Qt.Key_A:
+                                if (mods === Qt.ControlModifier && filas.length) {
+                                    var todas = {};
+                                    for (var t = 0; t < filas.length; t++) if (!filas[t].isFolder) todas[filas[t].path] = true;
+                                    sidebar.marcadas = todas;
+                                    return true;
+                                }
+                                return false;
                             case Qt.Key_Escape: {
+                                if (sidebar.nMarcadas) { sidebar.limpiarMarcas(); return true; }
                                 var p = root._activePane();
                                 if (p) p.focusEditor();
                                 return true;
@@ -3408,6 +3463,66 @@ VentanaSinMarco {
                             placeholder: "buscar archivo…"
                         }
 
+                        //: Con varias marcadas: cuántas, y la tira entera se arrastra como ellas.
+                        Rectangle {
+                            id: tiraMarcadas
+                            visible: sidebar.nMarcadas > 0 && !root._nothingOpen
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 24
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            Layout.bottomMargin: 4
+                            radius: theme.radius_small
+                            color: tiraArrastre.containsMouse ? theme.raised : "transparent"
+                            border.width: 1
+                            border.color: theme.ink_dim
+                            Behavior on color { ColorAnimation { duration: theme.fast } }
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 8
+                                anchors.right: tiraBotones.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                elide: Text.ElideRight
+                                text: sidebar.nMarcadas === 1 ? "1 marcado · arrástralo a otra app" : sidebar.nMarcadas + " marcados · arrástralos a otra app"
+                                color: theme.ink
+                                font.pixelSize: theme.small
+                                font.family: theme.ui
+                            }
+                            MouseArea {
+                                id: tiraArrastre
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                preventStealing: true
+                                cursorShape: Qt.OpenHandCursor
+                                property point _desde
+                                property bool _arrastro: false
+                                onPressed: function(mouse) { _desde = Qt.point(mouse.x, mouse.y); _arrastro = false; }
+                                onPositionChanged: function(mouse) {
+                                    if (_arrastro || !(mouse.buttons & Qt.LeftButton)) return;
+                                    if (Math.abs(mouse.x - _desde.x) + Math.abs(mouse.y - _desde.y) < Qt.styleHints.startDragDistance) return;
+                                    _arrastro = true;
+                                    sidebar.arrastrar("");
+                                }
+                            }
+                            Row {
+                                id: tiraBotones
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                BarButton {
+                                    height: 22
+                                    iconName: "copy"
+                                    tip: "Copiarlos (Ctrl+C) para pegarlos en un chat o una carpeta"
+                                    onClicked: sidebar.copiarArchivos("")
+                                }
+                                BarButton {
+                                    height: 22
+                                    iconName: "close"
+                                    tip: "Quitar la marca (Esc)"
+                                    onClicked: sidebar.limpiarMarcas()
+                                }
+                            }
+                        }
+
                         // Sin carpeta: el árbol explica qué va ahí en vez de quedarse vacío.
                         Column {
                             visible: root._nothingOpen
@@ -3479,10 +3594,12 @@ VentanaSinMarco {
                                 // que sólo tiene el ratón encima por su texto en
                                 // ámbar y en negrita, no por el fondo.
                                 readonly property bool elegidaAqui: sidebar.teclado && modelData.path === sidebar.elegida
-                                color: !modelData.isFolder && modelData.path === root.path ? theme.raised
+                                //: Marcada (Ctrl/Mayús+clic): fondo y borde claro, y queda así sin el ratón encima.
+                                readonly property bool marcadaAqui: sidebar.marcadas[modelData.path] === true
+                                color: marcadaAqui || (!modelData.isFolder && modelData.path === root.path) ? theme.raised
                                      : (tHover.containsMouse || elegidaAqui ? theme.raised : "transparent")
-                                border.width: elegidaAqui ? 1 : 0
-                                border.color: theme.ink_faint
+                                border.width: elegidaAqui || marcadaAqui ? 1 : 0
+                                border.color: marcadaAqui ? theme.ink_dim : theme.ink_faint
                                 Behavior on color { ColorAnimation { duration: theme.fast } }
 
                                 //: Lo que cuelga de la carpeta recién abierta entra con fundido y 4 px
@@ -3605,12 +3722,16 @@ VentanaSinMarco {
                                 }
                                 //: Git: la letra a la derecha (M cambiado, U nuevo…) y el nombre de su color.
                                 readonly property string _git: root.gitLetra(modelData)
+                                //: Casilla al pasar el ratón (y en todas mientras haya marcadas), como las del Explorador:
+                                //: marcar varias sólo con el ratón, sin Ctrl ni Mayús.
+                                readonly property bool _casilla: sidebar.renombrando !== modelData.path
+                                    && (tHover.containsMouse || casillaRaton.containsMouse || sidebar.nMarcadas > 0)
                                 Text {
                                     visible: sidebar.renombrando !== modelData.path
                                     anchors.left: parent.left
                                     anchors.leftMargin: modelData.depth * 15 + (modelData.isFolder ? 42 : 32)
                                     anchors.right: parent.right
-                                    anchors.rightMargin: parent._git !== "" ? 22 : 8
+                                    anchors.rightMargin: (parent._git !== "" ? 22 : 8) + (parent._casilla ? 18 : 0)
                                     anchors.verticalCenter: parent.verticalCenter
                                     elide: Text.ElideMiddle
                                     text: modelData.isFolder ? modelData.name.toUpperCase() : modelData.name
@@ -3625,7 +3746,7 @@ VentanaSinMarco {
                                 Text {
                                     visible: parent._git !== ""
                                     anchors.right: parent.right
-                                    anchors.rightMargin: 8
+                                    anchors.rightMargin: 8 + (parent._casilla ? 18 : 0)
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: parent._git
                                     color: modelData.isFolder ? theme.ink_dim : root.gitColor(parent._git)
@@ -3640,7 +3761,28 @@ VentanaSinMarco {
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
+                                    //: Arrastrar la fila FUERA de CODE (al chat, al correo, a una carpeta) la
+                                    //: adjunta; con varias marcadas van todas. El ListView no roba el gesto.
+                                    preventStealing: true
+                                    property point _desde
+                                    property bool _arrastro: false
+                                    onPressed: function(mouse) { _desde = Qt.point(mouse.x, mouse.y); _arrastro = false; }
+                                    onPositionChanged: function(mouse) {
+                                        if (_arrastro || !(mouse.buttons & Qt.LeftButton) || sidebar.renombrando !== "") return;
+                                        if (Math.abs(mouse.x - _desde.x) + Math.abs(mouse.y - _desde.y) < Qt.styleHints.startDragDistance) return;
+                                        _arrastro = true;
+                                        sidebar.arrastrar(modelData.path);
+                                    }
                                     onClicked: function(mouse) {
+                                        if (_arrastro) return;
+                                        if (mouse.button === Qt.LeftButton && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                                            arbolTeclas.forceActiveFocus();
+                                            if (mouse.modifiers & Qt.ShiftModifier) sidebar.marcarHasta(modelData.path);
+                                            else sidebar.alternarMarca(modelData.path);
+                                            sidebar.elegida = modelData.path;
+                                            return;
+                                        }
+                                        if (mouse.button === Qt.LeftButton) { sidebar.limpiarMarcas(); sidebar.ancla = modelData.path; }
                                         sidebar.elegida = modelData.path;
                                         if (mouse.button === Qt.RightButton) {
                                             sidebarFileMenu.targetPath = modelData.path;
@@ -3657,6 +3799,37 @@ VentanaSinMarco {
                                     }
                                     // Doble clic: abierto y a escribir.
                                     onDoubleClicked: if (!modelData.isFolder) root.openFile(modelData.path)
+                                }
+                                Rectangle {
+                                    visible: filaArbol._casilla
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 13
+                                    height: 13
+                                    radius: 3
+                                    color: filaArbol.marcadaAqui ? theme.accent : "transparent"
+                                    border.width: filaArbol.marcadaAqui ? 0 : 1
+                                    border.color: casillaRaton.containsMouse ? theme.ink_dim : theme.border_strong
+                                    Behavior on color { ColorAnimation { duration: theme.fast } }
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        visible: filaArbol.marcadaAqui
+                                        name: "check"
+                                        size: 11
+                                        tint: theme.ink_inverse
+                                    }
+                                    MouseArea {
+                                        id: casillaRaton
+                                        anchors.fill: parent
+                                        anchors.margins: -4
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            arbolTeclas.forceActiveFocus();
+                                            sidebar.alternarMarca(modelData.path, true);
+                                        }
+                                    }
                                 }
                                 //: Renombrar en línea: el campo ocupa el sitio del nombre. Intro confirma, Esc cancela.
                                 Rectangle {
@@ -3785,6 +3958,13 @@ VentanaSinMarco {
                                 onTriggered: propiedadesCode.cargar().mostrar(root._rutaDeFila(sidebarFileMenu.targetPath))
                             }
                             MenuLine {}
+                            ThemedMenuItem {
+                                readonly property int n: sidebar.marcadas[sidebarFileMenu.targetPath] ? sidebar.nMarcadas : 1
+                                text: n > 1 ? "Copiar los " + n + " archivos" : "Copiar el archivo"
+                                iconName: "copy"
+                                checkColumn: false
+                                onTriggered: sidebar.copiarArchivos(sidebarFileMenu.targetPath)
+                            }
                             ThemedMenuItem {
                                 text: "Copiar la ruta"
                                 iconName: "copy"

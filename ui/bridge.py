@@ -2629,6 +2629,45 @@ class Bridge(QObject):
         except OSError:
             pass
 
+    @staticmethod
+    def mime_de_archivos(rutas) -> QMimeData | None:
+        """Los archivos como los entrega el Explorador (CF_HDROP en Windows): lo que
+        aceptan WhatsApp, Gmail, Discord o una carpeta al soltar o pegar. Sólo los
+        que existen; ninguno = None."""
+        urls = []
+        for ruta in rutas or []:
+            p = Path(str(ruta))
+            if ruta and p.is_absolute() and p.exists():
+                urls.append(QUrl.fromLocalFile(str(p)))
+        if not urls:
+            return None
+        mime = QMimeData()
+        mime.setUrls(urls)
+        return mime
+
+    @Slot("QVariantList", result=int)
+    def arrastrarArchivos(self, rutas) -> int:
+        """Arrastra los archivos fuera de CODE, a otra aplicación. Bloquea hasta
+        soltar (el bucle de arrastre es del sistema). Devuelve cuántos iban."""
+        from PySide6.QtGui import QDrag
+
+        mime = self.mime_de_archivos(rutas)
+        if mime is None:
+            return 0
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.CopyAction, Qt.CopyAction)
+        return len(mime.urls())
+
+    @Slot("QVariantList", result=int)
+    def copiarArchivos(self, rutas) -> int:
+        """Los archivos al portapapeles: Ctrl+V en un chat o en una carpeta los adjunta."""
+        mime = self.mime_de_archivos(rutas)
+        if mime is None:
+            return 0
+        QGuiApplication.clipboard().setMimeData(mime)
+        return len(mime.urls())
+
     def _resolve_editable_path(self, path: str) -> Path | None:
         """La ruta absoluta de un archivo para el editor —de un proyecto
         abierto, o de una carpeta cualquiera abierta con el botón CODE, sin

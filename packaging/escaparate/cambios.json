@@ -227,5 +227,8 @@
   ],
   "1.21.2": [
     "Fixes: Actualizador arreglado"
+  ],
+  "1.21.3": [
+    "Drag and drop integrado en Chimera CODE"
   ]
 }
