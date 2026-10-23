@@ -142,5 +142,18 @@ class Textos(unittest.TestCase):
         self.assertTrue(publicar.plan_escaparate({"packaging/escaparate/code.png"}, "codigo")["subir"])
 
 
+class Repetir(unittest.TestCase):
+    def test_saca_de_la_salida_las_que_fallaron_una_vez_cada_una(self):
+        salida = ("..FF\n======\nFAIL: test_db_x (chimera.pruebas.test_ventanas.Ventanas.test_db_x)\n---\n"
+                  "Traceback ...\nERROR: test_y (chimera.pruebas.test_otro.Clase.test_y) (caso=1)\n"
+                  "FAIL: test_db_x (chimera.pruebas.test_ventanas.Ventanas.test_db_x)\n"
+                  "  AssertionError: FAIL: no (es parte de un mensaje)\n")
+        self.assertEqual(publicar.fallidas(salida), ["chimera.pruebas.test_ventanas.Ventanas.test_db_x",
+                                                     "chimera.pruebas.test_otro.Clase.test_y"])
+
+    def test_sin_fallos_reconocibles_no_hay_nada_que_repetir(self):
+        self.assertEqual(publicar.fallidas("Ran 3 tests\nFAILED (errors=1)\n"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

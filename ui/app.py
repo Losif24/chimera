@@ -45,6 +45,7 @@ from . import highlighter  # noqa: F401
 from . import historia  # noqa: F401
 from . import sql_en_db  # noqa: F401
 from . import terminal  # noqa: F401
+from . import tuneles  # noqa: F401
 
 
 #: CODE cerrado se queda caliente este rato sin launcher (ver `AnfitrionCode._quedarse_caliente`).

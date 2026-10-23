@@ -64,6 +64,7 @@ def correr(argv: list[str], home: Path, *, timeout: int, **kw) -> subprocess.Com
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
+            fe.write(f"\n[se pasó de {timeout} s y se mató]")
         finally:
             if job:
                 k32.TerminateJobObject(job, 1)
@@ -90,7 +91,8 @@ def escenario(nombre: str, plataforma: str | None = "offscreen", timeout: int = 
         r = correr([sys.executable, "-m", f"{PAQUETE.name}.pruebas._ventanas", nombre, str(salida)],
                    home, cwd=PAQUETE.parent, env=env, timeout=timeout)
         if not salida.exists():
-            raise AssertionError(f"El escenario «{nombre}» no dejó resultado:\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
+            raise AssertionError(f"El escenario «{nombre}» no dejó resultado (código {r.returncode}):\n"
+                                 f"{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
         return json.loads(salida.read_text(encoding="utf-8"))
     finally:
         shutil.rmtree(home, ignore_errors=True)
@@ -166,6 +168,13 @@ class Ventanas(unittest.TestCase):
 
     def test_arbol_al_dia_con_lo_de_fuera_y_supr_a_la_papelera(self):
         self._revisar(escenario("arbol"))
+
+    def test_puertos_del_dock_comparten_con_una_cli_de_mentira(self):
+        self._revisar(escenario("puertos"))
+
+    @unittest.skipIf(sys.platform != "win32", "ConPTY y cmd.exe son de Windows")
+    def test_un_ctrl_c_corta_y_ctrl_f5_reinicia_lo_que_corre_en_la_terminal(self):
+        self._revisar(escenario("reiniciar", timeout=420))
 
     def test_db_editar_guardar_y_consultar_con_teclado(self):
         self._revisar(escenario("basedatos"))

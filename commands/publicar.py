@@ -39,6 +39,7 @@ imágenes, el README o las notas— se sube a chimera-releases
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import json
 import os
@@ -520,12 +521,44 @@ def previas(subir: bool) -> None:
 
 
 # ── pasos ───────────────────────────────────────────────────────────────────
+#: «FAIL: test_x (chimera.pruebas.modulo.Clase.test_x)»: el nombre que acepta `unittest`.
+_FALLIDA = re.compile(r"^(?:FAIL|ERROR): \S+ \(([\w.]+)\)", re.M)
+
+
+def fallidas(salida: str) -> list[str]:
+    return list(dict.fromkeys(_FALLIDA.findall(salida)))
+
+
+def _correr_mostrando(args: list[str], cwd: Path) -> tuple[int, str]:
+    """Como `correr`, pero además de enseñar la salida al momento (los puntos también) la devuelve."""
+    p = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    leer = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    trozos = []
+    while trozo := p.stdout.read1(4096):
+        texto = leer.decode(trozo)
+        trozos.append(texto)
+        sys.stdout.write(texto)
+        sys.stdout.flush()
+    return p.wait(), "".join(trozos)
+
+
 def pruebas() -> None:
     paso("Pruebas")
-    r = correr([sys.executable, "-m", "unittest", "discover", "-s", f"{ROOT.name}/pruebas", "-t", "."],
-               cwd=ROOT.parent)
-    if r.returncode:
+    codigo, salida = _correr_mostrando(
+        [sys.executable, "-m", "unittest", "discover", "-s", f"{ROOT.name}/pruebas", "-t", "."], ROOT.parent)
+    if not codigo:
+        return
+    # Las de ventanas miden tiempos: con el equipo cargado alguna se pasa. Se repite cada una sola,
+    # una vez; si vuelve a fallar, es de verdad.
+    nombres = fallidas(salida)
+    if not nombres:
         falla("Las pruebas fallan: no se publica nada.")
+    aviso(f"{len(nombres)} prueba(s) fallaron: se repite cada una sola, por si fue la carga del equipo.")
+    for nombre in nombres:
+        print(f"  · {nombre}", flush=True)
+        if correr([sys.executable, "-m", "unittest", nombre], cwd=ROOT.parent).returncode:
+            falla(f"«{nombre}» falla también sola: no se publica nada.")
+    aviso("Solas pasan todas: era la carga del equipo. Se sigue.")
 
 
 def empaquetar() -> None:

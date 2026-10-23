@@ -32,7 +32,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (Property, QMimeData, QObject, Qt, QThread, QTimer, QUrl,
                             Signal, Slot)
-from PySide6.QtGui import QFontDatabase, QGuiApplication
+from PySide6.QtGui import QDesktopServices, QFontDatabase, QGuiApplication
 
 from ..core.analysis import ProjectView
 from ..core.analysis.search import PatronInvalido
@@ -59,7 +59,7 @@ from ..report.html import HtmlRenderer
 from ..report.ipynb import como_ipynb, nombre_archivo, texto_ipynb
 from . import archivos_proyecto as archivos
 from . import arbol_cache
-from . import codificacion, editorconfig, git_lineas, ipc, paleta, paleta_code, reemplazar, sesion_code, tareas
+from . import codificacion, editorconfig, enlaces, git_lineas, ipc, paleta, paleta_code, reemplazar, sesion_code, tareas
 from .vigia_carpeta import Vigia
 from .models import FileListModel, role_options
 from .calentador import NO_CALENTAR, Calentador, orden
@@ -2609,6 +2609,13 @@ class Bridge(QObject):
     @Slot(result=str)
     def textoPortapapeles(self) -> str:
         return QGuiApplication.clipboard().text()
+
+    @Slot(str, result=bool)
+    def abrirUrl(self, url: str) -> bool:
+        """Abre un enlace `http(s)` en el navegador del sistema. Lo que imprime un programa no
+        abre otra cosa (`file:`, `ms-settings:`…): `enlaces.normalizar` sólo deja pasar la web."""
+        listo = enlaces.normalizar(url)
+        return bool(listo) and QDesktopServices.openUrl(QUrl(listo))
 
     @Slot(str)
     def revealInExplorer(self, path: str) -> None:

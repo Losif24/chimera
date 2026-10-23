@@ -1079,6 +1079,27 @@ VentanaSinMarco {
         root.detenerPython();
         root.ejecutarRuta(ruta, modo);
     }
+
+    // Fuera de Python, Ctrl+F5 y Ctrl+Mayús+F5 vuelven a lanzar lo que corre en la terminal de delante (el
+    // servidor de un proyecto de Next o Nest): se corta y arranca de nuevo, sin teclear nada. Si no corre
+    // nada, se ejecuta el proyecto.
+    function reiniciarProyecto() {
+        var dock = terminalCarga.item;
+        if (dock && dock.reiniciar()) { root.terminalOpen = true; return; }
+        root.ejecutarProyecto();
+    }
+    function detenerProyecto() {
+        var dock = terminalCarga.item;
+        if (!dock || !dock.detener()) root.flash("No hay nada corriendo en la terminal");
+    }
+    //: Intro en una pestaña de programa que terminó, o «Reiniciar»: se lanza otra vez como la primera
+    //: (una tarea del proyecto prepara su comando de nuevo; lo demás es un .py).
+    function _volverAEjecutar(clave) {
+        if (clave.indexOf("tarea:") === 0) root._lanzarTarea(clave.substring("tarea:".length));
+        else root.reiniciarPython();
+    }
+    readonly property bool _terminalReiniciable: terminalCarga.item ? terminalCarga.item.puedeReiniciar : false
+    readonly property bool _terminalCorriendo: terminalCarga.item ? terminalCarga.item.puedeDetener : false
     function _alPausar() {
         var antes = root._varsAntes, habia = Object.keys(antes).length > 0, ahora = {}, cambiadas = {};
         var vars = depuracion.variables;
@@ -1622,6 +1643,7 @@ VentanaSinMarco {
         case "archivo.guardar": root.save(); break;
         case "terminal.alternar": root.terminalOpen = !root.terminalOpen; break;
         case "terminal.nueva": root.newTerminal(""); break;
+        case "puertos.ver": root.mostrarPuertos(0); break;
         case "vista.acercar": root.zoomIn(); break;
         case "vista.alejar": root.zoomOut(); break;
         case "vista.restablecer": root.zoomReset(); break;
@@ -1680,12 +1702,22 @@ VentanaSinMarco {
         case "ejecutar.depurar": root.continuarOEjecutar(); break;
         case "sql.actual": if (root._esSql) { root.ejecutarSqlEnDb("actual"); } break;
         case "sql.todo": if (root._esSql) { root.ejecutarSqlEnDb("todo"); } break;
-        case "ejecutar.seguido": if (!root.depurando) root.ejecutarPython("seguido"); break;
+        case "ejecutar.seguido":
+            if (root.depurando) break;
+            if (root._esPython) root.ejecutarPython("seguido");
+            else root.reiniciarProyecto();
+            break;
         case "ejecutar.paso": root.pasoOSobre(); break;
         case "ejecutar.entrar": root.ordenDepuracion("entrar"); break;
         case "ejecutar.salir": root.ordenDepuracion("salir"); break;
-        case "ejecutar.detener": root.detenerPython(); break;
-        case "ejecutar.reiniciar": root.reiniciarPython(); break;
+        case "ejecutar.detener":
+            if (root.depurando || depuracion.estado === "preparando" || depuracion.estado === "faltan") root.detenerPython();
+            else root.detenerProyecto();
+            break;
+        case "ejecutar.reiniciar":
+            if (root.depurando || (root._esPython && root._ejecutando)) root.reiniciarPython();
+            else root.reiniciarProyecto();
+            break;
         case "ejecutar.punto": { var p = root._paneEditable(); if (p) p.toggleBreakpointHere(); } break;
         case "proyecto.compilar": root.compilarProyecto(); break;
         case "proyecto.ejecutar": root.ejecutarProyecto(); break;
@@ -2146,6 +2178,15 @@ VentanaSinMarco {
     // cuenta si no hay ninguna, y saldrían dos.
     function newTerminal(folder) {
         root._terminal().newTerminal(folder);
+        root.terminalOpen = true;
+    }
+
+    //: PUERTOS, dentro del dock de la terminal: compartir un puerto con un enlace de internet.
+    //: Se cambia de vista antes de abrir el panel, para que no se enfoque la terminal por un instante.
+    function mostrarPuertos(puerto) {
+        var dock = root._terminal();
+        dock.ensureOne();
+        dock.mostrarPuertos(puerto || 0);
         root.terminalOpen = true;
     }
 
@@ -5407,6 +5448,7 @@ VentanaSinMarco {
                                 return pane && pane.path ? pane.path.replace(/[\\/][^\\/]*$/, "") : "";
                             }
                         }
+                        Binding { target: terminalCarga.item; property: "atajoReiniciar"; value: root.textoAtajo("ejecutar.reiniciar"); when: terminalCarga.item !== null }
                         Binding { target: terminalCarga.item; property: "loadProfile"; value: root.terminalProfile; when: terminalCarga.item !== null }
                         Binding { target: terminalCarga.item; property: "motor"; value: motorCodigo; when: terminalCarga.item !== null }
                         Connections {
@@ -5414,7 +5456,7 @@ VentanaSinMarco {
                             function onSoltarPedido() { root.soltarPanel("terminal"); }
                             function onOpenPathRequested(path, line) { root.openFile(path, line); }
                             function onProgramFinished(key, code) { root._alTerminarPrograma(key, code); }
-                            function onRerunRequested(key) { root.reiniciarPython(); }
+                            function onRerunRequested(key) { root._volverAEjecutar(key); }
                             function onHideRequested() {
                                 root.terminalOpen = false;
                                 var pane = root._activePane();

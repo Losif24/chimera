@@ -847,14 +847,79 @@ Emulator.prototype.wordAt = function (abs, col) {
     return { from: s, to: e };
 };
 
-// Una ruta con línea opcional bajo la columna `col`: la de un error de
-// compilación, un traceback de Python o un `archivo:línea` de grep.
+// ── enlaces web ─────────────────────────────────────────────────────────────
+// Las reglas de `ui/enlaces.py` (que es quien los abre): `http(s)://…` y `localhost:3000`
+// o `192.168.1.5:8080` sin esquema. Sin «lookbehind», que QML no tiene.
+var WEB_URL = /https?:\/\/[^\s\x00-\x1f<>"'`\\^{}|]+/ig;
+var WEB_LOCAL = /((?:localhost|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5})(?!\w)(\/[^\s\x00-\x1f<>"'`\\^{}|]*)?/ig;
+
+function _count(s, ch) { return s.split(ch).length - 1; }
+function _blankChar(ch) { return ch <= " " || ch === " "; }
+
+// Quita lo que una frase pega al final de un enlace: `.`, `,`, un `)` sin su `(`…
+function cleanUrl(url) {
+    while (url.length) {
+        var end = url.charAt(url.length - 1);
+        if (".,;:!?".indexOf(end) >= 0
+                || (end === ")" && _count(url, ")") > _count(url, "("))
+                || (end === "]" && _count(url, "]") > _count(url, "["))) url = url.slice(0, -1);
+        else break;
+    }
+    return url;
+}
+
+// `999.1.1.1` o el puerto 99999 no son direcciones: no se subrayan.
+function urlOk(url) {
+    var m = /^(?:https?:\/\/)?(?:[^\/?#@]*@)?(\[[^\]]*\]|[^\/?#:]*)(?::(\d*))?/i.exec(url);
+    if (!m || !m[1]) return false;
+    if (m[2] && parseInt(m[2], 10) > 65535) return false;
+    var ip = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(m[1]);
+    return !ip || (+ip[1] < 256 && +ip[2] < 256 && +ip[3] < 256 && +ip[4] < 256);
+}
+
+// El enlace web que cubre el índice `target` de `text`: {url, start, end}, o null. Mira sólo el
+// trozo sin espacios que lo rodea (ningún enlace los lleva): una línea larga no cuesta más.
+function webLinkAt(text, target) {
+    if (text.indexOf(":") < 0 || _blankChar(text.charAt(target))) return null;
+    var lo = target, hi = target + 1, m, u;
+    while (lo > 0 && target - lo < 2000 && !_blankChar(text.charAt(lo - 1))) lo--;
+    while (hi < text.length && hi - target < 2000 && !_blankChar(text.charAt(hi))) hi++;
+    var piece = text.slice(lo, hi), t = target - lo;
+    WEB_URL.lastIndex = 0;
+    while ((m = WEB_URL.exec(piece)) !== null) {
+        if (m.index > t) break;
+        u = cleanUrl(m[0]);
+        if (t < m.index + u.length)
+            return urlOk(u) ? { url: u, start: lo + m.index, end: lo + m.index + u.length } : null;
+    }
+    WEB_LOCAL.lastIndex = 0;
+    while ((m = WEB_LOCAL.exec(piece)) !== null) {
+        if (m.index > t) break;
+        if (m.index > 0 && /[\w.\/:@-]/.test(piece.charAt(m.index - 1))) { WEB_LOCAL.lastIndex = m.index + 1; continue; }
+        u = cleanUrl(m[0]);
+        if (t < m.index + u.length)
+            return urlOk(u) ? { url: u, start: lo + m.index, end: lo + m.index + u.length } : null;
+    }
+    return null;
+}
+
+// Las columnas que ocupa [start, end) en ESTA fila: el panel lo subraya al pasar con Ctrl.
+function _cols(map, start, end) {
+    var from = -1, to = -1;
+    for (var q = start; q < end; q++)
+        if (map[q] >= 0) { if (from < 0) from = map[q]; to = map[q]; }
+    return { from: from, to: to };
+}
+
+// Un enlace bajo la columna `col`: una dirección web (`url`) o una ruta con línea opcional
+// (`path`, `line`): la de un error de compilación, un traceback de Python o un `archivo:línea`.
 Emulator.prototype.linkAt = function (abs, col) {
     if (!this.rowAt(abs)) return null;
-    // Con las filas que el ajuste de línea partió: una ruta larga ocupa varias.
-    var first = abs, last = abs;
-    while (first > 0 && this.rowAt(first - 1) && this.rowAt(first - 1).wrapped) first--;
-    while (this.rowAt(last) && this.rowAt(last).wrapped && this.rowAt(last + 1)) last++;
+    // Con las filas que el ajuste de línea partió: una ruta larga ocupa varias, pero no todas
+    // (una línea enorme sin cortes recorría todas sus filas en cada movimiento del ratón).
+    var span = Math.max(2, Math.ceil(2000 / this.cols)), first = abs, last = abs;
+    while (first > 0 && abs - first < span && this.rowAt(first - 1) && this.rowAt(first - 1).wrapped) first--;
+    while (last - abs < span && this.rowAt(last) && this.rowAt(last).wrapped && this.rowAt(last + 1)) last++;
     var text = "", map = [], target = -1;
     for (var l = first; l <= last; l++) {
         var row = this.rowAt(l);
@@ -865,6 +930,14 @@ Emulator.prototype.linkAt = function (abs, col) {
         }
     }
     if (target < 0) return null;
+    // Una dirección web va antes: `127.0.0.1:5000` se leía como la ruta «127.0.0.1» y su línea.
+    var web = webLinkAt(text, target);
+    if (web) {
+        var wc = _cols(map, web.start, web.end);
+        return { path: "", line: 0, url: web.url, from: wc.from, to: wc.to };
+    }
+    // Las rutas se buscan sólo cerca del cursor: la segunda expresión es lenta en líneas enormes.
+    var lo = Math.max(0, target - 300), part = text.slice(lo, target + 300);
     var patterns = [
         /File "([^"]+)", line (\d+)/g,
         /((?:[A-Za-z]:[\\\/]|\.{1,2}[\\\/])?[\w\-. \\\/]*[\w\-]\.[A-Za-z0-9]{1,8})(?:[:(](\d+)(?::\d+)?\)?)?/g
@@ -872,15 +945,13 @@ Emulator.prototype.linkAt = function (abs, col) {
     for (var pi = 0; pi < patterns.length; pi++) {
         var re = patterns[pi], m;
         re.lastIndex = 0;
-        while ((m = re.exec(text)) !== null) {
-            if (target >= m.index && target < m.index + m[0].length) {
+        while ((m = re.exec(part)) !== null) {
+            var at = lo + m.index;
+            if (target >= at && target < at + m[0].length) {
                 var path = m[1].replace(/^\s+|\s+$/g, "");
                 if (path.length < 3 || /^\d+(\.\d+)*$/.test(path)) return null;
-                // Las columnas que ocupa en ESTA fila: el panel lo subraya al pasar con Ctrl.
-                var from = -1, to = -1;
-                for (var q = m.index; q < m.index + m[0].length; q++)
-                    if (map[q] >= 0) { if (from < 0) from = map[q]; to = map[q]; }
-                return { path: path, line: m[2] ? parseInt(m[2], 10) : 0, from: from, to: to };
+                var pc = _cols(map, at, at + m[0].length);
+                return { path: path, line: m[2] ? parseInt(m[2], 10) : 0, url: "", from: pc.from, to: pc.to };
             }
             if (m[0].length === 0) re.lastIndex++;
         }

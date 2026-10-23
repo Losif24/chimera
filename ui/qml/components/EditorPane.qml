@@ -1130,6 +1130,14 @@ Item {
         var palabra = tools.texto(a, b);
         return /^[A-Za-z_$][\w$]*$/.test(palabra) ? {a: a, b: b, palabra: palabra} : null;
     }
+    //: {a, b, url} de la dirección web bajo (x, y) del editor, o null: Ctrl+clic la abre en el navegador.
+    function _urlBajo(x, y) {
+        var pos = editor.positionAt(x, y);
+        var r = editor.positionToRectangle(pos);
+        if (y < r.y - 1 || y > r.y + r.height + 1 || x > r.x + ceroMetrics.advanceWidth * 1.2) return null;
+        var u = tools.urlEn(pos);
+        return u.url ? u : null;
+    }
     function _pedirFicha() {
         if (!pane.motor || !pane.raizCodigo || completionPopup.visible || !fichaHover.containsMouse) return;
         var p = pane._palabraBajo(pane._raton.x, pane._raton.y);
@@ -1146,7 +1154,7 @@ Item {
     function _ratonMovido(punto, mods) {
         pane._raton = punto;
         var ctrl = (mods & Qt.ControlModifier) !== 0;
-        pane._enlace = ctrl ? pane._palabraBajo(punto.x, punto.y) : null;
+        pane._enlace = ctrl ? (pane._urlBajo(punto.x, punto.y) || pane._palabraBajo(punto.x, punto.y)) : null;
         if (pane._fichaRango) {
             var p = pane._palabraBajo(punto.x, punto.y);
             if (!p || p.a !== pane._fichaRango[0]) fichaSalida.restart();
@@ -3368,12 +3376,15 @@ Item {
                         pane.addCursorAt(editor.positionAt(eventPoint.position.x, eventPoint.position.y));
                     }
                 }
-                // Ctrl+clic: a la definición. Agarre pasivo: el clic también coloca el cursor.
+                // Ctrl+clic: una dirección web, al navegador; un nombre, a su definición.
+                // Agarre pasivo: el clic también coloca el cursor.
                 TapHandler {
                     acceptedModifiers: Qt.ControlModifier
                     acceptedButtons: Qt.LeftButton
                     onTapped: function(eventPoint) {
                         pane.ocultarFicha();
+                        var url = pane._urlBajo(eventPoint.position.x, eventPoint.position.y);
+                        if (url) { app.abrirUrl(url.url); return; }
                         pane.goToDefinition(editor.positionAt(eventPoint.position.x, eventPoint.position.y));
                     }
                 }

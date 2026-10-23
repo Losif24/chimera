@@ -26,7 +26,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QTextCursor, QTextDocument
 from PySide6.QtQml import QmlElement
 
-from . import sangria_archivo
+from . import enlaces, sangria_archivo
 from . import transformar as _transformar
 
 QML_IMPORT_NAME = "chimera"
@@ -818,6 +818,25 @@ class EditorTools(QObject):
     @Slot(int, result=int)
     def wordEnd(self, posicion: int) -> int:
         return self._borde_palabra(posicion, 1)
+
+    #: Las líneas más largas (un .min.js) no se miran: copiarlas entera en cada movimiento del ratón.
+    LINEA_MAX_ENLACE = 20000
+
+    @Slot(int, result="QVariantMap")
+    def urlEn(self, posicion: int) -> dict:
+        """El enlace web bajo `posicion`: {a, b, url} (a y b en unidades del editor), o {}.
+        Lee sólo esa línea: se pregunta en cada movimiento del ratón con Ctrl pulsado."""
+        if self._doc is None or not 0 <= posicion < self._limite():
+            return {}
+        bloque = self._doc.findBlock(posicion)
+        if bloque.length() > self.LINEA_MAX_ENLACE:
+            return {}
+        linea, base = bloque.text(), bloque.position()
+        hallado = enlaces.en_columna(linea, _indice(linea, posicion - base))
+        if hallado is None:
+            return {}
+        desde, hasta, url = hallado
+        return {"a": base + _u16(linea[:desde]), "b": base + _u16(linea[:hasta]), "url": url}
 
     @Slot()
     def refrescarPalabras(self) -> None:

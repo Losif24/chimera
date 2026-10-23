@@ -506,10 +506,10 @@ BarraMenus {
             onTriggered: root.continuarOEjecutar()
         }
         MenuAction {
-            text: "Ejecutar sin pausas"
+            text: root._esPython ? "Ejecutar sin pausas" : "Ejecutar o reiniciar el proyecto"
             hint: root.textoAtajo("ejecutar.seguido")
-            enabled: root._esPython && !root.depurando
-            onTriggered: root.ejecutarPython("seguido")
+            enabled: root._esPython ? !root.depurando : !root._nothingOpen
+            onTriggered: root.orden("ejecutar.seguido")
         }
         MenuAction {
             text: depuracion.estado === "pausa" ? "Pasar por encima" : "Ejecutar paso a paso"
@@ -533,14 +533,14 @@ BarraMenus {
         MenuAction {
             text: "Reiniciar"
             hint: root.textoAtajo("ejecutar.reiniciar")
-            enabled: root._ejecutando !== ""
-            onTriggered: root.reiniciarPython()
+            enabled: root._ejecutando !== "" || root._terminalReiniciable
+            onTriggered: root.orden("ejecutar.reiniciar")
         }
         MenuAction {
             text: "Detener"
             hint: root.textoAtajo("ejecutar.detener")
-            enabled: root.depurando
-            onTriggered: root.detenerPython()
+            enabled: root.depurando || root._terminalCorriendo
+            onTriggered: root.orden("ejecutar.detener")
         }
         MenuLine {}
         MenuAction {
@@ -634,6 +634,11 @@ BarraMenus {
                 manageCommandsDialog.reload();
                 manageCommandsDialog.open();
             }
+        }
+        MenuLine {}
+        MenuAction {
+            text: "Puertos: compartir un puerto…"
+            onTriggered: root.mostrarPuertos(0)
         }
     }
 }

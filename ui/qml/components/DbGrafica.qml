@@ -213,10 +213,13 @@ Item {
                 grafica.orden = p.orden || "eje";
                 grafica.limite = p.limite || 30;
             }
+            // Si se está escribiendo el SQL a mano, una respuesta que llega tarde no lo pisa.
+            var escribiendo = sqlArea.activeFocus && grafica.sqlEditado;
             grafica.datos = datos;
             if (!datos.error && !datos.libre) {
                 grafica.sqlGenerado = datos.sql;        // antes que el texto: si no, parecería editado
-                sqlArea.text = datos.sql;
+                if (!escribiendo)
+                    sqlArea.text = datos.sql;
             }
             if (grafica.hayEleccion) {
                 // La barra elegida puede haberse movido (o ya no estar) tras guardar cambios.

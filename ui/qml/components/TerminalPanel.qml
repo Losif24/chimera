@@ -56,6 +56,8 @@ Item {
     signal activated()
     //: Ctrl+clic sobre `ruta:línea` en la salida.
     signal openPathRequested(string path, int line)
+    //: Un servidor imprimió dónde escucha (`http://localhost:5173/`): el dock lo ofrece en PUERTOS.
+    signal puertoVisto(int puerto, string url)
     //: Se empezó a escribir un comando: el dock carga las sugerencias.
     signal wantsSuggestions()
     //: Un comando enviado con Intro, para la historia de la carpeta.
@@ -131,6 +133,61 @@ Item {
         root.stop();
         root.exited = false;
         root.start();
+    }
+
+    //: Lo que corre ahora en la shell, tal como se tecleó; "" si está en el prompt, en una aplicación
+    //: a pantalla completa (vim, less) o es un programa de pestaña (ése lo reinicia `restart`).
+    readonly property string runningCommand: {
+        root._revision;
+        if (!root.started || root.exited || root.isProgram || root.emu.altActive || root.emu.atPrompt) return "";
+        var lista = root.emu.commands;
+        var ultimo = lista.length ? lista[lista.length - 1] : null;
+        return ultimo && !ultimo.done ? ultimo.command : "";
+    }
+    //: Hay algo en marcha que Ctrl+C corta; y algo que se puede lanzar de nuevo (un programa, aunque ya acabara).
+    readonly property bool running: root.started && !root.exited && (root.isProgram || root.runningCommand !== "")
+    readonly property bool restartable: root.isProgram || root.runningCommand !== ""
+
+    //: Reinicia el comando de la shell (un `npm run dev`): Ctrl+C —la terminal contesta sola a la pregunta
+    //: de cmd, ver `interrumpir.py`— y, en cuanto vuelve el prompt, el mismo comando otra vez.
+    property string _relanzar: ""
+    property int _relanzarTic: 0
+    property int _relanzarLibre: 0
+    function restartCommand() {
+        var comando = root.runningCommand;
+        if (comando === "" || root._relanzar !== "") return false;
+        root._relanzar = comando;
+        root._relanzarTic = 0;
+        root._relanzarLibre = 0;
+        session.write("\x03");
+        relanzarTimer.restart();
+        return true;
+    }
+    Timer {
+        id: relanzarTimer
+        interval: 100
+        repeat: true
+        onTriggered: {
+            root._relanzarTic++;
+            // 15 s sin que la shell vuelva (el programa no hace caso al Ctrl+C): se deja como está.
+            if (!root.started || root.exited || root._relanzarTic > 150) {
+                root._relanzar = "";
+                relanzarTimer.stop();
+                return;
+            }
+            if (!root.emu.atPrompt) {
+                root._relanzarLibre = 0;
+                if (root._relanzarTic === 40) session.write("\x03");          // a los 4 s, otra pulsación
+                return;
+            }
+            // El prompt lleva ya un momento: si se escribe nada más aparecer, PSReadLine aún no lee.
+            root._relanzarLibre++;
+            if (root._relanzarLibre < 2) return;
+            var comando = root._relanzar;
+            root._relanzar = "";
+            relanzarTimer.stop();
+            root.runCommand(comando);
+        }
     }
 
     //: El texto de la terminal para guardarlo al cerrar (ver `TerminalDock.closeAll`).
@@ -220,6 +277,7 @@ Item {
     // ── la salida ───────────────────────────────────────────────────────────
     TerminalSession {
         id: session
+        onPuertoVisto: function(puerto, url) { root.puertoVisto(puerto, url); }
         onOutput: function(text) {
             var before = root.emu.trimmed;
             root.emu.feed(text);
@@ -618,7 +676,7 @@ Item {
     property bool _selActive: false
     property var _selA: ({line: 0, col: 0})
     property var _selB: ({line: 0, col: 0})
-    //: {line, from, to} de la ruta bajo el ratón con Ctrl pulsado (se subraya como un enlace).
+    //: {line, from, to} de la ruta o la dirección web bajo el ratón con Ctrl pulsado (se subraya).
     property var _enlace: null
     function _mirarEnlace(x, y, ctrl) {
         var nuevo = null;
@@ -1071,7 +1129,12 @@ Item {
                 var at = root._cellAt(mouse.x, mouse.y);
                 if (mouse.modifiers & Qt.ControlModifier) {
                     var link = root.emu.linkAt(at.line, at.col);
-                    if (link) { root.openPathRequested(link.path, link.line); return; }
+                    if (link) {
+                        // Una dirección web va al navegador; lo demás, al editor.
+                        if (link.url) app.abrirUrl(link.url);
+                        else root.openPathRequested(link.path, link.line);
+                        return;
+                    }
                 }
                 if (mouse.modifiers & Qt.ShiftModifier && root._selActive) {
                     root._selB = at;

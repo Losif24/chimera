@@ -36,6 +36,8 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtQml import QmlElement
 
+from . import enlaces, interrumpir
+
 QML_IMPORT_NAME = "chimera"
 QML_IMPORT_MAJOR_VERSION = 1
 
@@ -229,6 +231,8 @@ class TerminalSession(QObject):
     puede tener varias abiertas a la vez (ver `TerminalDock.qml`)."""
 
     output = Signal(str)
+    #: Un servidor ha dicho en qué puerto escucha (`Local: http://localhost:5173/`).
+    puertoVisto = Signal(int, str)
     finished = Signal()
     _pending = Signal()
     shellNameChanged = Signal()
@@ -241,6 +245,10 @@ class TerminalSession(QObject):
         self._lock = threading.Lock()
         self._buffer: list[str] = []
         self._flush_armed = False
+        self._puertos = enlaces.VigilaPuertos()
+        self._lotes = interrumpir.RespondeLotes()
+        #: El hilo que mata la consola anterior: la nueva espera a que acabe (ver `start`).
+        self._muriendo: threading.Thread | None = None
         self._shell_name = ""
         self._exit_code = -1
         #: Cuándo llegó lo último que escribió la consola (ver `_vigilar`).
@@ -296,10 +304,14 @@ class TerminalSession(QObject):
         self._arrancando, self._cancelada = True, False
         self._arranque += 1
         datos = (self._arranque, cwd, cols, rows, shell, load_profile, list(self._program),
-                 self._program_label, dict(self._entorno))
+                 self._program_label, dict(self._entorno), self._muriendo)
         threading.Thread(target=self._hilo_arranque, args=datos, name="terminal-arranque", daemon=True).start()
 
-    def _hilo_arranque(self, numero, cwd, cols, rows, shell, load_profile, programa, etiqueta, entorno) -> None:
+    def _hilo_arranque(self, numero, cwd, cols, rows, shell, load_profile, programa, etiqueta, entorno,
+                       muriendo=None) -> None:
+        # Reiniciar un servidor: la consola vieja aún se está cerrando y tiene el puerto; la nueva espera.
+        if muriendo is not None:
+            muriendo.join(3.0)
         try:
             import winpty
         except ImportError:
@@ -354,6 +366,8 @@ class TerminalSession(QObject):
         self._exit_code = -1
         self._alive = True
         self._ultimo_dato = time.monotonic()
+        self._puertos.olvidar()
+        self._lotes = interrumpir.RespondeLotes()
         threading.Thread(target=self._read_loop, args=(self._pty,), daemon=True).start()
         threading.Thread(target=self._vigilar, args=(self._pty,), daemon=True).start()
         if self._tam_pendiente is not None:
@@ -410,6 +424,8 @@ class TerminalSession(QObject):
                 if not chunk or self._pty is not pty:
                     break
                 self._ultimo_dato = time.monotonic()
+                self._ver_puertos(chunk)
+                self._ver_lotes(pty, chunk)
                 with self._lock:
                     self._buffer.append(chunk)
                     arm = not self._flush_armed
@@ -427,6 +443,26 @@ class TerminalSession(QObject):
         except RuntimeError:
             # Se cerró la pestaña de esta terminal y QML ya destruyó el objeto.
             pass
+
+    def _ver_puertos(self, chunk: str) -> None:
+        """Avisa de los puertos que estrena un servidor, desde el hilo de lectura (no frena la
+        ventana). Un fallo del detector no puede matar la lectura de la consola."""
+        try:
+            nuevos = self._puertos.alimentar(chunk)
+        except Exception:
+            return
+        for puerto, url in nuevos:
+            self.puertoVisto.emit(puerto, url)
+
+    def _ver_lotes(self, pty, chunk: str) -> None:
+        """Tras un Ctrl+C, contesta a la pregunta de `cmd.exe` «¿terminar el trabajo por lotes?» (ver
+        `interrumpir.py`): así basta una pulsación. Un fallo aquí no puede matar la lectura."""
+        try:
+            respuesta = self._lotes.alimentar(chunk, getattr(pty, "pid", 0))
+            if respuesta and self._pty is pty:
+                pty.write(respuesta)
+        except Exception:
+            return
 
     @Slot()
     def _arm_flush(self) -> None:
@@ -449,6 +485,7 @@ class TerminalSession(QObject):
             self._en_espera.append(data)
             return
         if self._alive and self._pty is not None:
+            self._lotes.escrito(data)
             try:
                 self._pty.write(data)
             except (OSError, ValueError, EOFError):
@@ -475,7 +512,8 @@ class TerminalSession(QObject):
         if pty is not None:
             # En otro hilo: `terminate()` duerme 0,1-0,2 s esperando al
             # proceso, y cerrar varias terminales congelaba la ventana.
-            threading.Thread(target=_terminate, args=(pty,), daemon=True).start()
+            self._muriendo = threading.Thread(target=_terminate, args=(pty,), daemon=True)
+            self._muriendo.start()
 
 
 #: Dos terminales arrancando a la vez no deben pisarse el manejador de Ctrl+C.

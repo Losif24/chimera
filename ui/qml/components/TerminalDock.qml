@@ -7,6 +7,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import chimera 1.0
 
 Item {
     id: root
@@ -41,6 +42,42 @@ Item {
     ListModel { id: terminalsModel }
     property int _nextNumber: 1
 
+    //: Lo que ocupa el cuerpo: «terminal» (las shells) o «puertos» (compartir un puerto, `PuertosPanel`).
+    property string vista: "terminal"
+
+    //: Dev Tunnels de esta ventana. Vive con el dock aunque PUERTOS no se haya abierto: oye lo que
+    //: imprimen las terminales y, al cerrar, es quien detiene lo compartido (ver `closeAll`).
+    Tuneles {
+        id: tuneles
+        carpeta: root.cwd
+        onEscuchando: function(puerto, url) { root._anotarPuerto(puerto, url, true); }
+        onSondeado: function(puerto, activo) { root._anotarPuerto(puerto, "", activo); }
+    }
+    //: Servidores que una terminal dijo que escuchan, y que de verdad contestan: {puerto, url, activo}.
+    ListModel { id: detectados }
+
+    function _anotarPuerto(puerto, url, activo) {
+        for (var i = 0; i < detectados.count; i++) {
+            if (detectados.get(i).puerto !== puerto) continue;
+            if (detectados.get(i).activo !== activo) detectados.setProperty(i, "activo", activo);
+            if (url && detectados.get(i).url !== url) detectados.setProperty(i, "url", url);
+            return;
+        }
+        if (activo) detectados.append({ puerto: puerto, url: url, activo: true });
+    }
+
+    //: Enseña PUERTOS (la primera vez se crea: no se compila hasta que se pide). Con `puerto`, lo deja escrito.
+    function mostrarPuertos(puerto) {
+        if (!puertosCarga.item)
+            puertosCarga.setSource("PuertosPanel.qml", { tuneles: tuneles, detectados: detectados });
+        root.vista = "puertos";
+        Qt.callLater(function() { if (puertosCarga.item) puertosCarga.item.preparar(puerto || 0); });
+    }
+    function mostrarTerminales() {
+        root.vista = "terminal";
+        root.focusInput();
+    }
+
     function current() { return panels.itemAt(root.currentIndex); }
 
     // El `Repeater` puede no haber creado todavía el panel de una terminal
@@ -55,6 +92,7 @@ Item {
     }
 
     function newTerminal(folder, shell) {
+        root.vista = "terminal";
         // Carpeta y raíz fijadas al crearla: atadas a `root.cwd`, al cambiar de proyecto la
         // terminal que seguía en el anterior se apuntaba historial, recientes y sesión en el nuevo.
         terminalsModel.append({ number: root._nextNumber, folder: folder || root.cwd, raiz: root.cwd, exited: false,
@@ -68,6 +106,7 @@ Item {
     //: Corre `argv` en su propia pestaña; la misma `key` reutiliza la pestaña
     //: (volver a ejecutar un archivo no llena la barra de pestañas).
     function runProgram(key, argv, cwd, label) {
+        root.vista = "terminal";
         var indice = root._indexOfKey(key);
         if (indice < 0) {
             terminalsModel.append({ number: root._nextNumber, folder: cwd || root.cwd, raiz: root.cwd, exited: false, shell: "",
@@ -103,6 +142,40 @@ Item {
         if (panel && panel.started && !panel.exited) panel.stop();
     }
 
+    //: Lo de la pestaña de delante: si hay algo en marcha que cortar y algo que lanzar de nuevo.
+    property bool puedeDetener: false
+    property bool puedeReiniciar: false
+    //: El atajo de «Reiniciar» (lo pone el editor) para la ayuda del botón.
+    property string atajoReiniciar: ""
+    function _sincronizar() {
+        var panel = root.currentIndex >= 0 ? panels.itemAt(root.currentIndex) : null;
+        root.puedeDetener = !!panel && panel.running;
+        root.puedeReiniciar = !!panel && panel.restartable;
+    }
+    onCurrentIndexChanged: root._sincronizar()
+
+    //: Vuelve a lanzar lo de la pestaña de delante. Un programa lo relanza el editor (`rerunRequested`:
+    //: guarda lo abierto y prepara el comando otra vez); el comando de una shell se corta con Ctrl+C y se
+    //: escribe de nuevo. false = no había nada que reiniciar.
+    function reiniciar() {
+        var panel = root.currentIndex >= 0 ? panels.itemAt(root.currentIndex) : null;
+        if (!panel || root.currentIndex >= terminalsModel.count) return false;
+        root.vista = "terminal";
+        var clave = terminalsModel.get(root.currentIndex).runKey;
+        var hecho = false;
+        if (clave) { root.rerunRequested(clave); hecho = true; }
+        else hecho = panel.restartCommand();
+        if (hecho) root.focusInput();
+        return hecho;
+    }
+    //: Ctrl+C a lo que corre en la pestaña de delante, como si se pulsara dentro de ella.
+    function detener() {
+        var panel = root.currentIndex >= 0 ? panels.itemAt(root.currentIndex) : null;
+        if (!panel || !panel.running) return false;
+        panel.writeRaw("\x03");
+        return true;
+    }
+
     function _indexOfKey(key) {
         for (var i = 0; i < terminalsModel.count; i++)
             if (key && terminalsModel.get(i).runKey === key) return i;
@@ -115,13 +188,18 @@ Item {
 
     function runCommand(command) {
         root.ensureOne();
+        root.vista = "terminal";
         root._withCurrent(function(panel) {
             panel.runCommand(command);
             panel.focusInput();
         });
     }
 
-    function focusInput() { root._withCurrent(function(panel) { panel.focusInput(); }); }
+    //: Con PUERTOS delante no se enfoca la terminal: está oculta y se llevaría las teclas.
+    function focusInput() {
+        if (root.vista !== "terminal") return;
+        root._withCurrent(function(panel) { panel.focusInput(); });
+    }
 
     function closeTerminal(index) {
         if (index < 0 || index >= terminalsModel.count) return;
@@ -132,6 +210,7 @@ Item {
         if (terminalsModel.count === 0) {
             root.currentIndex = -1;
             root._nextNumber = 1;
+            root.vista = "terminal";
             root.hideRequested();
             return;
         }
@@ -153,9 +232,12 @@ Item {
             panel.stop();
         }
         if (sesiones.length > 0) app.saveTerminalSessions(sesiones);
+        // CODE sigue vivo tras cerrar la ventana: un puerto abierto a internet no puede quedarse así.
+        tuneles.detenerTodo();
         terminalsModel.clear();
         root.currentIndex = -1;
         root._nextNumber = 1;
+        root.vista = "terminal";
     }
 
     function _label(folder, number, shellName, raiz) {
@@ -178,6 +260,7 @@ Item {
     //: En una terminal de `folder` (la raíz del proyecto activo, normalmente): la de delante
     //: podía ser de otro proyecto, y «git status» miraba el repositorio equivocado.
     function runCommandIn(command, folder) {
+        root.vista = "terminal";
         for (var i = 0; i < terminalsModel.count; i++) {
             var t = terminalsModel.get(i);
             if (!t.runKey && !t.exited && root._clave(t.raiz || t.folder) === root._clave(folder)
@@ -206,6 +289,7 @@ Item {
 
     function _openPalette(history) {
         root.ensureOne();
+        root.vista = "terminal";
         root._withCurrent(function(panel) {
             palette.history = history;
             palette.folder = panel.cwd;
@@ -234,8 +318,7 @@ Item {
             ListView {
                 id: tabsList
                 anchors.left: parent.left
-                anchors.right: tools.left
-                anchors.rightMargin: theme.space_2
+                anchors.right: puertosTab.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 orientation: ListView.Horizontal
@@ -255,7 +338,7 @@ Item {
 
                 delegate: Rectangle {
                     id: tab
-                    readonly property bool current: index === root.currentIndex
+                    readonly property bool current: index === root.currentIndex && root.vista === "terminal"
                     readonly property bool hovered: tabMouse.containsMouse || closeMouse.containsMouse
                     // Del `implicitWidth` del texto y no del de la fila: la
                     // fila recorta el texto con su propio ancho (bucle).
@@ -334,6 +417,7 @@ Item {
                                 root.closeTerminal(index);
                             } else {
                                 root.currentIndex = index;
+                                root.vista = "terminal";
                                 root.focusInput();
                             }
                         }
@@ -376,6 +460,68 @@ Item {
                 }
             }
 
+            //: PUERTOS: una pestaña fija a la derecha de las terminales, con su mismo lenguaje.
+            //: Lleva cuántos puertos se comparten, para que se vea sin abrirla.
+            Rectangle {
+                id: puertosTab
+                readonly property bool current: root.vista === "puertos"
+                readonly property bool hovered: puertosMouse.containsMouse
+                anchors.right: tools.left
+                anchors.rightMargin: theme.space_2
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: puertosRow.implicitWidth + 24
+                color: current ? theme.background : hovered ? theme.raised : "transparent"
+                Behavior on color { ColorAnimation { duration: theme.fast } }
+
+                Rectangle {
+                    width: parent.width
+                    height: 2
+                    color: theme.accent
+                    opacity: puertosTab.current ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity { NumberAnimation { duration: theme.fast } }
+                    transform: Scale {
+                        origin.x: puertosTab.width / 2
+                        xScale: puertosTab.current || theme.reducedMotion === true ? 1 : 0.3
+                        Behavior on xScale { NumberAnimation { duration: theme.fast; easing.type: Easing.OutCubic } }
+                    }
+                }
+                Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: theme.border }
+
+                Row {
+                    id: puertosRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Icon {
+                        name: "share"
+                        size: 12
+                        tint: puertosTab.current ? theme.accent : theme.ink_faint
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: "Puertos" + (tuneles.activos > 0 ? "  · " + tuneles.activos : "")
+                        color: puertosTab.current ? theme.ink : puertosTab.hovered ? theme.ink_dim : theme.ink_faint
+                        font.pixelSize: theme.small
+                        font.family: theme.ui
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+
+                MouseArea {
+                    id: puertosMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.mostrarPuertos(0)
+                }
+                Accessible.role: Accessible.PageTab
+                Accessible.name: "Puertos"
+                ToolTip.visible: puertosMouse.containsMouse
+                ToolTip.delay: 600
+                ToolTip.text: "Compartir un puerto con un enlace de internet  (Dev Tunnels)"
+            }
+
             Row {
                 id: tools
                 anchors.right: parent.right
@@ -415,6 +561,21 @@ Item {
                     iconName: "run"
                     tip: "Comandos del proyecto…  (scripts, npm, git, pruebas…)"
                     onClicked: root.showCommandPalette()
+                }
+                IconButton {
+                    width: 24
+                    height: 24
+                    leftPadding: 6
+                    rightPadding: 6
+                    iconSize: 13
+                    quiet: true
+                    iconName: "cycle"
+                    enabled: root.puedeReiniciar
+                    tip: root.puedeReiniciar
+                         ? "Reiniciar lo que corre aquí: lo corta y lo lanza de nuevo"
+                           + (root.atajoReiniciar ? "  (" + root.atajoReiniciar + ")" : "")
+                         : "Reiniciar  (aquí no corre nada que reiniciar)"
+                    onClicked: root.reiniciar()
                 }
                 IconButton {
                     width: 24
@@ -467,6 +628,8 @@ Item {
             Repeater {
                 id: panels
                 model: terminalsModel
+                onItemAdded: Qt.callLater(root._sincronizar)
+                onItemRemoved: Qt.callLater(root._sincronizar)
 
                 delegate: TerminalPanel {
                     readonly property real _slot: body.width / Math.max(1, terminalsModel.count)
@@ -475,7 +638,7 @@ Item {
                            ? Math.round(_slot) - (index < terminalsModel.count - 1 ? 4 : 0)
                            : body.width
                     height: body.height
-                    visible: root.split || index === root.currentIndex
+                    visible: root.vista === "terminal" && (root.split || index === root.currentIndex)
                     cwd: model.folder || root.cwd
                     projectRoot: model.raiz || root.cwd
                     editorDir: root.editorDir
@@ -495,6 +658,7 @@ Item {
                         suggestionSource = app.terminalSuggestions(cwd, shell || "pwsh");
                     }
                     onOpenPathRequested: function(path, line) { root._openPath(cwd, path, line); }
+                    onPuertoVisto: function(puerto, url) { tuneles.vigilar(puerto, url); }
                     onShellNameChanged: {
                         if (index >= 0 && index < terminalsModel.count)
                             terminalsModel.setProperty(index, "shellName", shellName);
@@ -503,6 +667,8 @@ Item {
                         if (index >= 0 && index < terminalsModel.count)
                             terminalsModel.setProperty(index, "exited", exited);
                     }
+                    onRunningChanged: root._sincronizar()
+                    onRestartableChanged: root._sincronizar()
                     onLastStatusChanged: {
                         var mal = lastStatus === "fallo";
                         if (index >= 0 && index < terminalsModel.count && terminalsModel.get(index).fallo !== mal)
@@ -510,6 +676,13 @@ Item {
                     }
                     Component.onCompleted: start()
                 }
+            }
+
+            //: PUERTOS se compila al abrirlo por primera vez (ver `mostrarPuertos`); después se queda.
+            Loader {
+                id: puertosCarga
+                anchors.fill: parent
+                visible: root.vista === "puertos"
             }
         }
     }

@@ -577,10 +577,10 @@ temporales y, en `pruebas/_ventanas.py terminal`, con una PowerShell de verdad.
 | ``Ctrl+Mayús+` `` | nueva terminal |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | zoom del editor |
 | `F5` | ejecutar (para en errores y puntos) · continuar |
-| `Ctrl+F5` | ejecutar sin pausas |
+| `Ctrl+F5` | ejecutar sin pausas (en un proyecto que no es Python: reiniciar lo que corre en la terminal, como Next.js o Nest) |
 | `F10` / `F11` / `Mayús+F11` | paso a paso: siguiente línea / entrar / salir |
 | `F9` | poner o quitar punto de parada |
-| `Mayús+F5` / `Ctrl+Mayús+F5` | detener / reiniciar |
+| `Mayús+F5` / `Ctrl+Mayús+F5` | detener / reiniciar (en un proyecto que no es Python, lo que corre en la terminal) |
 | `Ctrl+Z` / `Ctrl+Y` | deshacer / rehacer |
 
 Todos se cambian en *Preferencias → Atajos de teclado…*: «Cambiar» y se pulsa
@@ -683,6 +683,11 @@ y el error. `test_biblioteca.py`, `test_atajos.py`, `test_edicion.py`,
 `test_git_y_reemplazar.py` y `test_depurar.py` (el ejecutor contra un CODE de
 mentira) prueban lo de debajo sin ventanas.
 `CHIMERA_PRUEBAS_RAPIDAS=1` salta los dos lentos.
+Los escenarios `puertos` (el panel PUERTOS contra una CLI de mentira) y `reiniciar`
+(un solo Ctrl+C corta, Ctrl+F5 reinicia, sobre una consola real) cubren lo último
+de la terminal; `test_enlaces.py`, `test_tuneles.py` y `test_interrumpir.py` van sin ventanas.
+Bajo mucha carga algún escenario de consola real falla por tiempos y pasa solo:
+se relanza con `-k <nombre>` antes de dar nada por roto.
 
 ### Decisiones que no hay que deshacer
 
@@ -749,6 +754,121 @@ mentira) prueban lo de debajo sin ventanas.
   menciones por nombre en un `.vcxproj` se dejan listados para revisar a
   mano. Adivinar mal aquí no produce un informe equivocado: produce código
   que deja de compilar.
+
+---
+
+## La terminal de CODE por dentro
+
+**Qué hace**
+
+- **Enlaces.** `http(s)://` con IP o `localhost` (terminal y editor) se abre con
+  `Ctrl+clic` en el navegador del sistema (`app.abrirUrl`). Detección en `ui/enlaces.py`
+  y `TerminalCore.js` (`linkAt`); en el editor, `EditorPane.qml` (`_urlBajo`) y `ui/edicion.py` (`urlEn`).
+- **Puertos.** Pestaña PUERTOS del dock: comparte un puerto con un enlace de
+  internet (Dev Tunnels). Visibilidad: sólo yo / repositorio de GitHub / cualquiera.
+  Inicia sesión con GitHub por código e instala la CLI si falta. `VigilaPuertos` (en
+  `ui/terminal.py`) avisa de los puertos que ve imprimir a la terminal.
+- **Un solo Ctrl+C.** Con un `.cmd` en marcha, `cmd.exe` pregunta «¿Desea terminar el
+  trabajo por lotes (S/N)?» por cada capa (envoltorio de F5, `npm.cmd`, `next.cmd`…).
+  `ui/interrumpir.py` (`RespondeLotes`) contesta la letra e Intro, y **sólo** si a la vez:
+  lo último tecleado fue Ctrl+C, la pregunta es lo último que escribió la consola, la
+  ventana de 20 s sigue abierta y todo lo vivo bajo la shell es `cmd.exe`. Nunca toca la
+  pregunta de un programa (`del *.*`).
+- **Reiniciar.** `Ctrl+F5` / `Ctrl+Mayús+F5` / botón del dock (ciclo); `Mayús+F5` detiene.
+  Pestaña de programa (`tarea:ejecutar`): guarda, regenera el envoltorio y relanza en la
+  misma pestaña. Pestaña de shell: `TerminalPanel.restartCommand()` lee los registros
+  OSC 133, manda Ctrl+C, espera al prompt (2.º Ctrl+C a los 4 s, se rinde a los 15 s) y
+  repite el mismo comando. Git Bash no emite OSC 133: no es reiniciable.
+- **Rendimiento.** Menos coste en `linkAt` y en la búsqueda de la CLI (`_en_el_path`); `stop()` espera a que muera el
+  árbol anterior antes de relanzar (si no, el puerto sigue ocupado: EADDRINUSE).
+
+**Piezas**
+
+| Pieza | Archivo |
+|---|---|
+| Sesión pty (ConPTY), lector, `VigilaPuertos` | `ui/terminal.py` |
+| Respuesta a «¿terminar el trabajo por lotes?» | `ui/interrumpir.py` |
+| URLs, `sin_ansi` | `ui/enlaces.py` |
+| Dev Tunnels: estado y acciones (`Tuneles`, creado dentro del dock) | `ui/tuneles.py` |
+| Argumentos y lectura de la CLI `devtunnel` (puro, sin Qt) | `ui/tuneles_cli.py` |
+| Envoltorio de F5 por lenguaje | `ui/tareas.py` |
+| Dock (pestañas, botones, estado) | `ui/qml/components/TerminalDock.qml` |
+| Una terminal (render, OSC 133, `restartCommand`) | `ui/qml/components/TerminalPanel.qml` |
+| Panel PUERTOS | `ui/qml/components/PuertosPanel.qml` |
+| Menús · atajos · paleta | `MenusCode.qml` · `ui/atajos.py` (`FABRICA`) · `ui/paleta_code.py` |
+| Despacho de órdenes (`orden()`) | `ui/qml/components/CodeEditor.qml` |
+
+## Cómo añadir cosas a CODE
+
+Una acción nueva se cablea en cuatro sitios que deben decir lo mismo: **atajo**
+(`FABRICA`), **orden** (`orden()` en `CodeEditor.qml`), **menú** (`MenusCode.qml`) y
+**paleta** (`paleta_code.py`). Si falta uno, la acción existe pero no se encuentra.
+
+1. **Acción con atajo, menú y paleta** (p. ej. «Reiniciar»).
+   - `ui/atajos.py`: `"grupo.accion": ("Grupo", "Etiqueta", ["Ctrl+…"])`. Si se repite
+     un atajo, quien lo tenía lo pierde y se avisa; busca antes.
+   - `CodeEditor.qml`: un `Shortcut { sequences: root.atajo("grupo.accion"); onActivated: root.orden("grupo.accion") }`
+     y un `case "grupo.accion":` en `orden()`.
+   - `MenusCode.qml`: `MenuAction { text: …; hint: root.textoAtajo("grupo.accion"); onTriggered: root.orden("grupo.accion") }`.
+   - `paleta_code.py`: una fila `("grupo.accion", "Grupo", "Texto en español llano")`.
+   - Prueba: `test_atajos.py` (sin choques) y, si toca la ventana, un escenario.
+2. **Panel o componente QML nuevo.**
+   - Crea `ui/qml/components/Nombre.qml` (se empaqueta solo: el `.spec` copia `ui/qml`).
+     Colores sólo de `theme.*` (grises + blanco; sin color), movimiento breve y
+     `theme.reducedMotion` respetado; textos en español llano.
+   - Cárgalo con `Loader`/`Perezoso` desde quien lo usa (así no cuesta al arrancar), como
+     `puertosCarga.setSource("PuertosPanel.qml", {…})` en `TerminalDock.qml`.
+   - Si es una vista del dock: añade su valor a `vista` y su pestaña junto a `puertosTab`.
+   - Lo que necesite de Python entra por propiedad (`property var tuneles`), no por global.
+3. **Lógica nueva en Python.**
+   - Lo que no necesita Qt va en un módulo puro (como `tuneles_cli.py`, `enlaces.py`,
+     `interrumpir.py`) con su `test_*.py` sin ventana.
+   - Lo que QML llama: `QObject` con `@Slot` / `Property` / `Signal`, registrado con
+     `QmlElement` (importado en `ui/app.py`, como `from . import tuneles`) y creado en el
+     QML que lo usa, o expuesto en el puente (`ui/bridge.py`, `ui/r_bridge.py`).
+   - Procesos externos: hilo aparte y `_Trabajo` (job de Windows) para que mueran con la ventana.
+4. **Función nueva de la terminal.**
+   - Eventos de la pty: `TerminalSession._read_loop` (hilo lector; nada de Qt allí, usa señales).
+   - Teclas hacia la pty: `TerminalSession.write()`.
+   - Qué hay corriendo: `emu.commands`, `atPrompt`, `altActive` en `TerminalPanel.qml`.
+   - Estado para botones: súbelo del panel al dock en `_sincronizar()` (`puedeDetener`, `puedeReiniciar`).
+5. **Lenguaje o tipo de proyecto con F5 propio.** `ui/tareas.py` decide el comando y el
+   envoltorio; la clave de pestaña es `tarea:ejecutar`. Para que sea reiniciable no hace
+   falta más: `rerunRequested(key)` → `_volverAEjecutar` → `_lanzarTarea`.
+6. **Pantalla o ventana nueva.** Mira «Los programas» y `ui/app.py` (`APPS` en `apps.py`).
+7. **Prueba nueva.**
+   - Sin ventana: `pruebas/test_algo.py` (`unittest`; carpetas temporales, nunca datos reales).
+   - Con ventana: función en `pruebas/_ventanas.py`, alta en `ESCENARIOS`, y su
+     `test_…` en `test_ventanas.py` con `escenario("nombre", timeout=…)`. Los escenarios
+     fallan también por avisos de QML. Se corren con
+     `pytest pruebas/test_ventanas.py -k nombre`; `_ventanas.py` nunca a mano (escribiría en tus datos).
+   - Una consola real tarda ~3 s en estar lista: espera ≥1 s tras ver el prompt antes de mandar Ctrl+C.
+
+Detalles que muerden: `ui/terminal.py`, `MenusCode.qml`, `_ventanas.py`, `test_ventanas.py` y
+`ui/app.py` van con saltos de línea CRLF; el resto, LF. Se conserva el de cada archivo.
+
+### Prompt para pedir cambios en CODE
+
+```
+Trabaja en Chimera CODE (C:\Users\Pc\Desktop\chimera, PySide6 + QML, sólo Windows).
+Lee primero el README (secciones «La terminal de CODE por dentro» y «Cómo añadir cosas a CODE»).
+
+Estructura: ui/*.py = lógica y puentes Qt; ui/qml/components/*.qml = interfaz;
+CodeEditor.qml despacha las órdenes (orden()); atajos en ui/atajos.py (FABRICA); menús en
+MenusCode.qml; paleta en ui/paleta_code.py; terminal = ui/terminal.py (pty) +
+TerminalPanel.qml (una terminal) + TerminalDock.qml (pestañas, PUERTOS, botones).
+Lo que no necesita Qt va en módulos puros con prueba sin ventana.
+
+Reglas: grises + blanco, sin color; textos visibles en español llano; comentarios de 2-4
+líneas; conserva CRLF/LF de cada archivo; no abras la app, ni los bancos, ni mi escritorio;
+_ventanas.py sólo vía `pytest pruebas/test_ventanas.py -k <nombre>`; no hagas commit salvo
+que lo pida; al acabar lista los archivos tocados.
+
+Pedido: <qué quiero>.
+Antes de editar, localiza los 4 sitios del cableado (atajo, orden, menú, paleta) y el
+componente QML afectado. Añade pruebas (sin ventana y, si toca la ventana, un escenario),
+córrelas y dime qué quedó sin verificar en vivo.
+```
 
 ---
 

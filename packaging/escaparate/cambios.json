@@ -230,5 +230,9 @@
   ],
   "1.21.3": [
     "Drag and drop integrado en Chimera CODE"
+  ],
+  "1.22.0": [
+    "Enlaces: los http(s):// con IP o localhost se abren en el navegador con Ctrl+clic",
+    "Implementacion de DevTunnels"
   ]
 }

@@ -33,6 +33,7 @@ EXTRAS: tuple[tuple[str, str, str], ...] = (
     ("menu.atajos", "Preferencias", "Atajos de teclado: verlos y cambiarlos…"),
     ("menu.comandosTerminal", "Preferencias", "Comandos rápidos de la terminal…"),
     ("menu.carpetaDatos", "Preferencias", "Abrir la carpeta de datos de Chimera"),
+    ("puertos.ver", "Terminal", "Puertos: compartir un puerto con un enlace de internet…"),
     ("menu.launcher", "Ventana", "Ir al launcher"),
     ("menu.cerrarVentana", "Ventana", "Cerrar esta ventana"),
     # La sangría, la codificación y los saltos de línea del archivo (también en el pie).

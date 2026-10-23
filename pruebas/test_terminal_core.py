@@ -257,6 +257,67 @@ class Redimensionar(Core):
         self.assertEqual((enlace["path"], enlace["line"]), ("C:\\p\\main.py", 12))
         self.assertEqual((enlace["from"], enlace["to"]), (2, 29))
 
+    def enlace_en(self, linea: str, marca: str, cols: int = 80, desplazo: int = 1):
+        """El enlace bajo la letra `desplazo` de `marca`, tras escribir `linea` en una terminal de `cols`."""
+        self.ev(f"emu = create({cols}, 4);")
+        self.feed(linea)
+        return self.ev(f"emu.linkAt(emu.scrollback.length, {linea.index(marca) + desplazo})")
+
+    def test_direccion_web_con_ip_no_es_una_ruta(self):
+        # Antes `//127.0.0.1` con la «línea» 5000: Ctrl+clic abría un archivo que no existe.
+        linea = " * Running on http://127.0.0.1:5000/ (Press CTRL+C to quit)"
+        enlace = self.enlace_en(linea, "127.0")
+        self.assertEqual((enlace["url"], enlace["path"], enlace["line"]), ("http://127.0.0.1:5000/", "", 0))
+        self.assertEqual((enlace["from"], enlace["to"]), (linea.index("http"), linea.index("5000/") + 4))
+        self.assertIsNone(self.enlace_en(linea, "Running"))
+        self.assertIsNone(self.enlace_en(linea, "CTRL"))
+
+    def test_lo_que_imprimen_los_servidores(self):
+        for linea, marca, url in (
+            ("  ➜  Local:   http://localhost:5173/", "localhost", "http://localhost:5173/"),
+            ("  ➜  Network: http://192.168.1.20:5173/", "192.168", "http://192.168.1.20:5173/"),
+            (" * Running on http://0.0.0.0:8000", "0.0.0.0", "http://0.0.0.0:8000"),
+            ("Listening on 127.0.0.1:8080", "127.0.0.1", "127.0.0.1:8080"),
+            ("Server running at localhost:3000.", "localhost", "localhost:3000"),
+        ):
+            with self.subTest(linea=linea):
+                self.assertEqual(self.enlace_en(linea, marca)["url"], url)
+
+    def test_la_puntuacion_de_la_frase_no_es_del_enlace(self):
+        linea = "abre (http://localhost:3000/ok)."
+        self.assertEqual(self.enlace_en(linea, "localhost")["url"], "http://localhost:3000/ok")
+        self.assertIsNone(self.enlace_en(linea, ").", desplazo=0))     # el «)» final ya no es suyo
+
+    def test_enlace_partido_en_dos_filas(self):
+        self.ev("emu = create(20, 5);")
+        self.feed("http://localhost:5173/algo/largo")
+        base = "emu.scrollback.length"
+        segunda = self.ev(f"emu.linkAt({base} + 1, 3)")
+        self.assertEqual(segunda["url"], "http://localhost:5173/algo/largo")
+        self.assertEqual((segunda["from"], segunda["to"]), (0, 11))
+        self.assertEqual(self.ev(f"emu.linkAt({base}, 5)")["url"], segunda["url"])
+
+    def test_direcciones_rotas_no_se_subrayan(self):
+        for linea, marca in (("999.1.1.1:80 ahora", "999"), ("http://host:99999/ ahora", "host"),
+                             ("ws://localhost:3000", "localhost")):
+            with self.subTest(linea=linea):
+                self.assertFalse((self.enlace_en(linea, marca) or {}).get("url"))
+
+    def test_las_rutas_siguen_siendo_rutas(self):
+        enlace = self.enlace_en("src/app.py:10:5 y en http://localhost:3000", "app.py")
+        self.assertEqual((enlace["path"], enlace["line"], enlace["url"]), ("src/app.py", 10, ""))
+        enlace = self.enlace_en("src/app.py:10:5 y en http://localhost:3000", "localhost")
+        self.assertEqual((enlace["url"], enlace["path"]), ("http://localhost:3000", ""))
+
+    def test_una_linea_enorme_no_congela_el_enlace(self):
+        # 20 000 letras seguidas: la expresión de rutas probaba cada inicio contra todo lo demás.
+        import time
+        self.ev("emu = create(80, 5);")
+        self.feed("a" * 20000)
+        antes = time.perf_counter()
+        self.assertIsNone(self.ev("emu.linkAt(emu.scrollback.length + 2, 10)"))
+        self.assertLess(time.perf_counter() - antes, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -668,6 +668,8 @@ class GraficaDb(QQuickPaintedItem):
         if d.get("tipo") == "puntos":
             pt = (d.get("puntos") or [])[categoria]
             return QPointF(self._x(pt["x"]), self._y(pt["y"]))
+        if not d.get("valores"):                       # sin dibujo (un error): ninguna barra
+            return QPointF()
         v = d["valores"][serie][categoria] or 0.0
         if d.get("tipo") == "lineas":
             return self._punto_linea(categoria, v)

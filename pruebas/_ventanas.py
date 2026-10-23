@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import sqlite3
 import sys
@@ -31,7 +32,7 @@ from PySide6.QtTest import QTest
 from ..cli.main import main as cli
 from ..core.store import registry
 from ..ui import app as uiapp
-from ..ui import archivos_proyecto, ipc
+from ..ui import archivos_proyecto, ipc, tuneles
 from ..ui.updater import Updater
 
 #: Ruido de Qt que no es un fallo del programa.
@@ -735,7 +736,8 @@ def editor_avanzado() -> None:
     esperar(50)
     check("pliegue: el texto sigue entero", pe("editor.text") == MOTOR)
     pe("unfoldAll(); jumpTo(7)")
-    esperar(100)
+    # Con la suite entera cargando la máquina, 100 ms no bastan para que se reindexen los símbolos.
+    esperar(8000, lambda: js(v, "codeEditor._rutaSimbolos.length") == 2)
     check("ruta: los símbolos que contienen al cursor",
           js(v, "codeEditor._rutaSimbolos.map(function(s) { return s.name; }).join('>')") == "Motor>sumar",
           js(v, "JSON.stringify(codeEditor._rutaSimbolos)"))
@@ -1017,8 +1019,11 @@ def editor_avanzado() -> None:
                          QPoint(int(centro.x()), int(centro.y())))
         esperar(300)
     # Un menú es un Popup (no un Item): se busca entre los objetos de la ventana.
-    menus = [o for o in v.root.findChildren(QObject)
-             if o.property("indice") is not None and o.property("opened") is not None and o.property("menuWidth") is not None]
+    def _menus():
+        return [o for o in v.root.findChildren(QObject)
+                if o.property("indice") is not None and o.property("opened") is not None and o.property("menuWidth") is not None]
+    esperar(5000, lambda: any(m.property("opened") is True for m in _menus()))   # con la máquina cargada tarda más de 300 ms
+    menus = _menus()
     check("pestañas: clic derecho abre su menú sin cambiar de pestaña",
           bool(menus) and menus[0].property("opened") is True and menus[0].property("indice") == 0
           and js(v, "codeEditor.currentIndex") == 2, f"{len(pestanas)} pestañas · {[(m.property('indice'), m.property('opened')) for m in menus]}")
@@ -1979,15 +1984,19 @@ def graficar_una_tabla() -> None:
           js(v, f"{g}.datos.categorias"))
 
     # El SQL escrito a mano: se dibuja, pero el clic no filtra y no deja escribir.
+    # Con la máquina cargada, el dibujo por «estado» puede seguir llegando: se espera a que acabe.
+    esperar(3000, quieta)
     area = js(v, f"{g}.sqlArea")
     QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                      area.mapToScene(QPointF(60, 14)).toPoint())
+    esperar(2000, lambda: js(v, f"{g}.sqlArea.activeFocus") is True)
     QTest.keyClick(v.root, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
     _escribir(v, "SELECT cliente, count(*) FROM pedidos GROUP BY 1")
     QTest.keyClick(v.root, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
     esperar(3000, lambda: js(v, f"{g}.datos.libre") is True and quieta())
     check("Ctrl+Intro dibuja el SQL a mano", js(v, f"{g}.datos.categorias") == ["C0", "C1", "C2", "C3", "C4"]
-          and _texto_visible(v, "EDITADO A MANO") is not None, js(v, f"{g}.datos.error"))
+          and _texto_visible(v, "EDITADO A MANO") is not None,
+          (js(v, f"{g}.datos.error"), js(v, f"{g}.sqlArea.text")))
     QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, barra(0, 0))
     esperar(200)
     check("su clic no filtra y lo dice", js(v, f"{g}.categoriaElegida") == -1
@@ -3149,6 +3158,303 @@ def pie_y_formato() -> None:
     v.cerrar()
 
 
+class _CliFalsa:
+    """Lo que `Tuneles` ve de `devtunnel`: imprime sus líneas y sigue hasta que se le mata."""
+
+    def __init__(self, lineas):
+        self._cola: queue.Queue = queue.Queue()
+        for linea in lineas:
+            self._cola.put(linea + "\n")
+        self.matado = False
+        self.stdout = self._leer()
+
+    def _leer(self):
+        while (linea := self._cola.get()) is not None:
+            yield linea
+
+    def kill(self):
+        self.matado = True
+        self._cola.put(None)
+
+    def wait(self):
+        return -9 if self.matado else 0
+
+
+def puertos_del_dock() -> None:
+    """PUERTOS dentro del dock de la terminal, con una CLI de mentira (nada sale a la red): la orden de la
+    paleta lo abre, la sesión de GitHub se reconoce, compartir con «cualquiera» pregunta antes de abrir
+    nada, las terminales vuelven y, al cerrar el dock, no queda ningún puerto compartido."""
+    sesion = '{"status": "Logged in", "provider": "GitHub", "username": "octocat"}'
+    lineas = ["Hosting port: 3000",
+              "Connect via browser: https://quiet-sea-9k3f2lm-3000.usw2.devtunnels.ms",
+              "Ready to accept connections for tunnel: quiet-sea-9k3f2lm.usw2"]
+    lanzados: list[tuple[list[str], _CliFalsa]] = []
+
+    def lanzar(argv):
+        proceso = _CliFalsa(lineas)
+        lanzados.append((argv, proceso))
+        return proceso
+
+    tuneles.ruta_cli = lambda: "devtunnel.exe"
+    tuneles._correr = lambda argv, espera=20.0: sesion
+    tuneles._lanzar = lanzar
+    tuneles._escucha = lambda puerto: True
+    tuneles._borrar_tunel = lambda exe, id_tunel: None
+    demo = proyecto_demo()
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": demo.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    raiz = v.root.contentItem()
+    check("el dock (y PUERTOS) no se crean hasta pedirlos", _hijo_de_tipo(raiz, "TerminalDock") is None)
+    js(v, "codeEditor.terminalProfile = false")
+    js(v, "codeEditor.orden('puertos.ver')")
+    check("la orden «puertos.ver» abre el dock", esperar(10000, lambda: _hijo_de_tipo(raiz, "TerminalDock") is not None))
+    dock = _hijo_de_tipo(raiz, "TerminalDock")
+    if dock is None:
+        v.cerrar()
+        return
+
+    def en(objeto, expresion):
+        # Con `objeto` como ámbito: sus propiedades y funciones se nombran sin más.
+        e = QQmlExpression(v.engine.contextForObject(objeto), objeto, expresion)
+        valor, _ = e.evaluate()
+        if e.hasError():
+            avisos.append(f"JS ({expresion[:60]}): {e.error().toString()}")
+        return valor
+
+    check("el dock enseña PUERTOS", esperar(5000, lambda: dock.property("vista") == "puertos"), dock.property("vista"))
+    panel = _hijo_de_tipo(dock, "PuertosPanel")
+    check("PUERTOS se crea al pedirlo", panel is not None)
+    tuneles_del_dock = [o for o in dock.findChildren(QObject) if o.metaObject().className() == "Tuneles"]
+    check("el dock tiene su Tuneles", len(tuneles_del_dock) == 1, len(tuneles_del_dock))
+    if panel is None or len(tuneles_del_dock) != 1:
+        v.cerrar()
+        return
+    t = tuneles_del_dock[0]
+    check("con la sesión de GitHub abierta queda lista para compartir",
+          esperar(5000, lambda: panel.property("fase") == "lista"), (panel.property("fase"), t.sesion))
+    check("sin remoto de GitHub no ofrece «quien tenga acceso al repositorio»",
+          panel.property("valores").toVariant() == ["privado", "publico"], panel.property("valores").toVariant())
+
+    en(panel, "preparar(3000)")
+    check("PUERTOS deja el puerto escrito", panel.property("puertoValido") is True)
+    en(panel, "compartir()")
+    check("compartir un puerto abre su túnel, sólo para quien lo comparte",
+          esperar(5000, lambda: len(lanzados) == 1 and t.activos == 1)
+          and lanzados[0][0][1:4] == ["host", "-p", "3000"]
+          and "--allow-anonymous" not in lanzados[0][0] and "--repo" not in lanzados[0][0], lanzados)
+    check("llega su enlace", esperar(5000, lambda: t.lista and t.lista[0]["url"].endswith(".devtunnels.ms")), t.lista)
+
+    en(panel, "preparar(4000)")
+    en(panel, "elegir('publico')")
+    check("elegir «cualquiera» queda elegido", panel.property("visibilidadElegida") == "publico")
+    en(panel, "compartir()")
+    popup = next((o for o in panel.findChildren(QObject) if o.metaObject().className().startswith("ConfirmarPopup")), None)
+    check("abrirlo a cualquiera pregunta antes y no abre nada",
+          popup is not None and esperar(2000, lambda: popup.property("visible") is True) and len(lanzados) == 1)
+    if popup is not None:
+        en(popup, "aceptar()")
+    check("al aceptar se abre, con acceso sin cuenta",
+          esperar(5000, lambda: len(lanzados) == 2) and "--allow-anonymous" in lanzados[1][0], [a for a, _ in lanzados])
+    check("la pestaña cuenta lo compartido", esperar(5000, lambda: t.activos == 2), t.activos)
+
+    clave = t.lista[0]["clave"]
+    t.detener(clave)
+    check("dejar de compartir lo quita de la lista y mata su CLI",
+          esperar(5000, lambda: all(e["clave"] != clave for e in t.lista)) and lanzados[0][1].matado)
+
+    en(dock, "mostrarTerminales()")
+    terminal = _hijo_de_tipo(dock, "TerminalPanel")
+    check("las terminales vuelven y PUERTOS se oculta",
+          dock.property("vista") == "terminal" and not panel.isVisible() and terminal is not None and terminal.isVisible())
+
+    # Lo que imprime una terminal de verdad llega a PUERTOS: el hilo lector, la señal y el dock.
+    esperar(20000, lambda: terminal is not None and terminal.property("started") is True)
+    en(dock, "runCommand('echo http://127.0.0.1:5199/')")
+
+    def vistos():
+        return str(en(panel, "(function() { var r = []; for (var i = 0; i < detectados.count; i++) "
+                             "r.push(detectados.get(i).puerto + ' ' + detectados.get(i).url); return r.join(' | '); })()"))
+
+    check("un servidor que dice dónde escucha aparece en PUERTOS", esperar(20000, lambda: "5199 " in vistos()), vistos())
+    esperar(1500)
+    check("y sólo ése: ningún puerto a medias", vistos().count(" | ") == 0, vistos())
+    en(dock, "mostrarPuertos(0)")
+    en(dock, "closeAll()")
+    check("cerrar el dock detiene todo lo compartido",
+          esperar(5000, lambda: not t.lista and all(p.matado for _a, p in lanzados)), (t.lista, len(lanzados)))
+    check("y la vista vuelve a la terminal", dock.property("vista") == "terminal")
+    v.cerrar()
+
+
+def reiniciar_lo_que_corre() -> None:
+    """Un solo Ctrl+C corta lo que corre en la terminal y Ctrl+F5 lo lanza de nuevo, sin pulsar nada más:
+    el proyecto de F5 (un `.cmd` dentro de otro, como `npm` con el `next.cmd` de node_modules/.bin, que
+    preguntan «¿terminar el trabajo por lotes?» una vez por capa), el botón del dock, Shift+F5, y un
+    comando tecleado en una shell de cmd."""
+    from ..ui import interrumpir, tareas
+
+    carpeta = registry.HOME / "servidor"
+    (carpeta / "Commands").mkdir(parents=True)
+    (carpeta / "Commands" / "capa.cmd").write_bytes(b"@echo off\r\nping -n 300 127.0.0.77 >nul\r\n")
+    (carpeta / "Commands" / "run.bat").write_bytes(
+        b"@echo off\r\necho arranque %TIME%\r\ncmd /d /s /c \"%~dp0capa.cmd\"\r\n")
+    (carpeta / "app.js").write_text("console.log('hola');\n", encoding="utf-8")
+    tareas.guardar(carpeta, {"ejecutar": 'call "Commands\\run.bat"'})
+
+    def pings() -> list[int]:
+        return sorted(pid for pid, (_padre, nombre) in interrumpir.procesos().items() if nombre == "ping.exe")
+
+    base = pings()
+    v = uiapp.montar("code", ipc.Hub("code", {"cmd": "openFolder", "folder": carpeta.as_posix()}), Updater())
+    esperar(800)
+    v.root.requestActivate()
+    js(v, "codeEditor.terminalProfile = false")
+    js(v, f"codeEditor.openFile('{carpeta.as_posix()}/app.js')")
+    esperar(400)
+    js(v, "codeEditor._revTareas++")
+    raiz = v.root.contentItem()
+
+    def en(objeto, expresion):
+        e = QQmlExpression(v.engine.contextForObject(objeto), objeto, expresion)
+        valor, _ = e.evaluate()
+        if e.hasError():
+            avisos.append(f"JS ({expresion[:60]}): {e.error().toString()}")
+        return valor
+
+    def paneles(padre=None, salida=None):
+        salida = [] if salida is None else salida
+        for hijo in (padre or raiz).childItems():
+            if hijo.metaObject().className().startswith("TerminalPanel"):
+                salida.append(hijo)
+            paneles(hijo, salida)
+        return salida
+
+    def descendientes(padre):
+        for hijo in padre.childItems():
+            yield hijo
+            yield from descendientes(hijo)
+
+    def arranques(panel) -> list[str]:
+        return [l.strip() for l in str(en(panel, "emu.plainText(80).join('\\n')")).split("\n") if l.strip().startswith("arranque")]
+
+    def ctrl_c() -> None:
+        QTest.keyClick(v.root, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+
+    # ── el proyecto de F5 ────────────────────────────────────────────────────────
+    js(v, "codeEditor.continuarOEjecutar()")                          # F5 en un .js
+    check("F5 abre el dock", esperar(20000, lambda: _hijo_de_tipo(raiz, "TerminalDock") is not None))
+    dock = _hijo_de_tipo(raiz, "TerminalDock")
+    if dock is None:
+        v.cerrar()
+        return
+    proyecto = None
+
+    def listo_el_proyecto():
+        nonlocal proyecto
+        proyecto = next((p for p in paneles() if p.property("isProgram") is True), None)
+        return proyecto is not None and bool(arranques(proyecto)) and len(pings()) == len(base) + 1
+
+    check("el proyecto corre en su pestaña (y su ping, vivo)", esperar(40000, listo_el_proyecto), (base, pings()))
+    if proyecto is None:
+        v.cerrar()
+        return
+    primero = arranques(proyecto)
+    check("el dock sabe que hay algo que cortar y que reiniciar",
+          esperar(5000, lambda: dock.property("puedeDetener") is True and dock.property("puedeReiniciar") is True),
+          (dock.property("puedeDetener"), dock.property("puedeReiniciar")))
+    esperar(1500)                                       # un Ctrl+C justo al nacer la consola llega como «^C» escrito
+    en(dock, "focusInput()")
+    ctrl_c()
+    check("UN solo Ctrl+C corta el proyecto, con sus dos capas de .cmd",
+          esperar(15000, lambda: proyecto.property("exited") is True), en(proyecto, "emu.plainText(6).join(' | ')"))
+    check("y no queda ningún proceso suyo", esperar(5000, lambda: pings() == base), pings())
+    check("ya no hay nada que cortar, pero sí que lanzar otra vez",
+          esperar(3000, lambda: dock.property("puedeDetener") is False and dock.property("puedeReiniciar") is True))
+
+    js(v, "codeEditor.orden('ejecutar.detener')")
+    check("Shift+F5 sin nada corriendo lo dice", "No hay nada corriendo" in str(js(v, "codeEditor._toastText")),
+          js(v, "codeEditor._toastText"))
+
+    # ── Ctrl+F5 (Reiniciar) ──────────────────────────────────────────────────────
+    esperar(1100)
+    js(v, "codeEditor.orden('ejecutar.seguido')")                    # Ctrl+F5 en un .js: ejecuta (estaba parado)
+    check("Ctrl+F5 lo ejecuta otra vez si estaba parado",
+          esperar(40000, lambda: proyecto.property("exited") is False and bool(arranques(proyecto))
+                  and len(pings()) == len(base) + 1), (arranques(proyecto), pings()))
+    segundo = arranques(proyecto)
+    check("con un arranque nuevo", bool(segundo) and segundo != primero, (primero, segundo))
+    antes = pings()
+    esperar(1500)
+    js(v, "codeEditor.orden('ejecutar.seguido')")                    # Ctrl+F5 con el servidor corriendo
+    check("Ctrl+F5 con el proyecto corriendo lo reinicia: otro proceso, no dos",
+          esperar(40000, lambda: len(pings()) == len(base) + 1 and pings() != antes and bool(arranques(proyecto))
+                  and arranques(proyecto) != segundo), (antes, pings(), arranques(proyecto)))
+    tercero = arranques(proyecto)
+
+    antes = pings()
+    esperar(1500)
+    boton = next((i for i in descendientes(dock) if i.property("iconName") == "cycle"), None)
+    check("el dock lleva su botón «Reiniciar»", boton is not None and boton.property("enabled") is True)
+    if boton is not None:
+        centro = boton.mapToScene(QPointF(boton.width() / 2, boton.height() / 2)).toPoint()
+        QTest.mouseClick(v.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, centro)
+    check("pulsarlo reinicia el proyecto",
+          esperar(40000, lambda: len(pings()) == len(base) + 1 and pings() != antes and bool(arranques(proyecto))
+                  and arranques(proyecto) != tercero), (antes, pings()))
+
+    esperar(1500)
+    js(v, "codeEditor.orden('ejecutar.detener')")                    # Shift+F5
+    check("Shift+F5 corta el proyecto con un solo Ctrl+C",
+          esperar(15000, lambda: proyecto.property("exited") is True and pings() == base), (pings(), base))
+
+    # ── un comando tecleado en una shell de cmd ───────────────────────────────────
+    en(dock, "newTerminal('" + carpeta.as_posix() + "', 'cmd')")
+    shell = None
+
+    def hay_shell():
+        nonlocal shell
+        shell = next((p for p in paneles() if p.property("isProgram") is False and p.property("shell") == "cmd"), None)
+        return shell is not None and shell.property("started") is True and shell.property("exited") is False
+
+    check("se abre una shell de cmd", esperar(30000, hay_shell))
+    if shell is None:
+        v.cerrar()
+        return
+    check("la shell llega a su prompt", esperar(30000, lambda: en(shell, "emu.atPrompt") is True))
+    check("la pestaña de la shell no tiene nada que reiniciar",
+          esperar(3000, lambda: dock.property("puedeReiniciar") is False), dock.property("puedeReiniciar"))
+    comando = "Commands\\run.bat"
+    en(shell, "runCommand('" + comando.replace("\\", "\\\\") + "')")
+    check("el comando corre en la shell",
+          esperar(40000, lambda: bool(arranques(shell)) and len(pings()) == len(base) + 1), (arranques(shell), pings()))
+    check("el panel sabe qué comando corre", en(shell, "runningCommand") == comando, en(shell, "runningCommand"))
+    check("y el dock lo puede detener y reiniciar",
+          esperar(5000, lambda: dock.property("puedeDetener") is True and dock.property("puedeReiniciar") is True))
+    uno = arranques(shell)
+    esperar(1500)
+    en(dock, "focusInput()")
+    ctrl_c()
+    check("UN solo Ctrl+C devuelve la shell a su prompt, con sus dos capas de .cmd",
+          esperar(15000, lambda: en(shell, "emu.atPrompt") is True and pings() == base),
+          (en(shell, "emu.atPrompt"), pings(), en(shell, "emu.plainText(5).join(' | ')")))
+    check("y la shell sigue viva", shell.property("exited") is False)
+
+    en(shell, "runCommand('" + comando.replace("\\", "\\\\") + "')")
+    check("se vuelve a ejecutar", esperar(40000, lambda: len(arranques(shell)) == 2 and len(pings()) == len(base) + 1),
+          (arranques(shell), pings()))
+    antes = pings()
+    esperar(1500)
+    js(v, "codeEditor.orden('ejecutar.reiniciar')")                  # Ctrl+Mayús+F5 con la shell delante
+    check("Reiniciar corta el comando de la shell y lo escribe otra vez",
+          esperar(60000, lambda: len(arranques(shell)) == 3 and len(pings()) == len(base) + 1 and pings() != antes),
+          (arranques(shell), antes, pings()))
+    check("y la shell sigue siendo la misma", shell.property("exited") is False and uno[0] in arranques(shell))
+    en(dock, "closeAll()")
+    check("cerrar el dock no deja procesos", esperar(8000, lambda: pings() == base), (pings(), base))
+    v.cerrar()
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
               "pie": pie_y_formato,
               "r": chimera_r,
@@ -3159,7 +3465,8 @@ ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": 
               "dbcode": db_con_code, "sqlcode": sql_desde_code, "panorama": panorama_y_xampp,
               "servidor": servidor_de_chimera, "cerrar": cerrar_sin_cambios,
               "buscar": buscar_y_espacio, "paleta": paleta_de_code, "ficha": ficha_y_ctrl_clic,
-              "arbol": arbol_vivo_y_papelera}
+              "arbol": arbol_vivo_y_papelera, "puertos": puertos_del_dock,
+              "reiniciar": reiniciar_lo_que_corre}
 
 
 def principal() -> int:

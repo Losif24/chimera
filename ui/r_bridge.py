@@ -24,7 +24,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
 from ..core.store import registry
 from ..r import ayuda, codigo, recientes, runtime
 from ..render.theme import SINTAXIS_CODE, tema_code
-from . import ipc
+from . import enlaces, ipc
 from .bridge import _local_path, _save_json_atomico, para_qml
 from .db_bridge import DENSIDADES
 from .r_modelo import ModeloR
@@ -323,6 +323,12 @@ class RBridge(QObject):
     @Slot(str)
     def abrirEnNavegador(self, url: str) -> None:
         QDesktopServices.openUrl(QUrl(url))
+
+    @Slot(str, result=bool)
+    def abrirUrl(self, url: str) -> bool:
+        """Lo mismo que `Bridge.abrirUrl`: la terminal compartida abre así sus enlaces web."""
+        listo = enlaces.normalizar(url)
+        return bool(listo) and QDesktopServices.openUrl(QUrl(listo))
 
     # ── CODE, el Explorador y el portapapeles ───────────────────────────────
     @Slot(str, int)
