@@ -234,5 +234,8 @@
   "1.22.0": [
     "Enlaces: los http(s):// con IP o localhost se abren en el navegador con Ctrl+clic",
     "Implementacion de DevTunnels"
+  ],
+  "1.22.1": [
+    "Fix Launcher bug not response"
   ]
 }

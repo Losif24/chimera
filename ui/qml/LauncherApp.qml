@@ -120,7 +120,13 @@ ApplicationWindow {
         if (rol === "r") return win.recentRList;
         return win.projectList;
     }
-    onActiveChanged: if (active) refreshLibrary()
+    onActiveChanged: { if (active) { refreshLibrary(); despertar(); } else presente = false; }
+
+    // Alguien mirando: ventana activa y ratón movido hace menos de un minuto.
+    // Sin nadie, la portada se pausa: el vídeo en bucle gastaba ~20 % de un núcleo en reposo.
+    property bool presente: true
+    function despertar() { presente = active; if (active) ausencia.restart(); }
+    Timer { id: ausencia; interval: 60000; running: true; onTriggered: win.presente = false }
 
     //: El proyecto que se está mirando por dentro (página «project»).
     property string proyectoSel: ""
@@ -535,6 +541,8 @@ ApplicationWindow {
         border.width: 1
         border.color: "#29231C"
         z: 100
+        // Encima de todo y pasivo: ve el ratón en cualquier sitio sin quitárselo a nadie.
+        HoverHandler { onPointChanged: win.despertar() }
     }
 
     ColumnLayout {
@@ -876,7 +884,7 @@ ApplicationWindow {
                                 id: portada
                                 readonly property bool wanted: String(heroVideo).length > 0
                                     && win.selectedApp === "code"
-                                    && win.page === "home" && win.visible
+                                    && win.page === "home" && win.visible && win.presente
                                     && win.visibility !== Window.Minimized
                                 property bool shown: false
                                 height: hero.height * 1.08
