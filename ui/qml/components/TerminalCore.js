@@ -211,13 +211,24 @@ Emulator.prototype._esc = function (c) {
     }
 };
 
+//: Al limpiar la pantalla (cls, `nest start --watch`, `tsc --watch`) se van los comandos acabados; el que
+//: sigue corriendo se queda: sin él, Reiniciar y Detener creían que no había nada en marcha.
+//: Sin punto en el margen (su línea ya no está) y su salida, desde lo limpio.
+Emulator.prototype._comandoEnMarcha = function () {
+    var last = this.commands.length ? this.commands[this.commands.length - 1] : null;
+    if (!last || last.done) return [];
+    last.line = -1; last.inputLine = -1; last.inputCol = 0;
+    last.inputEnd = this.trimmed + this.scrollback.length - 1;
+    return [last];
+};
+
 Emulator.prototype.reset = function () {
     this.fg = ""; this.bg = ""; this.attr = 0;
     this.primary = this._blankScreen();
     this.screen = this.primary;
     this.altActive = false;
     this.clearScrollback();
-    this.commands = [];
+    this.commands = this._comandoEnMarcha();
     this.cursorShape = "block";
     this.cx = 0; this.cy = 0; this.wrapPending = false;
     this.top = 0; this.bottom = this.rows - 1;
@@ -379,7 +390,7 @@ Emulator.prototype._csi = function (raw, final) {
         } else {
             for (var r2 = 0; r2 < this.rows; r2++) this._eraseCells(r2, 0, this.cols - 1);
             // cls / Clear-Host / clear: con el historial se van también sus comandos.
-            if (mode === 3 && !this.altActive) { this.clearScrollback(); this.commands = []; this.promptStart = null; this.inputStart = null; }
+            if (mode === 3 && !this.altActive) { this.clearScrollback(); this.commands = this._comandoEnMarcha(); this.promptStart = null; this.inputStart = null; }
         }
         break;
     }
@@ -595,7 +606,7 @@ Emulator.prototype.commandsBetween = function (from, to) {
 
 //: Lo que escribió el comando, sin la línea tecleada; las últimas `maxLines` líneas.
 Emulator.prototype.commandOutput = function (rec, maxLines) {
-    if (!rec || rec.inputEnd < this.trimmed) return "";
+    if (!rec || rec.inputEnd < this.trimmed - 1) return "";
     var from = rec.inputEnd + 1 - this.trimmed;
     var to = (rec.endLine >= 0 ? rec.endLine : this.trimmed + this.scrollback.length + this.cy) - this.trimmed - 1;
     if (to - from + 1 > (maxLines || 400)) from = to - (maxLines || 400) + 1;
@@ -629,7 +640,8 @@ Emulator.prototype.resize = function (cols, rows, marks) {
             o.rec[o.field] = o.line;
             if (o.field === "inputLine") o.rec.inputCol = o.col;
         }
-        for (var ck = 0; ck < this.commands.length; ck++) if (this.commands[ck].line >= 0) keep.push(this.commands[ck]);
+        for (var ck = 0; ck < this.commands.length; ck++)
+            if (this.commands[ck].line >= 0 || !this.commands[ck].done) keep.push(this.commands[ck]);
         this.commands = keep;
     }
     var screens = this.altActive ? [this.screen, this.primary] : [this.screen];

@@ -237,5 +237,8 @@
   ],
   "1.22.1": [
     "Fix Launcher bug not response"
+  ],
+  "1.22.2": [
+    "Fix Terminal Issues"
   ]
 }

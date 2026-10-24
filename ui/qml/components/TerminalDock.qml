@@ -663,6 +663,11 @@ Item {
                         if (index >= 0 && index < terminalsModel.count)
                             terminalsModel.setProperty(index, "shellName", shellName);
                     }
+                    // Reabierta en su última carpeta (`restart`): el nombre y la ayuda de la pestaña, con ella.
+                    onCwdChanged: {
+                        if (!isProgram && index >= 0 && index < terminalsModel.count && model.folder !== cwd)
+                            terminalsModel.setProperty(index, "folder", cwd);
+                    }
                     onExitedChanged: {
                         if (index >= 0 && index < terminalsModel.count)
                             terminalsModel.setProperty(index, "exited", exited);

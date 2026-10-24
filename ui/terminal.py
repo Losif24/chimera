@@ -129,6 +129,16 @@ function global:prompt {
     if ($fallo) { Write-Error "fallo" -ErrorAction Ignore }
     $texto + (& $global:__ChimeraPrompt) + "$e]133;B$e\"
 }
+# El comando empieza (133;C) cuando PSReadLine devuelve la línea: el prompt transitorio de oh-my-posh
+# repinta el prompt al pulsar Intro, y sin esto parecía que el comando ya había acabado.
+if (Test-Path Function:\PSConsoleHostReadLine) {
+    $global:__ChimeraLeer = $function:PSConsoleHostReadLine
+    function global:PSConsoleHostReadLine {
+        $linea = & $global:__ChimeraLeer
+        [Console]::Write("$([char]27)]133;C$([char]27)\")
+        $linea
+    }
+}
 """
 
 # Los colores de lo que se escribe, los del editor (Dark+), sólo si siguen los de fábrica de

@@ -130,8 +130,11 @@ Item {
     }
 
     function restart() {
+        // Una shell vuelve a abrirse donde se quedó (su último `cd`), no donde nació la pestaña.
+        var donde = !root.isProgram && root.started ? root.emu.cwdReport : "";
         root.stop();
         root.exited = false;
+        if (donde) root.cwd = donde;
         root.start();
     }
 

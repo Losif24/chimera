@@ -242,6 +242,28 @@ class Redimensionar(Core):
         self.feed("\x1b[2J\x1b[3J\x1b[H")
         self.assertEqual(self.ev("emu.commands.length"), 0)
 
+    def test_limpiar_no_olvida_el_comando_que_corre(self):
+        # `nest start --watch` limpia la pantalla en cada compilación: Reiniciar seguía sin ver nada.
+        self.prompt(None)
+        self.ev("emu.markCommand('nest start --watch')")
+        self.feed("\r\nviejo\r\n")
+        for limpieza in ("\x1b[2J\x1b[3J\x1b[H", "\x1bc"):
+            self.feed(limpieza + "Found 0 errors\r\n")
+            self.assertEqual(self.ev("emu.commands.length"), 1)
+            self.assertFalse(self.ev("emu.commands[0].done"))
+            self.assertEqual(self.ev("emu.commandsBetween(0, 10).length"), 0)
+            self.assertIn("Found 0 errors", self.ev("emu.commandOutput(emu.commands[0], 50)"))
+        self.prompt("0")
+        self.assertTrue(self.ev("emu.commands[0].done"))
+
+    def test_el_prompt_transitorio_no_acaba_el_comando(self):
+        # oh-my-posh repinta el prompt al pulsar Intro (133;A/B otra vez); el comando empieza en 133;C.
+        self.prompt(None)
+        self.ev("emu.markCommand('npm run dev')")
+        self.feed("\x1b]133;A\x1b\\> \x1b]133;B\x1b\\\x1b]133;C\x1b\\\r\nReady\r\n")
+        self.assertFalse(self.ev("emu.atPrompt"))
+        self.assertFalse(self.ev("emu.commands[0].done"))
+
     def test_forma_del_cursor(self):
         self.feed("\x1b[5 q")
         self.assertEqual(self.ev("emu.cursorShape"), "bar")
