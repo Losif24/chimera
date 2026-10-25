@@ -85,7 +85,8 @@ def _llamar(script: Path, raiz: Path) -> str:
     """Relativo a la raíz (donde corren por omisión): más corto, y aguanta mover la carpeta."""
     ruta = _relativa(script, raiz)
     if script.suffix.lower() == ".ps1":
-        return f'powershell -NoProfile -ExecutionPolicy Bypass -File "{ruta}"'
+        # RemoteSigned y no Bypass: Defender cuenta «-ExecutionPolicy Bypass» como de troyano.
+        return f'powershell -NoProfile -ExecutionPolicy RemoteSigned -File "{ruta}"'
     return f'call "{ruta}"'
 
 

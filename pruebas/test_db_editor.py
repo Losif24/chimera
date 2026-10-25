@@ -78,6 +78,67 @@ class Completar(unittest.TestCase):
         self.assertEqual(C.Catalogo({"motor": "mysql"}).nombre("mi tabla"), "`mi tabla`")
 
 
+class CompletarSegunElSitio(unittest.TestCase):
+    """Uniones por clave foránea, WITH y subconsultas, ORDER BY, CREATE TABLE, firmas…"""
+
+    def setUp(self):
+        self.cat = C.Catalogo({"motor": "sqlite", "tablas": [
+            {"nombre": "cliente", "columnas": [{"nombre": "id", "tipo": "INTEGER", "pk": 1},
+                                               {"nombre": "fecha_creacion", "tipo": "TEXT"}]},
+            {"nombre": "pedido", "columnas": [{"nombre": "id", "tipo": "INTEGER", "pk": 1},
+                                              {"nombre": "cliente_id", "tipo": "INTEGER"}],
+             "claves_foraneas": [{"columnas": ["cliente_id"], "tabla": "cliente", "a_columnas": ["id"]}]},
+        ]})
+
+    def lista(self, sql, posicion=None):
+        return C.completar(sql, len(sql) if posicion is None else posicion, self.cat, True)["lista"]
+
+    def textos(self, sql, posicion=None):
+        return [d["texto"] for d in self.lista(sql, posicion)]
+
+    def test_tras_join_primero_la_union_por_clave_foranea(self):
+        self.assertEqual(self.lista("SELECT * FROM pedido p JOIN ")[0]["insertar"], "cliente c ON c.id = p.cliente_id")
+        self.assertEqual(self.lista("SELECT * FROM pedido p JOIN cliente c ")[0]["insertar"], "ON p.cliente_id = c.id")
+
+    def test_tras_un_espacio_sigue_la_misma_sentencia(self):
+        self.assertIn("cliente", self.textos("SELECT * FROM "))
+
+    def test_columnas_de_un_with_y_de_una_subconsulta(self):
+        sql = "WITH d AS (SELECT id, fecha_creacion AS alta FROM cliente) SELECT d."
+        self.assertEqual(self.textos(sql + " FROM d", len(sql))[:2], ["id", "alta"])
+        sql = "SELECT x."
+        self.assertIn("cliente_id", self.textos(sql + " FROM (SELECT * FROM pedido) x", len(sql)))
+
+    def test_casa_por_iniciales_y_dice_que_letras(self):
+        d = C.completar("SELECT fc FROM cliente", 9, self.cat)["lista"][0]
+        self.assertEqual((d["texto"], d["marcas"]), ("fecha_creacion", [0, 6]))
+
+    def test_order_by_tras_una_columna(self):
+        self.assertEqual(self.textos("SELECT * FROM cliente ORDER BY id ")[:2], ["ASC", "DESC"])
+
+    def test_create_table_tipos_y_restricciones(self):
+        self.assertIn("INTEGER", self.textos("CREATE TABLE t (id "))
+        self.assertIn("PRIMARY KEY", self.textos("CREATE TABLE t (id INTEGER "))
+
+    def test_lo_mas_elegido_sube(self):
+        usos = {}
+        C.apuntar_uso(usos, "tabla", "pedido")
+        C.apuntar_uso(usos, "tabla", "pedido")
+        self.assertEqual(C.completar("SELECT * FROM ", 14, self.cat, True, usos)["lista"][0]["texto"], "pedido")
+
+    def test_firma_con_el_argumento_que_toca(self):
+        f = C.firma("SELECT round(total, ", 20)
+        self.assertEqual((f["nombre"], f["actual"]), ("ROUND", 1))
+        self.assertIn("<b>[decimales]</b>", f["rico"])
+        self.assertEqual(C.firma("SELECT x IN (", 13), {})
+
+    def test_tabla_bajo_el_cursor_por_nombre_o_alias(self):
+        sql = "SELECT * FROM pedido p WHERE p.id = 1"
+        self.assertEqual(C.tabla_en(sql, 16, self.cat), "pedido")
+        self.assertEqual(C.tabla_en(sql, 29, self.cat), "pedido")
+        self.assertEqual(C.tabla_en("SELECT 1", 3, self.cat), "")
+
+
 class CopiarComo(unittest.TestCase):
     def test_formatos_a_texto(self):
         from chimera.db import exportar as E

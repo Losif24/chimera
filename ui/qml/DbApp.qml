@@ -321,15 +321,23 @@ VentanaSinMarco {
         dbApp.actual = dbApp._indiceDe(ruta);
     }
     //: «salud» o «diagrama» de una base: una pestaña de cada por base (si ya está, se enseña).
+    //: «er» y «relacional» son el diagrama en esa notación (y la pestaña que ya hubiera, cambia a ella).
     function abrirEstudio(ruta, que) {
         ruta = ruta || (dbApp.baseActual ? dbApp.baseActual.ruta : "");
         if (!ruta) { dbApp.avisar("Abre antes una base de datos."); return; }
+        var notacion = que === "er" || que === "relacional" ? que : que === "diagrama" ? "tablas" : "";
+        if (notacion) que = "diagrama";
         for (var i = 0; i < pestanas.count; i++) {
             var p = pestanas.get(i);
-            if (p.tipo === que && dbApp._mismaRuta(p.ruta, ruta)) { dbApp.pestanaActual = i; return; }
+            if (p.tipo === que && dbApp._mismaRuta(p.ruta, ruta)) {
+                dbApp.pestanaActual = i;
+                var item = dbApp._item(i);
+                if (item && notacion) item.notacion = notacion;
+                return;
+            }
         }
         pestanas.append({ uid: dbApp._siguiente++, tipo: que, ruta: ruta, tabla: "",
-                          titulo: que === "salud" ? "Salud" : "Diagrama", texto: "", vistaInicial: "", archivo: "" });
+                          titulo: que === "salud" ? "Salud" : "Diagrama", texto: "", vistaInicial: notacion, archivo: "" });
         dbApp.pestanaActual = pestanas.count - 1;
         dbApp.actual = dbApp._indiceDe(ruta);
     }
@@ -942,6 +950,16 @@ VentanaSinMarco {
                             enabled: !!dbApp.baseActual
                             onTriggered: dbApp.abrirEstudio("", "diagrama")
                         }
+                        AccionMenu {
+                            text: "Diagrama entidad-relación"
+                            enabled: !!dbApp.baseActual
+                            onTriggered: dbApp.abrirEstudio("", "er")
+                        }
+                        AccionMenu {
+                            text: "Modelo relacional"
+                            enabled: !!dbApp.baseActual
+                            onTriggered: dbApp.abrirEstudio("", "relacional")
+                        }
                         MenuLine {}
                         AccionMenu {
                             text: "Hacer una copia de seguridad"
@@ -1247,6 +1265,7 @@ VentanaSinMarco {
                             tabla: parent ? parent.tabla : ""
                             vista: parent ? parent.vistaInicial : "datos"
                             info: dbApp.tablaDe(ruta, tabla)
+                            esquema: dbApp.esquemas[ruta] || null
                             colores: dbApp.colores
                             proponerCopia: !dbApp.copiadas[ruta]
                             onAviso: function(texto) { dbApp.avisar(texto); }
@@ -1276,6 +1295,7 @@ VentanaSinMarco {
                             colores: dbApp.colores
                             revisionEsquema: dbApp.revisionEsquema
                             onAviso: function(texto) { dbApp.avisar(texto); }
+                            onAbrirTabla: function(nombre, vista) { dbApp.abrirTabla(ruta, nombre, vista); }
                         }
                     }
                     Component {
@@ -1319,6 +1339,7 @@ VentanaSinMarco {
                         id: diagramaComponente
                         DbDiagrama {
                             ruta: parent ? parent.ruta : ""
+                            notacion: parent && parent.vistaInicial ? parent.vistaInicial : "tablas"
                             nombreBase: dbApp.nombreDe(ruta)
                             onAbrirTabla: function(nombre, vista) { dbApp.abrirTabla(ruta, nombre, vista); }
                             onUsos: function(nombre) { dbApp.abrirUsos(ruta, nombre); }
@@ -1585,6 +1606,20 @@ VentanaSinMarco {
                                 texto: "Diagrama de tablas"
                                 detalle: "cómo se relacionan"
                                 onClicked: dbApp.abrirEstudio("", "diagrama")
+                            }
+                            AccionBienvenida {
+                                Layout.fillWidth: true
+                                iconName: "share"
+                                texto: "Diagrama entidad-relación"
+                                detalle: "entidades, relaciones y cardinalidad"
+                                onClicked: dbApp.abrirEstudio("", "er")
+                            }
+                            AccionBienvenida {
+                                Layout.fillWidth: true
+                                iconName: "book"
+                                texto: "Modelo relacional"
+                                detalle: "cada tabla con sus claves, listo para copiar"
+                                onClicked: dbApp.abrirEstudio("", "relacional")
                             }
                         }
 

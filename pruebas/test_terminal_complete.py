@@ -7,7 +7,6 @@ recientes se desvían a una carpeta propia).
 """
 from __future__ import annotations
 
-import base64
 import shutil
 import subprocess
 import tempfile
@@ -182,13 +181,25 @@ class Completar(unittest.TestCase):
         self.assertIsNone(tc.puntuar("xyz", "servicios"))
 
 
+def _script_de_powershell(caso: unittest.TestCase, shell_argv: list[str]) -> str:
+    """El .ps1 que carga PowerShell, escrito en una carpeta temporal y no en la de Chimera.
+    Nada de `-EncodedCommand` ni `Bypass`: Defender los toma por un troyano."""
+    carpeta = Path(tempfile.mkdtemp(prefix="chimera_pwsh_"))
+    caso.addCleanup(shutil.rmtree, carpeta, ignore_errors=True)
+    with mock.patch.object(terminal, "_carpeta_scripts", return_value=carpeta):
+        argv = terminal._entorno_carpeta(list(shell_argv), {})
+    ruta = carpeta / "integracion.ps1"
+    caso.assertEqual(argv, [*shell_argv, "-NoExit", "-ExecutionPolicy", "RemoteSigned",
+                            "-Command", f". '{ruta}'"])
+    caso.assertNotIn("-EncodedCommand", argv)
+    return ruta.read_text(encoding="utf-8-sig")
+
+
 class AvisoDeCarpeta(unittest.TestCase):
     """Cada shell avisa de su carpeta con OSC 9;9 (lo lee `TerminalCore.js`)."""
 
-    def test_powershell_con_comando_codificado_y_marcas_de_comando(self):
-        argv = terminal._entorno_carpeta(["C:/x/pwsh.exe", "-NoLogo"], {})
-        self.assertEqual(argv[:4], ["C:/x/pwsh.exe", "-NoLogo", "-NoExit", "-EncodedCommand"])
-        script = base64.b64decode(argv[4]).decode("utf-16-le")
+    def test_powershell_con_script_en_archivo_y_marcas_de_comando(self):
+        script = _script_de_powershell(self, ["C:/x/pwsh.exe", "-NoLogo"])
         self.assertIn("LocationChangedAction", script)
         self.assertIn("]9;9;", script)
         # Inicio y fin de cada comando; `$?` se lee antes que nada y se repone para el prompt de siempre.
@@ -223,8 +234,7 @@ class EjecutarDesdeLaCarpeta(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("pwsh.exe"), "hace falta PowerShell 7")
     def test_powershell_ejecuta_lo_de_la_carpeta_sin_tapar_lo_demas(self):
-        argv = terminal._entorno_carpeta(["pwsh.exe"], {})
-        script = base64.b64decode(argv[-1]).decode("utf-16-le")
+        script = _script_de_powershell(self, ["pwsh.exe"])
         base = Path(tempfile.mkdtemp(prefix="chimera_desde_aqui_"))
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         escribir(base / "con espacio", {"run_release.bat": "@echo off\necho BAT %*\nexit /b 3\n",

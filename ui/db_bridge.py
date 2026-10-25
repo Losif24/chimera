@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QMimeData, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from ..core.store import registry
@@ -24,8 +24,11 @@ from ..db import (archivo, conexiones, copias, credenciales, destinos, estudio, 
                   servidor_propio, servidores_locales, usos)
 from ..db import completar as dbcompletar
 from ..db import diagrama as dbdiagrama
+from ..db import diagrama_er as dbdiagrama_er
+from ..db import diagrama_svg as dbsvg
 from ..db import formato as dbformato
 from ..db import medir as dbmedir
+from ..db import modelo as dbmodelo
 from ..db import panorama as dbpanorama
 from ..db import pizarra
 from ..db import plan as dbplan
@@ -147,6 +150,10 @@ class DbBridge(QObject):
         self._esquemas: dict[str, dict] = {}
         #: Para completar: el catálogo se rehace sólo cuando llega un esquema nuevo.
         self._catalogos: dict[str, tuple[int, dbcompletar.Catalogo]] = {}
+        #: Cuántas veces se eligió cada propuesta (`HOME/db_completar.json`); se lee al primer uso.
+        self._usos_completar: dict[str, int] | None = None
+        #: Las filas de cada tabla, contadas al pedir el diagrama: cambiar de notación no recuenta.
+        self._filas_diagrama: dict[str, dict] = {}
         self._modelos: list[ModeloDatos] = []
         self._versiones: dict[str, str] = {}     # «PostgreSQL 16.2» por base, para la Salida
         self._pruebas: list[Conexion] = []
@@ -501,15 +508,50 @@ class DbBridge(QObject):
 
     @Slot(str)
     def diagrama(self, ruta: str) -> None:
+        self.diagramaCon(ruta, {"recontar": True})
+
+    @Slot(str, "QVariantMap")
+    def diagramaCon(self, ruta: str, opciones: dict) -> None:
+        """El diagrama en la notación pedida: {notacion: «tablas» · «er», columnas, atributos,
+        recontar}. Las filas se cuentan una vez por base; colocar de otra forma no recuenta."""
+        opciones = dict(opciones or {})
+        clave = _clave(ruta)
+
+        def dibujar(esquema: Esquema, filas: dict) -> dict:
+            if opciones.get("notacion") == "er":
+                return dbdiagrama_er.diagrama_er(esquema, str(opciones.get("atributos") or "todos"))
+            return dbdiagrama.diagrama(esquema, filas, str(opciones.get("columnas") or "todas"))
+
+        def entregar(r: dict) -> None:
+            if "filas" in r:
+                self._filas_diagrama[clave] = r["filas"]
+                r = r["diagrama"]
+            self.diagramaListo.emit(ruta, r)
+
+        filas = self._filas_diagrama.get(clave)
+        if opciones.get("notacion") == "er" or (filas is not None and not opciones.get("recontar")):
+            datos = self._esquemas.get(clave)
+            if datos is None:
+                self.diagramaListo.emit(ruta, {"error": "La base no está abierta."})
+                return
+            esquema = Esquema.desde_dict(datos)
+            self._tareas.lanzar(lambda: dibujar(esquema, filas or {}),
+                                lambda r, e: entregar(r if e is None else {"error": str(e)}))
+            return
+
         def trabajo(motor, esquema):
             try:
                 filas = motor.filas_aproximadas()
             except Exception as e:
                 estudio.si_cancelada(motor, e)
                 filas = {}      # sin recuentos el diagrama sigue sirviendo
-            return dbdiagrama.diagrama(esquema, filas)
+            return {"filas": filas, "diagrama": dibujar(esquema, filas)}
 
-        self._estudiar(ruta, trabajo, lambda d: self.diagramaListo.emit(ruta, d))
+        self._estudiar(ruta, trabajo, entregar)
+
+    @staticmethod
+    def _clave_posiciones(ruta: str, notacion: str) -> str:
+        return _clave(ruta) + ("" if notacion in ("", "tablas") else "#" + notacion)
 
     @Slot(str, result="QVariantMap")
     def posicionesDiagrama(self, ruta: str) -> dict:
@@ -519,6 +561,67 @@ class DbBridge(QObject):
     @Slot(str, "QVariantMap")
     def guardarPosicionesDiagrama(self, ruta: str, posiciones: dict) -> None:
         dbdiagrama.guardar_posiciones(_clave(ruta), dict(posiciones))
+
+    @Slot(str, str, result="QVariantMap")
+    def posicionesDiagramaDe(self, ruta: str, notacion: str) -> dict:
+        """Lo mismo por notación: el entidad-relación recuerda sus figuras aparte."""
+        return dbdiagrama.posiciones(self._clave_posiciones(ruta, notacion))
+
+    @Slot(str, str, "QVariantMap")
+    def guardarPosicionesDiagramaDe(self, ruta: str, notacion: str, posiciones: dict) -> None:
+        dbdiagrama.guardar_posiciones(self._clave_posiciones(ruta, notacion), dict(posiciones))
+
+    # ── el modelo como texto (ver `db/modelo.py`) ───────────────────────────
+    @Slot(str, result="QVariantList")
+    def modeloRelacional(self, ruta: str) -> list:
+        """Cada tabla como relación, para la vista «Relacional» del diagrama."""
+        datos = self._esquemas.get(_clave(ruta))
+        return dbmodelo.relaciones(Esquema.desde_dict(datos)) if datos else []
+
+    @Slot(result="QVariantList")
+    def formatosModelo(self) -> list:
+        return [{"formato": k, "texto": v[0], "extension": v[1]} for k, v in dbmodelo.FORMATOS.items()]
+
+    @Slot(str, str, str, result=str)
+    def exportarModelo(self, ruta: str, formato: str, titulo: str) -> str:
+        """El modelo en ese formato (ver `modelo.FORMATOS`); vacío si la base no está abierta."""
+        datos = self._esquemas.get(_clave(ruta))
+        if not datos:
+            return ""
+        texto, _ = dbmodelo.exportar(Esquema.desde_dict(datos), formato, titulo,
+                                     self._filas_diagrama.get(_clave(ruta)))
+        return texto
+
+    @Slot(str, str)
+    def copiarHtml(self, html: str, texto: str) -> None:
+        """Al portapapeles con formato (Word y Docs pegan el HTML) y como texto para lo demás."""
+        mime = QMimeData()
+        mime.setHtml(html)
+        mime.setText(texto)
+        QGuiApplication.clipboard().setMimeData(mime)
+
+    @Slot(str, str, str, result="QVariantMap")
+    def guardarTexto(self, url: str, texto: str, extension: str) -> dict:
+        """Un texto a un archivo (sin extensión escrita, la del formato): {ok, ruta, nombre} o {ok: False, error}."""
+        ruta = _local_path(url)
+        if ruta is None:
+            return {"ok": False, "error": "Falta el archivo."}
+        if not ruta.suffix and extension:
+            ruta = ruta.with_suffix("." + extension.lstrip("."))
+        try:
+            ruta.write_text(texto, encoding="utf-8")
+        except OSError as e:
+            return {"ok": False, "error": f"No se pudo guardar {ruta.name}: {e.strerror or e}"}
+        return {"ok": True, "ruta": str(ruta), "nombre": ruta.name}
+
+    @Slot(str, "QVariantMap", "QVariantMap", "QVariantMap", result="QVariantMap")
+    def exportarSvg(self, url: str, datos: dict, posiciones: dict, paleta: dict) -> dict:
+        """El diagrama tal como se ve (posiciones y paleta de la ventana), en SVG."""
+        try:
+            texto = dbsvg.svg(dict(datos), dict(posiciones), dict(paleta))
+        except Exception as e:          # unos datos raros no deben tumbar la ventana
+            return {"ok": False, "error": f"No se pudo dibujar el SVG: {e}"}
+        return self.guardarTexto(url, texto, "svg")
 
     # ── el tamaño de la interfaz ────────────────────────────────────────────
     def attach_context(self, contexto) -> None:
@@ -814,13 +917,47 @@ class DbBridge(QObject):
             nombres.update(c["nombre"].lower() for c in t.get("columnas", []))
         return dbformato.formatear(texto, 4, nombres)
 
+    def _usos(self) -> dict[str, int]:
+        if self._usos_completar is None:
+            self._usos_completar = dbcompletar.cargar_usos()
+        return self._usos_completar
+
     @Slot(str, str, int, bool, result="QVariantMap")
     def completar(self, ruta: str, texto: str, posicion: int, forzado: bool) -> dict:
-        """Sugerencias para el cursor: {lista: [{texto, insertar, tipo, detalle}], largo}."""
+        """Sugerencias para el cursor: {lista: [{texto, insertar, tipo, detalle, ayuda, marcas}], largo}."""
         try:
-            return dbcompletar.completar(texto, posicion, self._catalogo(ruta), forzado)
+            return dbcompletar.completar(texto, posicion, self._catalogo(ruta), forzado, self._usos())
         except Exception:
             return {"lista": [], "largo": 0}
+
+    @Slot(str, str)
+    def completado(self, tipo: str, texto: str) -> None:
+        """Se eligió una propuesta: la próxima vez sale más arriba."""
+        if not texto:
+            return
+        usos = self._usos()
+        dbcompletar.apuntar_uso(usos, tipo, texto)
+        try:
+            dbcompletar.guardar_usos(usos)
+        except OSError:
+            pass
+
+    @Slot(str, str, int, result="QVariantMap")
+    def firma(self, ruta: str, texto: str, posicion: int) -> dict:
+        """La función en cuyos paréntesis está el cursor (ver `completar.firma`); {} si ninguna."""
+        catalogo = self._catalogo(ruta)
+        try:
+            return dbcompletar.firma(texto, posicion, catalogo.motor if catalogo else "sqlite")
+        except Exception:
+            return {}
+
+    @Slot(str, str, int, result=str)
+    def tablaEn(self, ruta: str, texto: str, posicion: int) -> str:
+        """La tabla cuyo nombre o alias está en `posicion` (para abrirla con Ctrl+clic); «» si ninguna."""
+        try:
+            return dbcompletar.tabla_en(texto, posicion, self._catalogo(ruta))
+        except Exception:
+            return ""
 
     @Slot(str, str, bool, result=int)
     def analizarPlan(self, ruta: str, sql: str, ejecutar: bool) -> int:

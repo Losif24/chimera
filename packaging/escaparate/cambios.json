@@ -240,5 +240,8 @@
   ],
   "1.22.2": [
     "Fix Terminal Issues"
+  ],
+  "1.23.0": [
+    "Issue False Trojan"
   ]
 }

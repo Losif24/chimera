@@ -130,60 +130,120 @@ def _keep(entry):
 
 a.binaries = [b for b in a.binaries if _keep(b)]
 a.datas = [d for d in a.datas if _keep(d)]
-pyz = PYZ(a.pure)
+
+# --- El reparto ya no lo arma PyInstaller -------------------------------------
+#
+# Antes cada app era un .exe de PyInstaller: sin firmar, distinto cada versión
+# (el bootloader + el número de versión cambian los bytes), y Defender lo metía
+# en cuarentena como «Trojan:Win32/Bearfoos.A!ml». Ahora el .exe es un lanzador
+# nativo fijo (`packaging/lanzador/bin/`, se versiona y no cambia) que arranca el
+# Python OFICIAL de `runtime\` (firmado por la Python Software Foundation). Aquí
+# montamos ese `runtime\`: Chimera compilada a .pyc, la biblioteca estándar en
+# `python313.zip` y el intérprete, todo al lado del .exe.
+#
+# Se conservan de arriba: `a.binaries` (Qt, drivers…), `a.datas` (QML, iconos…)
+# y `a.pure` (los módulos de Python, ya filtrados y con los imports resueltos).
+import importlib.util as _iu
+import marshal
+import shutil
+import zipfile
+
+DIST = os.path.join(DISTPATH, "Chimera")
+RUNTIME = os.path.join(DIST, "runtime")
+BASE = sys.base_prefix
+LANZADORES = os.path.join(SPECPATH, "lanzador", "bin")
+PYVER = "python%d%d" % sys.version_info[:2]
+# Ni la UI (tkinter) ni carpetas de prueba/relleno de la biblioteca estándar.
+_SIN_STDLIB = ("tkinter", "turtledemo", "idlelib", "ensurepip", "test",
+               "lib2to3", "__phello__", "antigravity.py", "turtle.py")
+_SIN_DLL = ("_tkinter", "tcl", "tk8", "tk9", "tkinter")
 
 
-def _version_info(product, description, exe_name):
-    numbers = tuple(int(n) for n in re.findall(r"\d+", VERSION)[:3]) + (0,)
-    numbers = (numbers + (0, 0, 0, 0))[:4]
-    return VSVersionInfo(
-        ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
-        kids=[
-            StringFileInfo([StringTable("040A04B0", [
-                StringStruct("CompanyName", "Losif24"),
-                StringStruct("FileDescription", description),
-                StringStruct("FileVersion", VERSION),
-                StringStruct("InternalName", exe_name),
-                StringStruct("OriginalFilename", exe_name + ".exe"),
-                StringStruct("ProductName", product),
-                StringStruct("ProductVersion", VERSION),
-                StringStruct("LegalCopyright", "© Losif24"),
-            ])]),
-            VarFileInfo([VarStruct("Translation", [0x040A, 1200])]),
-        ],
-    )
+def _pyc(fuente: bytes, nombre: str) -> bytes:
+    """Un .pyc sin fuente (sólo el código): magic + 12 ceros + el código."""
+    codigo = compile(fuente, nombre, "exec", dont_inherit=True, optimize=0)
+    return _iu.MAGIC_NUMBER + b"\0" * 12 + marshal.dumps(codigo)
 
 
-def _exe(name, icon, product, description):
-    return EXE(
-        pyz,
-        a.scripts,
-        [],
-        exclude_binaries=True,
-        name=name,
-        debug=False,
-        bootloader_ignore_signals=False,
-        strip=False,
-        upx=False,
-        console=False,
-        disable_windowed_traceback=False,
-        argv_emulation=False,
-        target_arch=None,
-        codesign_identity=None,
-        entitlements_file=None,
-        icon=[os.path.join(ICON, icon)],
-        version=_version_info(product, description, name),
-    )
+def _compilar_a(origen: str, destino: str):
+    with open(origen, "rb") as fh:
+        datos = _pyc(fh.read(), os.path.basename(origen))
+    os.makedirs(os.path.dirname(destino), exist_ok=True)
+    with open(destino, "wb") as fh:
+        fh.write(datos)
 
 
-exes = [_exe(app.exe, app.icono, app.titulo, app.descripcion) for app in APPS]
+def _copiar(origen: str, destino: str):
+    os.makedirs(os.path.dirname(destino), exist_ok=True)
+    shutil.copy2(origen, destino)
 
-coll = COLLECT(
-    *exes,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    name="Chimera",
-)
+
+if os.path.isdir(DIST):
+    shutil.rmtree(DIST)
+os.makedirs(RUNTIME)
+
+# 1) Los lanzadores nativos (uno por app) y sus alias (ch, ch-code…), copias del
+#    mismo .exe: el lanzador mira su propio nombre para saber qué ventana abrir.
+for app in APPS:
+    fuente = os.path.join(LANZADORES, app.exe + ".exe")
+    if not os.path.isfile(fuente):
+        raise SystemExit(f"Falta el lanzador {fuente}: córrelo con «python packaging/lanzador/compilar.py».")
+    _copiar(fuente, os.path.join(DIST, app.exe + ".exe"))
+    _copiar(fuente, os.path.join(DIST, app.alias + ".exe"))
+
+# 2) El intérprete oficial y sus DLL, al lado de los módulos (como el Python
+#    «embeddable»): `pythonw.exe` abre sin consola; el `._pth` aísla el runtime.
+for nombre in ("pythonw.exe", PYVER + ".dll", "python3.dll",
+               "vcruntime140.dll", "vcruntime140_1.dll"):
+    ruta = os.path.join(BASE, nombre)
+    if os.path.isfile(ruta):
+        _copiar(ruta, os.path.join(RUNTIME, nombre))
+for dll in os.listdir(os.path.join(BASE, "DLLs")):
+    if dll.lower().endswith((".pyd", ".dll")) and not dll.lower().startswith(_SIN_DLL):
+        _copiar(os.path.join(BASE, "DLLs", dll), os.path.join(RUNTIME, dll))
+with open(os.path.join(RUNTIME, PYVER + "._pth"), "w", encoding="ascii") as fh:
+    fh.write(PYVER + ".zip\n.\n")   # sin «import site»: nada del Python del sistema
+
+# 3) La biblioteca estándar completa, compilada dentro de `python313.zip`. Entera
+#    (no sólo lo que ve PyInstaller) porque la terminal y el depurador de Chimera
+#    corren código del usuario, que puede importar cualquier módulo.
+LIB = os.path.join(BASE, "Lib")
+with zipfile.ZipFile(os.path.join(RUNTIME, PYVER + ".zip"), "w", zipfile.ZIP_DEFLATED) as zf:
+    for raiz, dirs, archivos in os.walk(LIB):
+        rel = os.path.relpath(raiz, LIB)
+        partes = rel.replace("\\", "/").split("/")
+        if partes[0] in ("site-packages", "__pycache__") or partes[0] in _SIN_STDLIB:
+            dirs[:] = []
+            continue
+        for nombre in archivos:
+            if not nombre.endswith(".py") or nombre in _SIN_STDLIB:
+                continue
+            arc = os.path.join(rel, nombre[:-3] + ".pyc") if rel != "." else nombre[:-3] + ".pyc"
+            with open(os.path.join(raiz, nombre), "rb") as fh:
+                zf.writestr(arc.replace("\\", "/"), _pyc(fh.read(), nombre))
+
+# 4) Chimera y sus dependencias (lo que NO es biblioteca estándar: el paquete del
+#    proyecto, PySide6, psycopg, pymysql…), como árbol de .pyc junto al runtime.
+ROOT_N = os.path.normcase(ROOT + os.sep)
+for nombre, origen, _tipo in a.pure:
+    caso = os.path.normcase(origen)
+    if "site-packages" not in caso and not caso.startswith(ROOT_N):
+        continue   # un módulo de la estándar: ya va en el .zip
+    partes = nombre.split(".")
+    if os.path.basename(origen) == "__init__.py":
+        destino = os.path.join(RUNTIME, *partes, "__init__.pyc")
+    else:
+        destino = os.path.join(RUNTIME, *partes[:-1], partes[-1] + ".pyc")
+    _compilar_a(origen, destino)
+
+# 5) La puerta (`chimera.py`) y el puente del lanzador (`chimera_arranque.py`),
+#    en la raíz del runtime: el lanzador llama a `-m chimera_arranque`.
+_compilar_a(os.path.join(ROOT, "chimera.py"), os.path.join(RUNTIME, "chimera.pyc"))
+_compilar_a(os.path.join(ROOT, "chimera_arranque.py"), os.path.join(RUNTIME, "chimera_arranque.pyc"))
+
+# 6) Lo binario (Qt, drivers, .pyd con sus DLL) y los datos (QML, iconos, sesión
+#    de R), cada uno en la ruta que calculó PyInstaller, pero bajo `runtime\`.
+for dest, origen, _tipo in a.binaries + a.datas:
+    _copiar(origen, os.path.join(RUNTIME, dest))
+
+print(f"Runtime de Chimera montado en {DIST}")

@@ -562,15 +562,17 @@ def pruebas() -> None:
 
 
 def empaquetar() -> None:
-    paso("Empaquetando los tres .exe (PyInstaller)")
+    paso("Montando el runtime de Chimera (lanzadores + Python oficial)")
     r = correr([sys.executable, "-m", "PyInstaller", "packaging/chimera.spec", "--noconfirm",
                 "--distpath", "dist", "--workpath", "build"], capturar=True)
     if r.returncode:
         print(r.stdout[-3000:], r.stderr[-3000:])
-        falla("PyInstaller falló.")
+        falla("El empaquetado falló.")
     for exe in EXES:
         if not (ROOT / "dist" / "Chimera" / exe).is_file():
             falla(f"Falta dist\\Chimera\\{exe}")
+    if not (ROOT / "dist" / "Chimera" / "runtime" / "pythonw.exe").is_file():
+        falla("Falta dist\\Chimera\\runtime\\pythonw.exe: el runtime de Python no se montó.")
     print("  ✓ dist\\Chimera")
 
 

@@ -298,6 +298,8 @@ Rectangle {
         ThemedMenuItem { text: "Panorama: todas las tablas"; onTriggered: navegador.panorama(menuBase.ruta) }
         ThemedMenuItem { text: "Revisar la salud de la base"; onTriggered: navegador.estudiar(menuBase.ruta, "salud") }
         ThemedMenuItem { text: "Diagrama de tablas"; onTriggered: navegador.estudiar(menuBase.ruta, "diagrama") }
+        ThemedMenuItem { text: "Diagrama entidad-relación"; onTriggered: navegador.estudiar(menuBase.ruta, "er") }
+        ThemedMenuItem { text: "Modelo relacional"; onTriggered: navegador.estudiar(menuBase.ruta, "relacional") }
         MenuLine {}
         ThemedMenuItem {
             text: "Hacer una copia de seguridad"

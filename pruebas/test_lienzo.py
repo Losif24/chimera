@@ -157,6 +157,10 @@ class Cache(unittest.TestCase):
         self.item.setWidth(600)
         self.item.setHeight(400)
         self.item.set_scene(escena())
+        # Aquí se mira CUÁNDO se rehace el fondo, no dónde. Si un rasterizado tarda más
+        # de FONDO_HILO_MS (el primero en frío, o el equipo cargado), los siguientes se
+        # piden al hilo y `_build_base` no se entera: la prueba fallaba según el reloj.
+        self.item._en_hilo = lambda: False
         self.image = QImage(600, 400, QImage.Format_ARGB32_Premultiplied)
         self.veces = 0
         original = self.item._build_base

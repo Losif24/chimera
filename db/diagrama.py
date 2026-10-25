@@ -12,7 +12,8 @@ también centrado.
 
 Salen las tarjetas en píxeles y las flechas como «de qué fila de qué tarjeta a cuál»: la
 ventana las traza desde donde estén las tarjetas, que se pueden arrastrar (y lo movido se
-recuerda por base: `posiciones`).
+recuerda por base: `posiciones`). La colocación sirve también al modelo entidad-relación
+(`diagrama_er.py`): los nodos sólo tienen que tener `nombre` y decir quiénes son sus madres.
 """
 from __future__ import annotations
 
@@ -25,19 +26,21 @@ from pathlib import Path
 from ..core.store import registry
 from .esquema import Esquema, Tabla
 
-ANCHO = 220
-CABECERA = 30
-FILA = 20
+ANCHO = 200
+CABECERA = 26
+FILA = 18
 MAX_COLUMNAS = 14
-HUECO_X = 96
-HUECO_Y = 28
-HUECO_ISLAS = 110
+HUECO_X = 88
+HUECO_Y = 24
+HUECO_ISLAS = 100
 ALTO_MAX = 2400            # una capa más alta que esto se parte en varias columnas
 MARGEN = 40
 #: Lo ancho que se busca que salga el conjunto: una pantalla (16:10), no una tira.
 PROPORCION = 1.7
 #: Bases de las que se recuerda dónde se dejaron las tarjetas.
 MAX_BASES = 60
+#: Qué columnas lleva cada tarjeta: todas, sólo las de las claves o ninguna (sólo el nombre).
+COLUMNAS = ("todas", "claves", "ninguna")
 
 _EFECTO = {
     "CASCADE": "se borran también sus filas que apunten allí",
@@ -55,40 +58,40 @@ def _madres(esquema: Esquema, t: Tabla) -> list[Tabla]:
     return salida
 
 
-def _capas(esquema: Esquema, tablas: list[Tabla]) -> dict[str, int]:
-    """Camino más largo desde una tabla sin madres; un ciclo se corta donde se detecta."""
+def _capas(nodos: list, madres) -> dict[str, int]:
+    """Camino más largo desde un nodo sin madres; un ciclo se corta donde se detecta."""
     capa: dict[str, int] = {}
     visitando: set[str] = set()
 
-    def de(t: Tabla) -> int:
+    def de(t) -> int:
         clave = t.nombre.lower()
         if clave in capa:
             return capa[clave]
         if clave in visitando:
             return 0
         visitando.add(clave)
-        valor = max((de(m) + 1 for m in _madres(esquema, t)), default=0)
+        valor = max((de(m) + 1 for m in madres(t)), default=0)
         visitando.discard(clave)
         capa[clave] = valor
         return valor
 
-    for t in tablas:
+    for t in nodos:
         de(t)
     return capa
 
 
-def _islas(esquema: Esquema, tablas: list[Tabla]) -> list[list[Tabla]]:
-    """Los grupos de tablas unidas por alguna clave foránea (en cualquier sentido); la mayor primero."""
-    vecinas: dict[str, set[str]] = {t.nombre.lower(): set() for t in tablas}
-    for t in tablas:
-        for m in _madres(esquema, t):
+def agrupar(nodos: list, madres) -> list[list]:
+    """Los grupos de nodos unidos (en cualquier sentido); la mayor primero."""
+    vecinas: dict[str, set[str]] = {t.nombre.lower(): set() for t in nodos}
+    for t in nodos:
+        for m in madres(t):
             if m.nombre.lower() in vecinas:
                 vecinas[t.nombre.lower()].add(m.nombre.lower())
                 vecinas[m.nombre.lower()].add(t.nombre.lower())
-    por_nombre = {t.nombre.lower(): t for t in tablas}
+    por_nombre = {t.nombre.lower(): t for t in nodos}
     vistas: set[str] = set()
     islas = []
-    for t in tablas:
+    for t in nodos:
         if t.nombre.lower() in vistas:
             continue
         isla, pendientes = [], [t.nombre.lower()]
@@ -103,12 +106,12 @@ def _islas(esquema: Esquema, tablas: list[Tabla]) -> list[list[Tabla]]:
     return sorted(islas, key=lambda i: (-len(i), i[0].nombre.lower()))
 
 
-def _ordenar(esquema: Esquema, capas: list[list[Tabla]]) -> None:
+def _ordenar(capas: list[list], madres) -> None:
     """Pasadas de ida (por la posición media de las madres) y de vuelta (de las hijas)."""
-    hijas: dict[str, list[Tabla]] = {}
+    hijas: dict[str, list] = {}
     for capa in capas:
         for t in capa:
-            for m in _madres(esquema, t):
+            for m in madres(t):
                 hijas.setdefault(m.nombre.lower(), []).append(t)
     for pasada in range(4):
         ida = pasada % 2 == 0
@@ -117,24 +120,35 @@ def _ordenar(esquema: Esquema, capas: list[list[Tabla]]) -> None:
 
             def clave(par, ida=ida, pos=pos):
                 i, t = par
-                vecinas = _madres(esquema, t) if ida else hijas.get(t.nombre.lower(), [])
+                vecinas = madres(t) if ida else hijas.get(t.nombre.lower(), [])
                 ps = [pos[v.nombre.lower()] for v in vecinas if v is not t and v.nombre.lower() in pos]
                 return (sum(ps) / len(ps) if ps else pos[t.nombre.lower()], i)
 
             capas[n] = [t for _, t in sorted(enumerate(capas[n]), key=clave)]
 
 
-def _columnas_vistas(t: Tabla) -> tuple[list[dict], int]:
+def unicas(t: Tabla) -> list[set[str]]:
+    """Los grupos de columnas que no se repiten (la clave primaria y cada índice único), en minúsculas."""
+    grupos = [{c.lower() for c in t.pk()}] if t.pk() else []
+    return grupos + [{c.lower() for c in i.columnas} for i in t.indices if i.unico]
+
+
+def _columnas_vistas(t: Tabla, columnas: str = "todas") -> tuple[list[dict], int]:
     """Clave primaria, luego claves foráneas, luego el resto: lo que explica las flechas, arriba."""
     foraneas = {c.lower() for fk in t.claves_foraneas for c in fk.columnas}
+    sueltas = {next(iter(g)) for g in unicas(t) if len(g) == 1}
     orden = sorted(t.columnas, key=lambda c: (0 if c.pk else 1 if c.nombre.lower() in foraneas else 2))
+    if columnas == "claves":
+        orden = [c for c in orden if c.pk or c.nombre.lower() in foraneas]
+    elif columnas == "ninguna":
+        orden = []
     vistas = [{"nombre": c.nombre, "tipo": c.tipo, "pk": bool(c.pk), "fk": c.nombre.lower() in foraneas,
-               "nula": c.nula} for c in orden[:MAX_COLUMNAS]]
-    return vistas, max(0, len(t.columnas) - MAX_COLUMNAS)
+               "unica": not c.pk and c.nombre.lower() in sueltas, "nula": c.nula} for c in orden[:MAX_COLUMNAS]]
+    return vistas, max(0, len(t.columnas) - len(vistas))
 
 
 def _alto(vistas: list, mas: int) -> int:
-    return CABECERA + FILA * (len(vistas) + (1 if mas else 0)) + 6
+    return CABECERA + FILA * (len(vistas) + (1 if mas else 0)) + (6 if vistas or mas else 0)
 
 
 def _fila(caja: dict, columna: str) -> int:
@@ -145,39 +159,108 @@ def _fila(caja: dict, columna: str) -> int:
     return -1
 
 
-def _colocar_isla(esquema: Esquema, isla: list[Tabla], caja) -> tuple[list[dict], int, int]:
-    """Las tarjetas de una isla, con x/y relativos a ella; y su ancho y su alto."""
-    capa = _capas(esquema, isla)
+def colocar_isla(isla: list, madres, caja, hueco_x: int = HUECO_X,
+                 hueco_y: int = HUECO_Y) -> tuple[list[dict], int, int]:
+    """Las cajas de una isla, con x/y relativos a ella; y su ancho y su alto. Cada capa va en
+    una columna tan ancha como su caja más ancha, con las demás centradas en ella."""
+    capa = _capas(isla, madres)
     capas = [[t for t in isla if capa[t.nombre.lower()] == n] for n in range(max(capa.values()) + 1)]
     capas = [c for c in capas if c]
-    _ordenar(esquema, capas)
-    # Cada capa en una columna (o varias, si no cabe): (tarjetas, hueco antes de la columna).
+    _ordenar(capas, madres)
+    # Cada capa en una columna (o varias, si no cabe): (cajas, hueco antes de la columna).
     columnas: list[tuple[list[dict], int]] = []
     for n, grupo in enumerate(capas):
-        actual, alto, hueco = [], 0, HUECO_X if n else 0
+        actual, alto, hueco = [], 0, hueco_x if n else 0
         for t in grupo:
             c = caja(t)
             if actual and alto + c["alto"] > ALTO_MAX:
                 columnas.append((actual, hueco))
-                actual, alto, hueco = [], 0, HUECO_X // 2
+                actual, alto, hueco = [], 0, hueco_x // 2
             actual.append(c)
-            alto += c["alto"] + HUECO_Y
+            alto += c["alto"] + hueco_y
         columnas.append((actual, hueco))
-    altos = [sum(c["alto"] for c in col) + HUECO_Y * (len(col) - 1) for col, _ in columnas]
+    altos = [sum(c["alto"] for c in col) + hueco_y * (len(col) - 1) for col, _ in columnas]
     alto_isla = max(altos)
     x, cajas = 0, []
     for (col, hueco), alto in zip(columnas, altos):
         x += hueco
+        ancho_col = max(c["ancho"] for c in col)
         y = (alto_isla - alto) // 2
         for c in col:
-            c["x"], c["y"] = x, y
-            y += c["alto"] + HUECO_Y
+            c["x"], c["y"] = x + (ancho_col - c["ancho"]) // 2, y
+            y += c["alto"] + hueco_y
             cajas.append(c)
-        x += ANCHO
+        x += ancho_col
     return cajas, x, alto_isla
 
 
-def diagrama(esquema: Esquema, filas: dict[str, int] | None = None) -> dict:
+def componer(islas: list[tuple[list[dict], int, int]], muro: list[dict], hueco_y: int = HUECO_Y,
+             hueco_islas: int = HUECO_ISLAS) -> dict:
+    """Las islas en filas centradas (la mayor primero) y, debajo, las sueltas en un muro
+    centrado (cada una a la columna más corta). Devuelve las cajas ya con el margen puesto."""
+    for n, (cajas_isla, _, _) in enumerate(islas):
+        for c in cajas_isla:
+            c["isla"] = n
+    paso = max((c["ancho"] for c in muro), default=0) + hueco_y
+    # El ancho del conjunto: el de la isla más ancha, o el que dé una pantalla (PROPORCION).
+    area = sum((c["ancho"] + hueco_y) * (c["alto"] + hueco_y) for i in islas for c in i[0]) \
+        + sum(paso * (c["alto"] + hueco_y) for c in muro)
+    ancho = max([w for _, w, _ in islas]
+                + [min(len(muro), 3) * paso - hueco_y if muro else 0, int(math.sqrt(area * PROPORCION))])
+
+    # ── las islas, en filas centradas (cada una centrada en el alto de su fila) ──
+    cajas: list[dict] = []
+    fila_actual: list[tuple[list[dict], int, int]] = []
+
+    def cerrar_fila(y0: int) -> int:
+        if not fila_actual:
+            return y0
+        largo = sum(w for _, w, _ in fila_actual) + hueco_islas * (len(fila_actual) - 1)
+        alto_fila = max(h for _, _, h in fila_actual)
+        x = (ancho - largo) // 2
+        for cajas_isla, w, h in fila_actual:
+            dy = y0 + (alto_fila - h) // 2
+            for c in cajas_isla:
+                c["x"] += x
+                c["y"] += dy
+                cajas.append(c)
+            x += w + hueco_islas
+        fila_actual.clear()
+        return y0 + alto_fila + hueco_islas
+
+    y = 0
+    for isla in islas:
+        largo = sum(w for _, w, _ in fila_actual) + hueco_islas * len(fila_actual) + isla[1]
+        if fila_actual and largo > ancho:
+            y = cerrar_fila(y)
+        fila_actual.append(isla)
+    y = cerrar_fila(y)
+    if islas:
+        y -= hueco_islas
+
+    # ── las sueltas: un muro centrado, cada una a la columna más corta ──
+    y_sueltas, x_sueltas = -1, 0
+    if muro:
+        y_sueltas = y + (70 if islas else 0)
+        n_col = max(1, min(len(muro), (ancho + hueco_y) // paso))
+        x_sueltas = (ancho - (n_col * paso - hueco_y)) // 2
+        fondos = [y_sueltas + 30] * n_col
+        for c in muro:
+            k = fondos.index(min(fondos))
+            c["x"] = x_sueltas + k * paso + (paso - hueco_y - c["ancho"]) // 2
+            c["y"], c["suelta"] = fondos[k], True
+            fondos[k] += c["alto"] + hueco_y
+            cajas.append(c)
+        y = max(fondos) - hueco_y
+
+    for c in cajas:
+        c["x"] += MARGEN
+        c["y"] += MARGEN
+    return {"cajas": cajas, "ancho": ancho + 2 * MARGEN, "alto": max(y, 0) + 2 * MARGEN,
+            "ySueltas": y_sueltas + MARGEN if muro else -1, "xSueltas": x_sueltas + MARGEN}
+
+
+def diagrama(esquema: Esquema, filas: dict[str, int] | None = None, columnas: str = "todas") -> dict:
     filas = filas or {}
     tablas = [t for t in esquema.tablas if t.tipo == "tabla"]
     relacionadas = set()
@@ -190,90 +273,43 @@ def diagrama(esquema: Esquema, filas: dict[str, int] | None = None) -> dict:
     conectadas = [t for t in tablas if t.nombre.lower() in relacionadas]
     sueltas = [t for t in tablas if t.nombre.lower() not in relacionadas]
 
+    def madres(t: Tabla) -> list[Tabla]:
+        return _madres(esquema, t)
+
     def caja(t: Tabla) -> dict:
-        vistas, mas = _columnas_vistas(t)
+        vistas, mas = _columnas_vistas(t, columnas)
         return {"nombre": t.nombre, "columnas": vistas, "mas": mas, "x": 0, "y": 0, "ancho": ANCHO,
                 "alto": _alto(vistas, mas), "filas": filas.get(t.nombre), "suelta": False, "isla": -1}
 
-    islas = [_colocar_isla(esquema, isla, caja) for isla in _islas(esquema, conectadas)]
-    for n, (cajas_isla, _, _) in enumerate(islas):
-        for c in cajas_isla:
-            c["isla"] = n
-    muro = [caja(t) for t in sueltas]
-
-    # El ancho del conjunto: el de la isla más ancha, o el que dé una pantalla (PROPORCION).
-    area = sum((c["ancho"] + HUECO_Y) * (c["alto"] + HUECO_Y) for i in islas for c in i[0]) \
-        + sum((ANCHO + HUECO_Y) * (c["alto"] + HUECO_Y) for c in muro)
-    ancho = max([w for _, w, _ in islas]
-                + [min(len(muro), 3) * (ANCHO + HUECO_Y) - HUECO_Y if muro else 0, int(math.sqrt(area * PROPORCION))])
-
-    # ── las islas, en filas centradas (cada una centrada en el alto de su fila) ──
-    cajas: list[dict] = []
-    fila_actual: list[tuple[list[dict], int, int]] = []
-
-    def cerrar_fila(y0: int) -> int:
-        if not fila_actual:
-            return y0
-        largo = sum(w for _, w, _ in fila_actual) + HUECO_ISLAS * (len(fila_actual) - 1)
-        alto_fila = max(h for _, _, h in fila_actual)
-        x = (ancho - largo) // 2
-        for cajas_isla, w, h in fila_actual:
-            dy = y0 + (alto_fila - h) // 2
-            for c in cajas_isla:
-                c["x"] += x
-                c["y"] += dy
-                cajas.append(c)
-            x += w + HUECO_ISLAS
-        fila_actual.clear()
-        return y0 + alto_fila + HUECO_ISLAS
-
-    y = 0
-    for isla in islas:
-        largo = sum(w for _, w, _ in fila_actual) + HUECO_ISLAS * len(fila_actual) + isla[1]
-        if fila_actual and largo > ancho:
-            y = cerrar_fila(y)
-        fila_actual.append(isla)
-    y = cerrar_fila(y)
-    if islas:
-        y -= HUECO_ISLAS
-
-    # ── las sueltas: un muro centrado, cada una a la columna más corta ──
-    y_sueltas, x_sueltas = -1, 0
-    if muro:
-        y_sueltas = y + (70 if islas else 0)
-        n_col = max(1, min(len(muro), (ancho + HUECO_Y) // (ANCHO + HUECO_Y)))
-        x_sueltas = (ancho - (n_col * (ANCHO + HUECO_Y) - HUECO_Y)) // 2
-        fondos = [y_sueltas + 30] * n_col
-        for c in muro:
-            k = fondos.index(min(fondos))
-            c["x"], c["y"], c["suelta"] = x_sueltas + k * (ANCHO + HUECO_Y), fondos[k], True
-            fondos[k] += c["alto"] + HUECO_Y
-            cajas.append(c)
-        y = max(fondos) - HUECO_Y
-
-    for c in cajas:
-        c["x"] += MARGEN
-        c["y"] += MARGEN
+    islas = [colocar_isla(isla, madres, caja) for isla in agrupar(conectadas, madres)]
+    puesto = componer(islas, [caja(t) for t in sueltas])
+    cajas = puesto["cajas"]
     por_nombre = {c["nombre"].lower(): c for c in cajas}
 
     # ── las flechas: de la columna referenciada (madre) a la que referencia (hija) ──
     aristas = []
     for t in conectadas:
         hija = por_nombre[t.nombre.lower()]
+        nulas = {c.nombre.lower() for c in t.columnas if c.nula and not c.pk}
+        grupos = unicas(t)
         for fk in t.claves_foraneas:
             m = esquema.tabla(fk.tabla)
             if m is None or m.nombre.lower() not in por_nombre:
                 continue
             madre = por_nombre[m.nombre.lower()]
+            propias = {c.lower() for c in fk.columnas}
+            # Para los extremos de pata de gallo: ¿toda fila apunta a una? ¿y a una distinta cada vez (1:1)?
             aristas.append({"desde": m.nombre, "hasta": t.nombre, "columnas": fk.columnas,
                             "aColumnas": fk.a_columnas, "alBorrar": fk.al_borrar or "NO ACTION",
+                            "alCambiar": fk.al_cambiar or "NO ACTION",
+                            "obligatoria": not (propias & nulas), "unica": propias in grupos,
                             "filaDesde": _fila(madre, fk.a_columnas[0] if fk.a_columnas else ""),
                             "filaHasta": _fila(hija, fk.columnas[0])})
 
-    return {"tablas": cajas, "aristas": aristas, "ancho": ancho + 2 * MARGEN, "alto": max(y, 0) + 2 * MARGEN,
-            "ySueltas": y_sueltas + MARGEN if muro else -1, "xSueltas": x_sueltas + MARGEN,
+    return {"notacion": "tablas", "tablas": cajas, "aristas": aristas, "ancho": puesto["ancho"],
+            "alto": puesto["alto"], "ySueltas": puesto["ySueltas"], "xSueltas": puesto["xSueltas"],
             "sueltas": len(sueltas), "conectadas": len(conectadas), "islas": len(islas),
-            "cabecera": CABECERA, "fila": FILA,
+            "cabecera": CABECERA, "fila": FILA, "columnasVistas": columnas,
             "vistas": sum(1 for t in esquema.tablas if t.tipo == "vista"),
             "aproximadas": esquema.motor != "sqlite"}
 

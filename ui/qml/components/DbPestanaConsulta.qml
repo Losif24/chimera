@@ -45,8 +45,12 @@ Item {
     property bool planCargando: false
     // Cuándo terminó la última ejecución (hora local), para la Salida.
     property string horaEjecucion: ""
+    //: La función en cuyos paréntesis está el cursor (ver `completar.firma`): {} si ninguna.
+    property var _firma: ({})
 
     signal aviso(string texto)
+    //: Ctrl+clic en el nombre de una tabla (o en su alias) dentro del editor.
+    signal abrirTabla(string nombre, string vista)
 
     readonly property real _msTotal: {
         var t = 0;
@@ -290,6 +294,19 @@ Item {
         editor.remove(desde, fin);
         editor.insert(desde, texto);
         completar.close();
+        app.completado(elegida.tipo || "", elegida.texto || "");
+    }
+    // Las letras que casan con lo escrito, en negrita (el resto, escapado tal cual).
+    function _resaltar(texto, marcas) {
+        var dentro = {};
+        for (var i = 0; i < (marcas || []).length; i++) dentro[marcas[i]] = true;
+        var out = "", abierta = false;
+        for (var k = 0; k < texto.length; k++) {
+            var c = texto[k], marca = !!dentro[k];
+            if (marca !== abierta) { out += marca ? "<b>" : "</b>"; abierta = marca; }
+            out += c === "<" ? "&lt;" : c === ">" ? "&gt;" : c === "&" ? "&amp;" : c;
+        }
+        return abierta ? out + "</b>" : out;
     }
 
     SplitView {
@@ -557,16 +574,72 @@ Item {
                         }
                     }
                     // Después de escribir una letra (no al mover el cursor): se proponen nombres.
+                    // Tras «FROM », «JOIN », «ON », «BY »… la lista se abre sola con lo que toca.
                     Keys.onReleased: function(evento) {
-                        if (evento.text && /[A-Za-z0-9_.]/.test(evento.text) && !(evento.modifiers & Qt.ControlModifier))
-                            consulta._sugerir(false);
+                        if (evento.modifiers & Qt.ControlModifier) return;
+                        if (evento.text && /[A-Za-z0-9_.]/.test(evento.text)) consulta._sugerir(false);
+                        else if (evento.key === Qt.Key_Space
+                                 && /\b(from|join|into|update|table|on|by)\s$/i.test(
+                                        editor.getText(Math.max(0, editor.cursorPosition - 8), editor.cursorPosition)))
+                            consulta._sugerir(true);
+                    }
+
+                    // Ctrl+clic en el nombre de una tabla (o en su alias): se abre la tabla.
+                    TapHandler {
+                        acceptedModifiers: Qt.ControlModifier
+                        onTapped: function(punto) {
+                            var nombre = app.tablaEn(consulta.ruta, editor.text,
+                                                     editor.positionAt(punto.position.x, punto.position.y));
+                            if (nombre) consulta.abrirTabla(nombre, "datos");
+                        }
+                    }
+
+                    // La función en cuyos paréntesis está el cursor: qué pide (en negrita, el
+                    // argumento que toca) y qué hace. Encima de la línea; en la primera, debajo.
+                    Rectangle {
+                        readonly property rect sitio: editor.cursorRectangle
+                        visible: editor.activeFocus && !!consulta._firma.texto
+                        z: 3
+                        width: firmaColumna.implicitWidth + 16
+                        height: firmaColumna.implicitHeight + 10
+                        x: Math.max(4, Math.min(sitio.x - 10, editor.width - width - 4))
+                        y: sitio.y - height - 4 >= 0 ? sitio.y - height - 4 : sitio.y + sitio.height + 4
+                        radius: theme.radius_small
+                        color: theme.overlay
+                        border.width: 1
+                        border.color: theme.border_strong
+                        Column {
+                            id: firmaColumna
+                            x: 8
+                            y: 5
+                            spacing: 2
+                            Text {
+                                text: consulta._firma.rico || ""
+                                textFormat: Text.StyledText
+                                color: theme.ink
+                                font.family: theme.mono
+                                font.pixelSize: theme.small
+                            }
+                            Text {
+                                visible: text !== ""
+                                width: Math.min(implicitWidth, 420)
+                                text: consulta._firma.descripcion || ""
+                                wrapMode: Text.WordWrap
+                                color: theme.ink_dim
+                                font.family: theme.ui
+                                font.pixelSize: theme.tiny
+                            }
+                        }
                     }
                 }
             }
             Timer {
                 id: actualTimer
                 interval: 120
-                onTriggered: consulta._actual = app.sentenciaEn(editor.text, editor.cursorPosition)
+                onTriggered: {
+                    consulta._actual = app.sentenciaEn(editor.text, editor.cursorPosition);
+                    consulta._firma = editor.activeFocus ? app.firma(consulta.ruta, editor.text, editor.cursorPosition) : ({});
+                }
             }
         }
 
@@ -1695,64 +1768,107 @@ Item {
     }
 
     // ── completar ──
+    // Una fila por propuesta (las letras que casan, en negrita) y, abajo, qué es la
+    // elegida: la firma de una función, el tipo y la clave de una columna, con qué
+    // tablas se une una tabla… Sin animación: sale y cambia con cada tecla.
     Popup {
         id: completar
         property var lista: []
         property int elegida: 0
         property int largo: 0
-        width: Math.min(460, Math.max(320, consulta.width * 0.4))
-        height: Math.min(lista.length, 10) * 26 + 8
+        readonly property int fila: 24
+        readonly property bool conAyuda: lista.some(function(p) { return !!p.ayuda; })
+        readonly property var actual: lista[elegida] || ({})
+        width: Math.min(480, Math.max(340, consulta.width * 0.42))
+        height: Math.min(lista.length, 10) * fila + 8 + (conAyuda ? ayudaTira.height : 0)
         padding: 4
         focus: false
         closePolicy: Popup.CloseOnPressOutside
-        background: Rectangle { color: theme.overlay; radius: theme.radius; border.width: 1; border.color: theme.border_strong }
-        contentItem: ListView {
-            clip: true
-            model: completar.lista
-            currentIndex: completar.elegida
-            onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
-            delegate: Rectangle {
-                required property var modelData
-                required property int index
-                width: ListView.view.width
-                height: 26
-                radius: theme.radius_small
-                color: index === completar.elegida ? theme.accent_soft : "transparent"
-                Icon {
-                    id: sugerenciaIcono
-                    x: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    size: 12
-                    name: modelData.tipo === "tabla" ? "table" : modelData.tipo === "vista" ? "eye"
-                          : modelData.tipo === "columna" ? "minus" : modelData.tipo === "funcion" ? "build"
-                          : modelData.tipo === "plantilla" ? "file" : modelData.tipo === "union" ? "link"
-                          : modelData.tipo === "esquema" ? "database" : "code"
-                    tint: theme.ink_faint
+        background: Rectangle {
+            color: theme.overlay
+            radius: theme.radius_small + completar.padding + 1
+            border.width: 1
+            border.color: theme.border_strong
+        }
+        contentItem: Column {
+            ListView {
+                width: parent.width
+                height: Math.min(completar.lista.length, 10) * completar.fila
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: completar.lista
+                currentIndex: completar.elegida
+                onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+                delegate: Rectangle {
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    height: completar.fila
+                    radius: theme.radius_small
+                    color: index === completar.elegida ? theme.accent_soft : "transparent"
+                    Icon {
+                        id: sugerenciaIcono
+                        x: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 12
+                        name: modelData.tipo === "tabla" ? "table" : modelData.tipo === "vista" ? "eye"
+                              : modelData.tipo === "columna" ? "minus" : modelData.tipo === "funcion" ? "build"
+                              : modelData.tipo === "plantilla" ? "file" : modelData.tipo === "union" ? "link"
+                              : modelData.tipo === "esquema" ? "database" : modelData.tipo === "tipo" ? "layers"
+                              : modelData.tipo === "pragma" ? "settings" : modelData.tipo === "indice" ? "target"
+                              : "code"
+                        tint: index === completar.elegida ? theme.ink_dim : theme.ink_faint
+                    }
+                    Text {
+                        anchors.left: sugerenciaIcono.right
+                        anchors.leftMargin: 8
+                        anchors.right: sugerenciaDe.left
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: consulta._resaltar(modelData.texto, modelData.marcas)
+                        textFormat: Text.StyledText
+                        elide: Text.ElideRight
+                        color: theme.ink
+                        font.pixelSize: theme.small
+                        font.family: theme.mono
+                    }
+                    Text {
+                        id: sugerenciaDe
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, parent.width * 0.45)
+                        text: modelData.detalle
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignRight
+                        color: theme.ink_faint
+                        font.pixelSize: theme.tiny
+                        font.family: theme.ui
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: { completar.elegida = index; consulta._aceptar(); editor.forceActiveFocus(); }
+                    }
                 }
+            }
+            // Qué es la elegida, en dos líneas como mucho.
+            Item {
+                id: ayudaTira
+                visible: completar.conAyuda
+                width: parent.width
+                height: 38
+                Rectangle { y: 3; width: parent.width; height: 1; color: theme.border }
                 Text {
-                    anchors.left: sugerenciaIcono.right
-                    anchors.leftMargin: 8
-                    anchors.right: sugerenciaDe.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: modelData.texto
+                    x: 8
+                    y: 9
+                    width: parent.width - 16
+                    text: completar.actual.ayuda || ""
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
-                    color: theme.ink
-                    font.pixelSize: theme.small
-                    font.family: theme.mono
-                }
-                Text {
-                    id: sugerenciaDe
-                    anchors.right: parent.right
-                    anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: modelData.detalle
-                    color: theme.ink_faint
+                    color: theme.ink_dim
                     font.pixelSize: theme.tiny
                     font.family: theme.ui
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: { completar.elegida = index; consulta._aceptar(); editor.forceActiveFocus(); }
                 }
             }
         }

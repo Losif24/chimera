@@ -1,12 +1,12 @@
 @echo off
 setlocal
 cd /d "%~dp0.."
-rem Empaqueta Chimera en dist\Chimera con los TRES .exe:
-rem   Chimera.exe (launcher), ChimeraCode.exe (CODE), ChimeraAnalisis.exe (ANALISIS)
+rem Monta Chimera en dist\Chimera: un lanzador nativo por app (Chimera.exe,
+rem ChimeraCode.exe...) y la carpeta runtime con el Python oficial y Chimera
+rem compilada dentro.
 rem
-rem Lo que antes iba aqui como --add-data/--add-binary vive ahora en
-rem packaging\chimera.spec, con sus porques: tres EXE sobre una sola carpeta
-rem no se pueden describir con la linea de ordenes de PyInstaller.
+rem Todo vive en packaging\chimera.spec, con sus porques: PyInstaller hace el
+rem analisis de dependencias y el spec arma el runtime a mano.
 rem
 rem Sin pausa final si lo llama otro script (CHIMERA_NOPAUSE=1).
 
@@ -18,6 +18,6 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo Listo: dist\Chimera\Chimera.exe, ChimeraCode.exe y ChimeraAnalisis.exe
+echo Listo: dist\Chimera (lanzadores + runtime)
 if not defined CHIMERA_NOPAUSE pause
 exit /b 0

@@ -22,7 +22,6 @@ QML y con él la ventana entera; aquí dentro sólo falla la terminal.
 """
 from __future__ import annotations
 
-import base64
 import contextlib
 import ctypes
 import os
@@ -36,6 +35,7 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtQml import QmlElement
 
+from ..core.store import registry
 from . import enlaces, interrumpir
 
 QML_IMPORT_NAME = "chimera"
@@ -187,6 +187,27 @@ $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
 """
 
 
+def _carpeta_scripts() -> Path:
+    return registry.HOME / "terminal"
+
+
+def _script_pwsh() -> Path | None:
+    """El script de arriba como `.ps1` en los datos de Chimera; None si no se puede escribir.
+    Va en archivo y no con `-EncodedCommand`: Defender toma un .exe que lanza PowerShell
+    con base64 por un troyano (Trojan:Win32/Bearfoos.A!ml) y lo pone en cuarentena."""
+    script = _PWSH_CARPETA + _PWSH_MARCAS + _PWSH_COLORES + _PWSH_DESDE_AQUI
+    ruta = _carpeta_scripts() / "integracion.ps1"
+    try:
+        if not ruta.exists() or ruta.read_text(encoding="utf-8-sig") != script:
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            temporal = ruta.with_name(f"integracion.{os.getpid()}.tmp")
+            temporal.write_text(script, encoding="utf-8-sig")  # con BOM: la 5.1 lee bien las tildes
+            os.replace(temporal, ruta)
+        return ruta
+    except OSError:
+        return None
+
+
 def _entorno_carpeta(shell_argv: list[str], env: dict) -> list[str]:
     """El argv y el entorno con el aviso de carpeta de cada shell, y que lo que hay en la
     carpeta se pueda ejecutar por su nombre."""
@@ -195,9 +216,13 @@ def _entorno_carpeta(shell_argv: list[str], env: dict) -> list[str]:
     env.pop("NoDefaultCurrentDirectoryInExePath", None)
     nombre = Path(shell_argv[0]).name.lower()
     if nombre in ("pwsh.exe", "powershell.exe"):
-        script = _PWSH_CARPETA + _PWSH_MARCAS + _PWSH_COLORES + _PWSH_DESDE_AQUI
-        codificado = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-        return shell_argv + ["-NoExit", "-EncodedCommand", codificado]
+        ruta = _script_pwsh()
+        if ruta is None:
+            return shell_argv
+        # RemoteSigned sólo en este proceso: con la 5.1 en Restricted (la de fábrica) el
+        # script no cargaría. Es lo que la 7 ya trae por omisión.
+        return shell_argv + ["-NoExit", "-ExecutionPolicy", "RemoteSigned",
+                             "-Command", ". '" + str(ruta).replace("'", "''") + "'"]
     if nombre == "bash.exe":
         # `$?` lo primero; el fin de la entrada (133;B) se pega al PS1 que dejó el perfil.
         anterior = env.get("PROMPT_COMMAND", "")

@@ -1,8 +1,8 @@
 ﻿; ============================================================================
 ;  Chimera — instalador (Inno Setup 6)
 ;
-;  Empaqueta dist\Chimera (un .exe por app y su _internal) en
-;  dist\installer\ChimeraSetup-<version>.exe.
+;  Empaqueta dist\Chimera (un .exe por app y su carpeta runtime, el Python
+;  oficial con Chimera dentro) en dist\installer\ChimeraSetup-<version>.exe.
 ;
 ;  - Por usuario, sin permisos de administrador: el launcher se actualiza solo
 ;    y no puede pedir UAC cada vez.
@@ -86,7 +86,9 @@ Name: "menucontextual"; Description: "«Abrir con Chimera CODE», «Analizar con
 
 [InstallDelete]
 ; Una actualización no deja restos de la versión anterior (DLLs o QML que ya
-; no existen): _internal se reemplaza entero.
+; no existen): runtime se reemplaza entero.
+Type: filesandordirs; Name: "{app}\runtime"
+; Y el _internal de las versiones viejas (las de PyInstaller): ya no se usa.
 Type: filesandordirs; Name: "{app}\_internal"
 ; Y los .exe: sin ellos, abrir Chimera mientras se copia _internal da «no encuentro el
 ; programa» y no un error de Python con la carpeta a medias. Vuelven al final.
@@ -106,7 +108,7 @@ Type: filesandordirs; Name: "{app}\r"
 #endif
 
 [Files]
-; Los .exe van después de _internal (los instala el final de esta sección).
+; Los .exe van después del runtime (los instala el final de esta sección).
 Source: "dist\Chimera\*"; DestDir: "{app}"; Excludes: "\Chimera.exe,\ChimeraCode.exe,\ChimeraAnalisis.exe,\ChimeraDB.exe,\ChimeraR.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 #if ConR == "1"
 ; R para Chimera R, fuera de _internal: la actualización ligera no lo borra ni lo trae.
@@ -117,8 +119,8 @@ Source: "dist\Chimera\ChimeraAnalisis.exe"; DestDir: "{app}"; Flags: ignoreversi
 Source: "dist\Chimera\ChimeraDB.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Chimera\ChimeraR.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Chimera\Chimera.exe"; DestDir: "{app}"; Flags: ignoreversion
-; Copias con otro nombre (3 MB cada una, comparten _internal): el nombre del
-; .exe decide la ventana. Así `ch-code .` funciona en cualquier terminal.
+; Copias con otro nombre (el lanzador pesa poco y comparten runtime): el nombre
+; del .exe decide la ventana. Así `ch-code .` funciona en cualquier terminal.
 Source: "dist\Chimera\Chimera.exe"; DestDir: "{app}"; DestName: "ch.exe"; Flags: ignoreversion
 Source: "dist\Chimera\ChimeraCode.exe"; DestDir: "{app}"; DestName: "ch-code.exe"; Flags: ignoreversion
 Source: "dist\Chimera\ChimeraAnalisis.exe"; DestDir: "{app}"; DestName: "ch-an.exe"; Flags: ignoreversion
@@ -190,6 +192,7 @@ Filename: "{app}\Chimera.exe"; Description: "Abrir Chimera"; Flags: nowait posti
 Filename: "{app}\Chimera.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\r"
 

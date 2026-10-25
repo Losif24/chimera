@@ -16,6 +16,8 @@ Item {
     property string tabla: ""
     //: La tabla tal como la da el esquema (se renueva al recargarlo).
     property var info: null
+    //: La base entera (`Esquema.a_dict()`): la estructura enseña quién referencia la tabla.
+    property var esquema: null
     property var colores: ({})
     //: "datos", "estructura", "perfil" o "grafica".
     property string vista: "datos"
@@ -318,6 +320,7 @@ Item {
                 anchors.fill: parent
                 visible: pestana.vista === "estructura"
                 info: pestana.info
+                esquema: pestana.esquema
                 colores: pestana.colores
                 definicion: pestana.definicion || (pestana.info ? pestana.info.sql : "")
                 onAbrirTabla: function(nombre) { pestana.abrirTabla(nombre); }

@@ -777,6 +777,8 @@ Item {
                     visible: !contenidoFicha.t
                     spacing: 6
                     IconButton { text: "Diagrama de tablas"; iconName: "quimera"; onClicked: pano.estudiar("diagrama") }
+                    IconButton { text: "Entidad-relación"; iconName: "share"; onClicked: pano.estudiar("er") }
+                    IconButton { text: "Modelo relacional"; iconName: "book"; onClicked: pano.estudiar("relacional") }
                     IconButton { text: "Salud"; iconName: "check"; onClicked: pano.estudiar("salud") }
                 }
             }
