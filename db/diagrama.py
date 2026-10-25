@@ -26,9 +26,9 @@ from pathlib import Path
 from ..core.store import registry
 from .esquema import Esquema, Tabla
 
-ANCHO = 200
-CABECERA = 26
-FILA = 18
+ANCHO = 240
+CABECERA = 32
+FILA = 22
 MAX_COLUMNAS = 14
 HUECO_X = 88
 HUECO_Y = 24

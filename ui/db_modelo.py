@@ -20,7 +20,7 @@ from PySide6.QtCore import (Property, QAbstractTableModel, QByteArray, QItemSele
                             QModelIndex, QObject, Qt, Signal, Slot)
 from PySide6.QtGui import QGuiApplication
 
-from ..db import cambios, copias, exportar, historial
+from ..db import auditoria, cambios, copias, exportar, historial
 from ..db.dialectos import POR_MOTOR, SQLITE
 from ..db.motores.base import ErrorDeBase, Filtro
 from ..db.sql import clasificar, LECTURA
@@ -517,7 +517,7 @@ class ModeloDatos(QAbstractTableModel):
 
         def trabajo(motor):
             if destino:
-                motor.copia(destino)
+                copias.volcar(motor, destino, origen="antes de guardar")
             return motor.aplicar([(s.sql, s.params) for s in sentencias])
 
         def hecho(tocadas, error: ErrorDeBase | None):
@@ -525,10 +525,14 @@ class ModeloDatos(QAbstractTableModel):
             legible = "\n".join(s.legible for s in sentencias)
             if error is not None:
                 historial.anotar(ruta, legible, 0, error=error.mensaje)
+                for s in sentencias:
+                    auditoria.anotar(ruta, s.legible, error=error.mensaje, origen="rejilla")
                 self.cambiado.emit()
                 self.guardado.emit(False, error.mensaje, -1 if error.indice is None else error.indice)
                 return
             historial.anotar(ruta, legible, 0, tocadas)
+            for s in sentencias:
+                auditoria.anotar(ruta, s.legible, origen="rejilla")
             texto = f"Guardado: {len(sentencias)} {'cambio' if len(sentencias) == 1 else 'cambios'}"
             if destino:
                 texto += " (con copia de seguridad)"

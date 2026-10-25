@@ -12,15 +12,17 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QObject, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtCore import QByteArray, QMimeData, QObject, QRectF, QUrl, Signal, Slot
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QImage, QPainter
+from PySide6.QtSvg import QSvgRenderer
 
 from ..core.store import registry
-from ..db import (archivo, conexiones, copias, credenciales, destinos, estudio, graficas, historial, recientes,
+from ..db import (archivo, auditoria, conexiones, copias, credenciales, destinos, estudio, graficas, historial, recientes,
                   servidor_propio, servidores_locales, usos)
 from ..db import completar as dbcompletar
 from ..db import diagrama as dbdiagrama
@@ -41,6 +43,7 @@ from ..render.theme import SINTAXIS_CODE, tema_code
 from . import ipc
 from .bridge import ESCALA_ARRANQUE, _local_path, _save_json_atomico, para_qml
 from .db_modelo import PAGINA, ModeloDatos, texto_de, tipo_de
+from .db_empresa import EmpresaPuente
 from .db_servidor import ServidorPuente
 from .db_trabajo import Conexion, Tareas
 
@@ -109,6 +112,34 @@ def _motor_de_servidor(perfil: dict, clave: str):
     return MySql(perfil, clave)
 
 
+#: La imagen copiada o guardada: hasta 4 veces el tamaño del dibujo, sin pasar de 8.000 px de
+#: lado ni de 40 megapíxeles (más no se pega en ningún sitio).
+LADO_MAX, PIXELES_MAX, ESCALA_MAX = 8000, 40_000_000, 4.0
+
+
+def _imagen_de_svg(texto: str) -> QImage:
+    """El SVG dibujado a la mayor resolución que aguanta, con los ppp marcados para que Word o
+    Docs lo peguen a su tamaño natural (y nítido al ampliar o imprimir)."""
+    lector = QSvgRenderer(QByteArray(texto.encode("utf-8")))
+    if not lector.isValid():
+        raise ValueError("SVG no válido")
+    tam = lector.defaultSize()
+    w, h = max(1, tam.width()), max(1, tam.height())
+    escala = max(1.0, min(ESCALA_MAX, LADO_MAX / max(w, h), (PIXELES_MAX / (w * h)) ** 0.5))
+    imagen = QImage(round(w * escala), round(h * escala), QImage.Format.Format_ARGB32_Premultiplied)
+    imagen.fill(QColor("white"))
+    ppm = round(96 * escala / 0.0254)
+    imagen.setDotsPerMeterX(ppm)
+    imagen.setDotsPerMeterY(ppm)
+    pintor = QPainter(imagen)
+    pintor.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pintor.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    pintor.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    lector.render(pintor, QRectF(0, 0, imagen.width(), imagen.height()))
+    pintor.end()
+    return imagen
+
+
 class DbBridge(QObject):
     #: El esquema de una base (ver `Esquema.a_dict`), o su error.
     esquemaListo = Signal(str, "QVariantMap")
@@ -148,6 +179,8 @@ class DbBridge(QObject):
         super().__init__(parent)
         self._conexiones: dict[str, Conexion] = {}
         self._esquemas: dict[str, dict] = {}
+        #: Por qué no se pudo leer la estructura de una base (lo enseña la vista «Relacional»).
+        self._fallos_esquema: dict[str, str] = {}
         #: Para completar: el catálogo se rehace sólo cuando llega un esquema nuevo.
         self._catalogos: dict[str, tuple[int, dbcompletar.Catalogo]] = {}
         #: Cuántas veces se eligió cada propuesta (`HOME/db_completar.json`); se lee al primer uso.
@@ -169,6 +202,8 @@ class DbBridge(QObject):
         self._por_anotar: dict[str, dict] = {}
         #: El servidor propio de Chimera (ver `db/servidor_propio.py`); QML lo ve como `servidor`.
         self.servidor = ServidorPuente(self)
+        #: Copias, bitácora, usuarios, monitor y comparar (ver `db_empresa.py`); QML lo ve como `empresa`.
+        self.empresa = EmpresaPuente(self, self)
 
     # ── conexiones a servidores ─────────────────────────────────────────────
     @Slot(result="QVariantList")
@@ -260,6 +295,7 @@ class DbBridge(QObject):
                 self._arranque_intentado.add(ruta)
                 antes = lambda: servidores_locales.asegurar(perfil)     # noqa: E731
             self._conexiones[_clave(ruta)] = Conexion(_motor_de_servidor(perfil, clave), self, antes=antes)
+            auditoria.conocer(ruta, perfil["nombre"], perfil.get("usuario", ""), perfil["motor"])
             self._por_anotar[_clave(ruta)] = perfil
             self.recargarEsquema(ruta)
         return {"ok": True, "ruta": ruta, "nombre": perfil["nombre"], "carpeta": "", "motor": perfil["motor"],
@@ -328,6 +364,7 @@ class DbBridge(QObject):
         info["tamanoTexto"] = archivo.tamano_legible(info["tamano"])
         if _clave(info["ruta"]) not in self._conexiones:
             self._conexiones[_clave(info["ruta"])] = Conexion(Sqlite(info["ruta"]), self)
+            auditoria.conocer(info["ruta"], Path(info["ruta"]).name, "", "sqlite")
             self.recargarEsquema(info["ruta"])
         return info
 
@@ -347,6 +384,7 @@ class DbBridge(QObject):
         info["tamanoTexto"] = archivo.tamano_legible(info["tamano"])
         if _clave(info["ruta"]) not in self._conexiones:
             self._conexiones[_clave(info["ruta"])] = Conexion(Sqlite(info["ruta"]), self)
+            auditoria.conocer(info["ruta"], Path(info["ruta"]).name, "", "sqlite")
             self.recargarEsquema(info["ruta"])
         return info
 
@@ -404,9 +442,11 @@ class DbBridge(QObject):
 
     @Slot(str)
     def cerrarBase(self, ruta: str) -> None:
+        self.empresa.soltar(ruta)
         conexion = self._conexiones.pop(_clave(ruta), None)
         self._por_anotar.pop(_clave(ruta), None)
         self._esquemas.pop(_clave(ruta), None)
+        self._fallos_esquema.pop(_clave(ruta), None)
         self._catalogos.pop(_clave(ruta), None)
         for modelo in [m for m in self._modelos if m._con is conexion]:
             self._soltar(modelo)
@@ -422,6 +462,7 @@ class DbBridge(QObject):
         for prueba in list(self._pruebas):
             prueba.cerrar()
         self._pruebas.clear()
+        self.empresa.cerrar_todo()
         self.servidor.al_cerrar()
 
     @Slot(str)
@@ -432,6 +473,7 @@ class DbBridge(QObject):
 
         def listo(esquema, error):
             if error is not None:
+                self._fallos_esquema[_clave(ruta)] = error.mensaje
                 if getattr(conexion.motor, "_con", None) is None:
                     # Ni llegó a conectar (contraseña, servidor apagado…): se suelta para reintentar.
                     self.cerrarBase(ruta)
@@ -441,6 +483,7 @@ class DbBridge(QObject):
                 self.esquemaFallo.emit(ruta, error.mensaje)
                 return
             self._arranque_intentado.discard(ruta)
+            self._fallos_esquema.pop(_clave(ruta), None)
             perfil = self._por_anotar.pop(_clave(ruta), None)
             if perfil is not None:
                 recientes.anotar_conexion(perfil)
@@ -576,7 +619,18 @@ class DbBridge(QObject):
     def modeloRelacional(self, ruta: str) -> list:
         """Cada tabla como relación, para la vista «Relacional» del diagrama."""
         datos = self._esquemas.get(_clave(ruta))
-        return dbmodelo.relaciones(Esquema.desde_dict(datos)) if datos else []
+        return dbmodelo.relaciones(Esquema.desde_dict(datos), deducidas=True) if datos else []
+
+    @Slot(str, result="QVariantMap")
+    def estadoEsquema(self, ruta: str) -> dict:
+        """En qué está la estructura de una base: {estado: listo · leyendo · error · cerrada, error}.
+        Así «sin tablas» sólo se dice cuando de verdad no las hay."""
+        clave = _clave(ruta)
+        if clave in self._esquemas:
+            return {"estado": "listo", "error": ""}
+        if clave in self._fallos_esquema:
+            return {"estado": "error", "error": self._fallos_esquema[clave]}
+        return {"estado": "leyendo" if clave in self._conexiones else "cerrada", "error": ""}
 
     @Slot(result="QVariantList")
     def formatosModelo(self) -> list:
@@ -614,14 +668,74 @@ class DbBridge(QObject):
             return {"ok": False, "error": f"No se pudo guardar {ruta.name}: {e.strerror or e}"}
         return {"ok": True, "ruta": str(ruta), "nombre": ruta.name}
 
+    def _svg_diagrama(self, datos: dict, posiciones: dict, paleta: dict) -> str:
+        """El SVG de lo que se ve: tablas o entidad-relación (con sus posiciones) o, si `datos`
+        es {notacion: "relacional", ruta, tipos}, el modelo relacional dibujado."""
+        datos = dict(datos)
+        if datos.get("notacion") == "relacional":
+            rels = self.modeloRelacional(str(datos.get("ruta", "")))
+            return dbsvg.relacional(rels, dict(paleta), bool(datos.get("tipos")))["svg"]
+        return dbsvg.svg(datos, dict(posiciones), dict(paleta))
+
     @Slot(str, "QVariantMap", "QVariantMap", "QVariantMap", result="QVariantMap")
     def exportarSvg(self, url: str, datos: dict, posiciones: dict, paleta: dict) -> dict:
         """El diagrama tal como se ve (posiciones y paleta de la ventana), en SVG."""
         try:
-            texto = dbsvg.svg(dict(datos), dict(posiciones), dict(paleta))
+            texto = self._svg_diagrama(datos, posiciones, paleta)
         except Exception as e:          # unos datos raros no deben tumbar la ventana
             return {"ok": False, "error": f"No se pudo dibujar el SVG: {e}"}
         return self.guardarTexto(url, texto, "svg")
+
+    @Slot(str, "QVariantMap", "QVariantMap", "QVariantMap", result="QVariantMap")
+    def exportarPng(self, url: str, datos: dict, posiciones: dict, paleta: dict) -> dict:
+        """El diagrama en PNG, dibujado desde el vector a la mayor resolución que aguanta."""
+        ruta = _local_path(url)
+        if ruta is None:
+            return {"ok": False, "error": "Falta el archivo."}
+        if ruta.suffix.lower() != ".png":
+            ruta = ruta.with_name(ruta.name + ".png")
+        try:
+            imagen = _imagen_de_svg(self._svg_diagrama(datos, posiciones, paleta))
+        except Exception as e:
+            return {"ok": False, "error": f"No se pudo dibujar la imagen: {e}"}
+        if not imagen.save(str(ruta), "PNG"):
+            return {"ok": False, "error": f"No se pudo guardar {ruta.name}"}
+        return {"ok": True, "ruta": str(ruta), "nombre": ruta.name}
+
+    @Slot("QVariantMap", "QVariantMap", "QVariantMap", result=str)
+    def copiarDiagrama(self, datos: dict, posiciones: dict, paleta: dict) -> str:
+        """El diagrama al portapapeles como imagen nítida (Word, Docs, Paint, chats) y como SVG
+        para los que pegan vectores. Vacío si fue bien; si no, el error."""
+        try:
+            texto = self._svg_diagrama(datos, posiciones, paleta)
+            imagen = _imagen_de_svg(texto)
+        except Exception as e:
+            return f"No se pudo dibujar la imagen: {e}"
+        mime = QMimeData()
+        mime.setImageData(imagen)
+        mime.setData("image/svg+xml", texto.encode("utf-8"))
+        QGuiApplication.clipboard().setMimeData(mime)
+        return ""
+
+    @Slot(str, "QVariantMap", bool, str, str, result="QVariantMap")
+    def relacionalSvg(self, ruta: str, paleta: dict, tipos: bool, filtro: str, foco: str) -> dict:
+        """El modelo relacional dibujado, para la vista «Relacional»: {url, ancho, alto, cajas}.
+        Con `foco`, sólo esa tabla y las que se tocan con ella quedan encendidas."""
+        rels = self.modeloRelacional(ruta)
+        if not rels:
+            return {"url": "", "ancho": 0, "alto": 0, "cajas": []}
+        r = dbsvg.relacional(rels, dict(paleta), tipos, filtro, foco)
+        carpeta = Path(tempfile.gettempdir()) / "chimera_db"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        self._n_relacional = getattr(self, "_n_relacional", 0) + 1
+        archivo_svg = carpeta / f"relacional_{os.getpid()}_{self._n_relacional}.svg"
+        archivo_svg.write_text(r["svg"], encoding="utf-8")
+        anterior = getattr(self, "_svg_relacional", None)
+        if anterior is not None:
+            anterior.unlink(missing_ok=True)
+        self._svg_relacional = archivo_svg
+        return {"url": QUrl.fromLocalFile(str(archivo_svg)).toString(), "ancho": r["ancho"], "alto": r["alto"],
+                "cajas": r["cajas"]}
 
     # ── el tamaño de la interfaz ────────────────────────────────────────────
     def attach_context(self, contexto) -> None:
@@ -864,6 +978,7 @@ class DbBridge(QObject):
                 if fallo is not None:
                     if not ensayo:
                         historial.anotar(ruta, texto, 0, error=fallo)
+                        auditoria.anotar(ruta, texto, error=fallo)
                     salida.append({**base, "tipo": "error", "mensaje": fallo,
                                    "msExacto": (medida or {}).get("total_ms", 0)})
                     continue
@@ -876,12 +991,14 @@ class DbBridge(QObject):
                     modelo.abrir_resultado(texto, resultado)
                     if not ensayo:
                         historial.anotar(ruta, texto, ms, len(resultado.filas))
+                        auditoria.anotar(ruta, texto, len(resultado.filas), ms)     # p. ej. un RETURNING
                     salida.append({**base, "tipo": "filas", "modelo": modelo, "ms": ms,
                                    "filas": len(resultado.filas), "mas": resultado.mas,
                                    "transaccion": resultado.transaccion and not ensayo})
                 else:
                     if not ensayo:
                         historial.anotar(ruta, texto, ms, resultado.afectadas)
+                        auditoria.anotar(ruta, texto, resultado.afectadas, ms)
                     salida.append({**base, "tipo": "hecho", "ms": ms, "afectadas": resultado.afectadas,
                                    "clase": dbsql.clasificar(texto),
                                    "transaccion": resultado.transaccion and not ensayo})
@@ -1055,13 +1172,15 @@ class DbBridge(QObject):
         conexion = self._conexiones.get(_clave(ruta))
         if conexion is None:
             return
-        destino = str(copias.nueva(ruta))
+        programa = copias.programas().get(ruta, {})
 
-        def hecho(_nada, error):
-            self.aviso.emit(f"No se pudo copiar: {error.mensaje}" if error is not None
-                            else f"Copia guardada en {destino}")
+        def hecho(resultado, error):
+            self.aviso.emit(f"No se pudo copiar: {getattr(error, 'mensaje', error)}" if error is not None
+                            else f"Copia guardada en {resultado['copia']}")
 
-        conexion.pedir(lambda m: m.copia(destino), hecho)
+        # Con su propia conexión y sin límite por sentencia, como las de ADMINISTRAR.
+        self.empresa._hacer_copia(ruta, conexion.motor, "manual", int(programa.get("guardar") or copias.GUARDADAS),
+                                  self.empresa._raiz(ruta), False, hecho)
 
     @Slot(str)
     def abrirCopias(self, ruta: str) -> None:

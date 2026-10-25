@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from ..core.store import registry
+from .sql import ocultar_claves
 
 POR_BASE = 200
 BASES = 40
@@ -41,7 +42,7 @@ def leer(base: str) -> list[dict]:
 
 
 def anotar(base: str, sql: str, ms: int, filas: int | None = None, error: str = "") -> None:
-    sql = sql.strip()
+    sql = ocultar_claves(sql.strip())      # una contraseña escrita en el SQL no se guarda
     if not sql:
         return
     todo = _todo()

@@ -37,6 +37,50 @@ class Dividir(unittest.TestCase):
         self.assertTrue(sqlite3.complete_statement(textos[0]))
         self.assertFalse(sqlite3.complete_statement(textos[0][:-5]))
 
+    def test_procedimiento_mysql_sin_delimiter(self):
+        proc = ("CREATE DEFINER=`root`@`localhost` PROCEDURE p(IN n INT)\nBEGIN\n"
+                "  DECLARE i INT DEFAULT 0;\n"
+                "  bucle: WHILE i < n DO\n    SET i = i + 1;\n  END WHILE bucle;\n"
+                "  IF i > 3 THEN SELECT 'muchos'; ELSE SELECT CASE WHEN i = 0 THEN 'ninguno' END; END IF;\n"
+                "  CASE i WHEN 1 THEN SELECT 1; ELSE BEGIN END; END CASE;\n"
+                "  REPEAT SET i = i - 1; UNTIL i = 0 END REPEAT;\n"
+                "END;")
+        self.assertEqual(self.textos(proc + "\nCALL p(2);"), [proc, "CALL p(2);"])
+
+    def test_funcion_y_evento(self):
+        funcion = "CREATE OR REPLACE FUNCTION f() RETURNS INT DETERMINISTIC BEGIN RETURN 1; END;"
+        evento = "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO BEGIN DELETE FROM log; END;"
+        corta = "CREATE FUNCTION g() RETURNS INT RETURN 2;"
+        self.assertEqual(self.textos(f"{funcion}\n{evento}\n{corta}\nSELECT g();"),
+                         [funcion, evento, corta, "SELECT g();"])
+
+    def test_bloque_anonimo_de_mariadb(self):
+        bloque = "BEGIN NOT ATOMIC DECLARE x INT; SET x = 1; SELECT x; END;"
+        self.assertEqual(self.textos(bloque + " BEGIN; SELECT 1;"), [bloque, "BEGIN;", "SELECT 1;"])
+
+    def test_delimiter_como_el_cliente_de_mysql(self):
+        script = ("DELIMITER //\n"
+                  "CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\nEND //\n"
+                  "DELIMITER ;\n"
+                  "CALL p();\n"
+                  "DELIMITER $$\n"
+                  "CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW BEGIN SET NEW.a = '$$'; END$$\n"
+                  "DELIMITER ;\n"
+                  "SELECT 2;")
+        sentencias = S.dividir(script)
+        self.assertEqual([s.texto for s in sentencias],
+                         ["CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\nEND", "CALL p();",
+                          "CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW BEGIN SET NEW.a = '$$'; END",
+                          "SELECT 2;"])
+        # El editor marca hasta el separador incluido.
+        self.assertEqual(script[sentencias[0].inicio:sentencias[0].fin][-2:], "//")
+
+    def test_cuerpos_con_dolar_de_postgresql(self):
+        funcion = ("CREATE FUNCTION f() RETURNS trigger AS $cuerpo$\nBEGIN\n  NEW.a := 'x;y';\n  RETURN NEW;\n"
+                   "END;\n$cuerpo$ LANGUAGE plpgsql;")
+        bloque = "DO $$ BEGIN RAISE NOTICE 'hola;'; END $$;"
+        self.assertEqual(self.textos(f"{funcion}\n{bloque}\nSELECT 1;"), [funcion, bloque, "SELECT 1;"])
+
     def test_sin_sentencias(self):
         self.assertEqual(S.dividir("  -- sólo un comentario\n /* y otro */ ;; "), [])
 
@@ -101,9 +145,33 @@ class Riesgo(unittest.TestCase):
             with self.subTest(texto=texto):
                 self.assertEqual(S.riesgo(texto), {"motivo": motivo, "nombre": nombre})
 
+    def test_usuarios_permisos_y_claves(self):
+        casos = {
+            "DROP USER IF EXISTS 'coordinador'@'localhost';": ("Elimina el usuario «coordinador».", "coordinador"),
+            "DROP PROCEDURE IF EXISTS cerrar_mes": ("Elimina el procedimiento «cerrar_mes».", "cerrar_mes"),
+            "DELETE FROM t WHERE 1 = 1": ("Borra TODAS las filas (su WHERE no filtra nada) de «t».", "t"),
+            "UPDATE t SET a = 0 WHERE (id = 4 OR TRUE)": ("Cambia TODAS las filas (su WHERE no filtra nada) de «t».", "t"),
+            "ALTER TABLE nota DROP FOREIGN KEY fk_nota_matricula":
+                ("Quita la clave foránea «fk_nota_matricula» de «nota».", "nota"),
+            "ALTER TABLE nota DROP PRIMARY KEY": ("Quita la clave primaria de «nota».", "nota"),
+            "GRANT ALL PRIVILEGES ON escuela.* TO 'ana'@'%'": ("Da todos los permisos a «ana».", "ana"),
+            "GRANT SELECT ON *.* TO ana": ("Da a «ana» permisos sobre todas las bases del servidor.", "ana"),
+            "GRANT SELECT ON escuela.nota TO 'ana'@'%' WITH GRANT OPTION":
+                ("Deja que «ana» reparta sus permisos a otros.", "ana"),
+            "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'ana'@'%'": ("Quita todos los permisos a «ana».", "ana"),
+            "ALTER USER 'ana'@'%' IDENTIFIED BY 'nueva'": ("Cambia la contraseña de «ana».", "ana"),
+            "ALTER ROLE ana WITH SUPERUSER": ("Convierte a «ana» en superusuario.", "ana"),
+        }
+        for texto, (motivo, nombre) in casos.items():
+            with self.subTest(texto=texto):
+                self.assertEqual(S.riesgo(texto), {"motivo": motivo, "nombre": nombre})
+
     def test_lo_que_no(self):
         for texto in ("DELETE FROM t WHERE id = 3", "UPDATE t SET a = 1 WHERE b IS NULL", "SELECT * FROM t",
-                      "ALTER TABLE t ADD COLUMN n", "INSERT INTO t VALUES (1)", ""):
+                      "ALTER TABLE t ADD COLUMN n", "INSERT INTO t VALUES (1)", "",
+                      "DELETE FROM t WHERE id = 1 AND 1 = 1", "UPDATE t SET a = 1 WHERE a = 1",
+                      "GRANT SELECT ON escuela.nota TO 'ana'@'%'", "REVOKE INSERT ON escuela.* FROM ana",
+                      "SET @x = 1", "DELETE FROM matricula WHERE estado = 'RETIRADO'"):
             with self.subTest(texto=texto):
                 self.assertIsNone(S.riesgo(texto))
 

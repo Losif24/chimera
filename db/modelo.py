@@ -13,6 +13,7 @@ import re
 import unicodedata
 
 from . import diagrama as D
+from . import panorama
 from .completar import citar
 from .esquema import ClaveForanea, Esquema, Tabla
 
@@ -72,9 +73,10 @@ def _identifica(t: Tabla, fk: ClaveForanea) -> bool:
     return bool(pk) and {c.lower() for c in fk.columnas} <= pk
 
 
-def relaciones(esquema: Esquema) -> list[dict]:
+def relaciones(esquema: Esquema, deducidas: bool = False) -> list[dict]:
     """Cada tabla como relación: sus atributos (clave, foránea, única, nula), a quién apunta y
-    quién la apunta. Es lo que enseña la vista «Modelo relacional»."""
+    quién la apunta. Es lo que enseña la vista «Modelo relacional». Con `deducidas`, también
+    las que no se declaran pero el nombre delata («id_cliente» → cliente), marcadas así."""
     entrantes: dict[str, list[dict]] = {}
     for t in esquema.tablas:
         for fk in t.claves_foraneas:
@@ -102,7 +104,24 @@ def relaciones(esquema: Esquema) -> list[dict]:
                        "unicas": unicas, "referenciadaPor": entrantes.get(t.nombre.lower(), []),
                        "indices": [{"nombre": i.nombre, "columnas": i.columnas, "unico": i.unico}
                                    for i in t.indices if not i.origen]})
+    if deducidas:
+        _sumar_deducidas(esquema, salida)
     return salida
+
+
+def _sumar_deducidas(esquema: Esquema, salida: list[dict]) -> None:
+    por = {r["nombre"].lower(): r for r in salida}
+    for d in panorama.relaciones(esquema):
+        hija, madre = por.get(d["desde"].lower()), por.get(d["hacia"].lower())
+        if d["tipo"] != "deducida" or hija is None or madre is None:
+            continue
+        hija["foraneas"].append({"columnas": d["columnas"], "tabla": madre["nombre"], "aColumnas": d["a_columnas"],
+                                 "alBorrar": "", "alCambiar": "", "existe": True, "deducida": True,
+                                 "motivo": d["motivo"]})
+        for a in hija["atributos"]:
+            if a["nombre"].lower() == d["columnas"][0].lower():
+                a["deducida"] = f"{madre['nombre']}.{d['a_columnas'][0]}"
+        madre["referenciadaPor"].append({"tabla": hija["nombre"], "columnas": d["columnas"], "deducida": True})
 
 
 # ── el modelo relacional ────────────────────────────────────────────────────

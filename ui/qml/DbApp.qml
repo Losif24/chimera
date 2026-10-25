@@ -134,6 +134,14 @@ VentanaSinMarco {
         if (indice < 0 || indice >= dbApp.bases.length) return;
         var ruta = dbApp.bases[indice].ruta;
         var pendientes = dbApp._pendientesEn(ruta);
+        if (dbApp._transaccionEn(ruta)) {
+            confirmar.preguntar("Cerrar «" + dbApp.bases[indice].nombre + "»",
+                                "Tiene una transacción abierta sin confirmar (COMMIT)."
+                                + (pendientes > 0 ? " Y " + pendientes + (pendientes === 1 ? " cambio" : " cambios") + " sin guardar en sus tablas." : ""),
+                                "Al cerrarla se deshace todo lo que no se confirmó.",
+                                "Deshacer y cerrar", "close", function() { dbApp._cerrarYa(ruta); });
+            return;
+        }
         if (pendientes > 0) {
             confirmar.preguntar("Cerrar «" + dbApp.bases[indice].nombre + "»",
                                 "Hay " + pendientes + (pendientes === 1 ? " cambio" : " cambios") + " sin guardar en sus tablas.",
@@ -321,6 +329,7 @@ VentanaSinMarco {
         dbApp.actual = dbApp._indiceDe(ruta);
     }
     //: «salud» o «diagrama» de una base: una pestaña de cada por base (si ya está, se enseña).
+    //: «admin»: copias, bitácora, usuarios, monitor y comparar de esa base.
     //: «er» y «relacional» son el diagrama en esa notación (y la pestaña que ya hubiera, cambia a ella).
     function abrirEstudio(ruta, que) {
         ruta = ruta || (dbApp.baseActual ? dbApp.baseActual.ruta : "");
@@ -337,13 +346,25 @@ VentanaSinMarco {
             }
         }
         pestanas.append({ uid: dbApp._siguiente++, tipo: que, ruta: ruta, tabla: "",
-                          titulo: que === "salud" ? "Salud" : "Diagrama", texto: "", vistaInicial: notacion, archivo: "" });
+                          titulo: que === "salud" ? "Salud" : que === "admin" ? "Administrar" : "Diagrama", texto: "", vistaInicial: notacion, archivo: "" });
         dbApp.pestanaActual = pestanas.count - 1;
         dbApp.actual = dbApp._indiceDe(ruta);
     }
     function cerrarPestana(indice) {
         if (indice < 0 || indice >= pestanas.count) return;
         var item = dbApp._item(indice);
+        if (item && item.transaccionAbierta) {
+            // La transacción es de la base, no de la pestaña: cerrar la pestaña la dejaría
+            // abierta (con sus bloqueos) sin un sitio desde el que confirmarla.
+            confirmar.preguntar("Cerrar «" + pestanas.get(indice).titulo + "»",
+                                "Tiene una transacción abierta sin confirmar (COMMIT).",
+                                "Si la cierras se deshace lo que no se confirmó. Para guardarlo, cancela y pulsa COMMIT.",
+                                "Deshacer y cerrar", "close", function() {
+                                    item.ejecutarTexto("ROLLBACK");
+                                    dbApp._quitarPestana(indice);
+                                });
+            return;
+        }
         if (item && item.pendientes > 0) {
             confirmar.preguntar("Cerrar «" + pestanas.get(indice).titulo + "»",
                                 item.pendientes + (item.pendientes === 1 ? " cambio sin guardar." : " cambios sin guardar."),
@@ -357,6 +378,14 @@ VentanaSinMarco {
         pestanas.remove(indice);
         if (dbApp.pestanaActual >= pestanas.count || dbApp.pestanaActual > indice) dbApp.pestanaActual--;
         dbApp.pestanaActual = Math.min(Math.max(dbApp.pestanaActual, pestanas.count ? 0 : -1), pestanas.count - 1);
+    }
+    //: ¿Alguna consulta de esa base (o de cualquiera, con "") dejó una transacción abierta?
+    function _transaccionEn(ruta) {
+        for (var i = 0; i < pestanas.count; i++) {
+            var item = dbApp._item(i);
+            if (item && item.transaccionAbierta && (!ruta || dbApp._mismaRuta(pestanas.get(i).ruta, ruta))) return true;
+        }
+        return false;
     }
     function _pendientesEn(ruta) {
         var total = 0;
@@ -544,6 +573,14 @@ VentanaSinMarco {
                                 tarea === "importar" ? "Hay una importación en marcha." : "Se está instalando el servidor.",
                                 "Si sales ahora se cancela y no queda nada a medias.", "Cancelar y salir", "close",
                                 function() { dbApp._salirSinGuardar = true; dbApp.close(); });
+            return;
+        }
+        if (dbApp._transaccionEn("") && !dbApp._salirSinGuardar) {
+            cierre.accepted = false;
+            confirmar.preguntar("Salir de Chimera DB",
+                                "Hay una transacción abierta sin confirmar (COMMIT).",
+                                "Si sales ahora se deshace todo lo que no se confirmó.",
+                                "Deshacer y salir", "close", function() { dbApp._salirSinGuardar = true; dbApp.close(); });
             return;
         }
         var pendientes = dbApp._pendientesEn("");
@@ -963,8 +1000,13 @@ VentanaSinMarco {
                         MenuLine {}
                         AccionMenu {
                             text: "Hacer una copia de seguridad"
-                            enabled: !!dbApp.baseActual && !dbApp.baseActual.servidor
+                            enabled: !!dbApp.baseActual
                             onTriggered: app.copiaDeSeguridad(dbApp.baseActual.ruta)
+                        }
+                        AccionMenu {
+                            text: "Administrar: copias, bitácora, usuarios…"
+                            enabled: !!dbApp.baseActual
+                            onTriggered: dbApp.abrirEstudio("", "admin")
                         }
                         AccionMenu {
                             text: "Abrir la carpeta de copias"
@@ -1148,6 +1190,7 @@ VentanaSinMarco {
                             readonly property bool vista: ficha.index === dbApp.pestanaActual
                             readonly property var item: { pestanas.count; dbApp.pestanaActual; return dbApp._item(ficha.index); }
                             readonly property int pendientes: ficha.item && ficha.item.pendientes ? ficha.item.pendientes : 0
+                            readonly property bool produccion: { dbApp.bases; var b = dbApp.bases[dbApp._indiceDe(ficha.ruta)]; return !!b && !!b.produccion; }
                             width: Math.min(240, fichaFila.implicitWidth + 20)
                             height: theme.db_pestana || 34
                             color: ficha.vista ? theme.background : fichaRaton.containsMouse ? theme.raised : "transparent"
@@ -1173,7 +1216,7 @@ VentanaSinMarco {
                                     name: ficha.tipo === "consulta" ? "code" : ficha.tipo === "salud" ? "check"
                                           : ficha.tipo === "diagrama" ? "quimera" : ficha.tipo === "usos" ? "search"
                                           : ficha.tipo === "panorama" ? "map" : ficha.tipo === "servidor" ? "database"
-                                          : ficha.tipo === "pruebas" ? "bug"
+                                          : ficha.tipo === "pruebas" ? "bug" : ficha.tipo === "admin" ? "settings"
                                           : (dbApp.tablaDe(ficha.ruta, ficha.titulo) || {}).tipo === "vista" ? "eye" : "table"
                                     size: 12
                                     tint: ficha.vista ? theme.ink : theme.ink_faint
@@ -1186,6 +1229,25 @@ VentanaSinMarco {
                                     color: ficha.vista ? theme.ink : theme.ink_dim
                                     font.pixelSize: theme.small
                                     font.family: theme.ui
+                                }
+                                // Producción: un bloque invertido en la pestaña, se vea o no la cabecera.
+                                Rectangle {
+                                    visible: ficha.produccion
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: prodFicha.implicitWidth + 8
+                                    height: 14
+                                    radius: 2
+                                    color: theme.accent
+                                    Text {
+                                        id: prodFicha
+                                        anchors.centerIn: parent
+                                        text: "PROD"
+                                        color: theme.ink_inverse
+                                        font.pixelSize: theme.tiny - 1
+                                        font.family: theme.ui
+                                        font.weight: Font.Bold
+                                        font.letterSpacing: 0.6
+                                    }
                                 }
                                 Text {
                                     visible: dbApp.bases.length > 1
@@ -1247,6 +1309,7 @@ VentanaSinMarco {
                             anchors.fill: parent
                             visible: index === dbApp.pestanaActual
                             sourceComponent: tipo === "consulta" ? consultaComponente : tipo === "salud" ? saludComponente
+                                             : tipo === "admin" ? adminComponente
                                              : tipo === "pruebas" ? pruebasComponente
                                              : tipo === "diagrama" ? diagramaComponente
                                              : tipo === "usos" ? usosComponente
@@ -1333,6 +1396,18 @@ VentanaSinMarco {
                             ruta: parent ? parent.ruta : ""
                             nombreBase: dbApp.nombreDe(ruta)
                             onAbrirTabla: function(nombre, vista) { dbApp.abrirTabla(ruta, nombre, vista); }
+                        }
+                    }
+                    Component {
+                        id: adminComponente
+                        DbAdministrar {
+                            ruta: parent ? parent.ruta : ""
+                            vistaInicial: parent ? parent.vistaInicial : ""
+                            nombreBase: dbApp.nombreDe(ruta)
+                            base: dbApp.bases[dbApp._indiceDe(ruta)] || null
+                            bases: dbApp.bases
+                            onAviso: function(texto) { dbApp.avisar(texto); }
+                            onAbrirGuion: function(r, texto) { dbApp.nuevaConsulta(r, texto); }
                         }
                     }
                     Component {
@@ -1620,6 +1695,15 @@ VentanaSinMarco {
                                 texto: "Modelo relacional"
                                 detalle: "cada tabla con sus claves, listo para copiar"
                                 onClicked: dbApp.abrirEstudio("", "relacional")
+                            }
+                            AccionBienvenida {
+                                Layout.fillWidth: true
+                                iconName: "settings"
+                                texto: "Administrar"
+                                detalle: dbApp.baseActual && dbApp.baseActual.servidor
+                                         ? "copias, bitácora, usuarios, monitor y comparar"
+                                         : "copias, bitácora y comparar"
+                                onClicked: dbApp.abrirEstudio("", "admin")
                             }
                         }
 

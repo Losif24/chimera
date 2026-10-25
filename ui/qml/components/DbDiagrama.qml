@@ -69,11 +69,13 @@ Item {
     readonly property var _cajas: !diagrama.datos || diagrama.datos.error ? []
                                   : (diagrama._er ? diagrama.datos.nodos : diagrama.datos.tablas) || []
     //: Los colores del lienzo (y de la imagen que se guarda): los del tema o los del papel.
+    //: Letra del dibujo: fija (no la de la densidad) y de 11 px como poco, para leerse alejado.
+    readonly property var letra: ({ titulo: 15, nombre: 13, fila: 12, tipo: 11, marca: 10 })
     readonly property var pal: diagrama.papel
-        ? { fondo: "#ffffff", tarjeta: "#ffffff", cabecera: "#efefef", borde: "#d4d4d4", bordeFuerte: "#8c8c8c",
-            tinta: "#111111", tenue: "#4d4d4d", debil: "#7a7a7a", invertido: "#111111", tintaInvertida: "#ffffff" }
+        ? { fondo: "#ffffff", tarjeta: "#ffffff", cabecera: "#efefef", borde: "#d4d4d4", bordeFuerte: "#6b6b6b",
+            tinta: "#111111", tenue: "#333333", debil: "#555555", invertido: "#111111", tintaInvertida: "#ffffff" }
         : { fondo: theme.background, tarjeta: theme.surface, cabecera: theme.raised, borde: theme.border,
-            bordeFuerte: theme.border_strong, tinta: theme.ink, tenue: theme.ink_dim, debil: theme.ink_faint,
+            bordeFuerte: theme.ink_faint, tinta: theme.ink, tenue: theme.ink, debil: theme.ink_dim,
             invertido: theme.accent, tintaInvertida: theme.ink_inverse }
 
     signal abrirTabla(string nombre, string vista)
@@ -370,12 +372,24 @@ Item {
         if (!c) return;
         diagrama._volar(c.x + c.width / 2, c.y + c.height / 2, Math.max(diagrama.zoom, 0.8), lienzo.width / 2, lienzo.height / 2, 460);
     }
+    //: PNG dibujado desde el vector (hasta 4 veces su tamaño): nítido al ampliar o imprimir.
     function guardarImagen(ruta) {
-        // Al doble de tamaño para que el texto se lea impreso, sin pasar de 8.000 px de lado.
-        var escala = Math.min(2, 8000 / Math.max(diagrama.anchoLienzo, diagrama.altoLienzo));
-        dibujo.grabToImage(function(resultado) {
-            diagrama.aviso(resultado.saveToFile(ruta) ? "Diagrama guardado" : "No se pudo guardar la imagen");
-        }, Qt.size(Math.round(diagrama.anchoLienzo * escala), Math.round(diagrama.altoLienzo * escala)));
+        var r = app.exportarPng(ruta, diagrama._datosExportar(), diagrama._donde(), diagrama.paletaExportar());
+        diagrama.aviso(r.ok ? "Guardado: " + r.nombre : r.error);
+    }
+    //: La imagen al portapapeles, sin guardarla: se pega tal cual en Word, Docs o un chat.
+    function copiarImagen() {
+        if (!menuExportar.hayDibujo) return;
+        var fallo = app.copiarDiagrama(diagrama._datosExportar(), diagrama._donde(), diagrama.paletaExportar());
+        diagrama.aviso(fallo || "Imagen copiada");
+    }
+    function _datosExportar() {
+        return diagrama._lienzo ? diagrama.datos : { notacion: "relacional", ruta: diagrama.ruta, tipos: diagrama.tipos };
+    }
+    function _donde() {
+        var donde = {};
+        if (diagrama._lienzo) for (var n in diagrama._items) donde[n] = [diagrama._items[n].x, diagrama._items[n].y];
+        return donde;
     }
 
     // ── exportar ──
@@ -387,19 +401,23 @@ Item {
             return ("0" + Math.max(0, Math.min(255, v)).toString(16)).slice(-2);
         }).join("");
     }
-    function guardarSvg(url) {
+    //: La paleta de la ventana en #rrggbb y los tamaños de letra del dibujo (`letra`).
+    function paletaExportar() {
         var fondo = Qt.color(String(diagrama.pal.fondo)), paleta = {};
         for (var k in diagrama.pal) paleta[k] = diagrama._hex(Qt.color(String(diagrama.pal[k])), fondo);
         paleta.ui = theme.ui;
         paleta.mono = theme.mono;
-        paleta.diminuto = theme.tiny;
-        paleta.chico = theme.small;
-        paleta.cuerpo = theme.body;
+        paleta.diminuto = diagrama.letra.fila;
+        paleta.chico = diagrama.letra.nombre;
+        paleta.cuerpo = diagrama.letra.titulo;
+        paleta.tipo = diagrama.letra.tipo;
+        paleta.marca = diagrama.letra.marca;
         paleta.radio = theme.radius;
         paleta.minmax = diagrama.minmax;
-        var donde = {};
-        for (var n in diagrama._items) donde[n] = [diagrama._items[n].x, diagrama._items[n].y];
-        var r = app.exportarSvg(url, diagrama.datos, donde, paleta);
+        return paleta;
+    }
+    function guardarSvg(url) {
+        var r = app.exportarSvg(url, diagrama._datosExportar(), diagrama._donde(), diagrama.paletaExportar());
         diagrama.aviso(r.ok ? "Guardado: " + r.nombre : r.error);
     }
     function copiar(formato, nombre) {
@@ -444,9 +462,16 @@ Item {
         diagrama.cargar(true);
     }
     Shortcut { sequence: "F5"; enabled: diagrama.activa; onActivated: diagrama.cargar(true) }
-    Shortcut { sequence: "Ctrl+0"; enabled: diagrama.activa && diagrama._lienzo; onActivated: diagrama.ajustar() }
-    Shortcut { sequence: "Ctrl+="; enabled: diagrama.activa && diagrama._lienzo; onActivated: diagrama.acercar(1.2, lienzo.width / 2, lienzo.height / 2) }
-    Shortcut { sequence: "Ctrl+-"; enabled: diagrama.activa && diagrama._lienzo; onActivated: diagrama.acercar(1 / 1.2, lienzo.width / 2, lienzo.height / 2) }
+    Shortcut { sequence: "Ctrl+Shift+C"; enabled: diagrama.activa; onActivated: diagrama.copiarImagen() }
+    Shortcut { sequence: "Ctrl+0"; enabled: diagrama.activa; onActivated: diagrama._ajustarVista() }
+    Shortcut { sequence: "Ctrl+="; enabled: diagrama.activa; onActivated: diagrama._zoomVista(1.2) }
+    Shortcut { sequence: "Ctrl+-"; enabled: diagrama.activa; onActivated: diagrama._zoomVista(1 / 1.2) }
+    //: Los botones de zoom sirven también en «Relacional» (que se acerca a su manera).
+    function _zoomVista(factor) {
+        if (diagrama._lienzo) diagrama.acercar(factor, lienzo.width / 2, lienzo.height / 2);
+        else relacional.acercar(factor, relacional.width / 2, relacional.height / 2);
+    }
+    function _ajustarVista() { if (diagrama._lienzo) diagrama.ajustar(); else relacional.ajustar(); }
     Shortcut { sequence: "Ctrl+F"; enabled: diagrama.activa; onActivated: buscador.focusInput() }
     Shortcut { sequence: "Esc"; enabled: diagrama.activa && diagrama.elegida !== ""; onActivated: diagrama.elegir("") }
 
@@ -470,6 +495,13 @@ Item {
         // Cambió la estructura (también desde la pizarra o una consulta): se vuelve a dibujar solo.
         function onEsquemaListo(ruta, datos) {
             if (ruta === diagrama.ruta) recargar.restart();
+        }
+        // Si no se pudo leer, «Relacional» lo dice (en vez de «no tiene tablas»).
+        function onEsquemaFallo(ruta, mensaje) {
+            if (ruta === diagrama.ruta && !diagrama._lienzo) relacional.cargar();
+        }
+        function onConexionFallida(ruta, mensaje) {
+            if (ruta === diagrama.ruta && !diagrama._lienzo) relacional.cargar();
         }
     }
     Timer {
@@ -604,18 +636,17 @@ Item {
                         if (h.length === 1) diagrama.centrarEn(h[0]);
                     }
                 }
-                IconButton { visible: diagrama._lienzo; quiet: true; iconName: "zoom-out"; iconSize: 14; tip: "Alejar  (rueda o Ctrl+-)"; onClicked: diagrama.acercar(1 / 1.2, lienzo.width / 2, lienzo.height / 2) }
+                IconButton { quiet: true; iconName: "zoom-out"; iconSize: 14; tip: diagrama._lienzo ? "Alejar  (rueda o Ctrl+-)" : "Alejar  (Ctrl+rueda o Ctrl+-)"; onClicked: diagrama._zoomVista(1 / 1.2) }
                 Text {
-                    visible: diagrama._lienzo
                     Layout.preferredWidth: 40
                     horizontalAlignment: Text.AlignHCenter
-                    text: Math.round(diagrama.zoom * 100) + " %"
+                    text: Math.round((diagrama._lienzo ? diagrama.zoom : relacional.zoom) * 100) + " %"
                     color: theme.ink_dim
                     font.pixelSize: theme.small
                     font.family: theme.mono
                 }
-                IconButton { visible: diagrama._lienzo; quiet: true; iconName: "zoom-in"; iconSize: 14; tip: "Acercar  (rueda o Ctrl+=)"; onClicked: diagrama.acercar(1.2, lienzo.width / 2, lienzo.height / 2) }
-                IconButton { visible: diagrama._lienzo; quiet: true; iconName: "fit"; iconSize: 14; tip: "Que quepa entero, centrado  (Ctrl+0 o doble clic en el fondo)"; onClicked: diagrama.ajustar() }
+                IconButton { quiet: true; iconName: "zoom-in"; iconSize: 14; tip: diagrama._lienzo ? "Acercar  (rueda o Ctrl+=)" : "Acercar  (Ctrl+rueda o Ctrl+=)"; onClicked: diagrama._zoomVista(1.2) }
+                IconButton { quiet: true; iconName: "fit"; iconSize: 14; tip: diagrama._lienzo ? "Que quepa entero, centrado  (Ctrl+0 o doble clic en el fondo)" : "Que quepa entero  (Ctrl+0)"; onClicked: diagrama._ajustarVista() }
                 IconButton {
                     quiet: true
                     iconName: "tree"
@@ -627,9 +658,16 @@ Item {
                 Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 20; color: theme.border; Layout.leftMargin: 4; Layout.rightMargin: 4 }
                 IconButton {
                     quiet: true
+                    iconName: "copy"
+                    iconSize: 14
+                    tip: "Copiar como imagen, sin guardarla  (Ctrl+Mayús+C)"
+                    enabled: menuExportar.hayDibujo
+                    onClicked: diagrama.copiarImagen()
+                }
+                IconButton {
+                    quiet: true
                     iconName: "image"
                     iconSize: 14
-                    visible: diagrama._lienzo
                     tip: "Guardar como imagen (PNG)"
                     enabled: menuExportar.hayDibujo
                     onClicked: guardarComo.open()
@@ -676,6 +714,7 @@ Item {
                 ruta: diagrama.ruta
                 filtro: buscador.text
                 tipos: diagrama.tipos
+                paleta: diagrama.paletaExportar()
                 onAbrirTabla: function(nombre, vista) { diagrama.abrirTabla(nombre, vista); }
                 onVaciarFiltro: buscador.text = ""
             }
@@ -738,7 +777,8 @@ Item {
                             text: "SIN RELACIONES"
                             color: diagrama.pal.debil
                             opacity: diagrama._entradaFlechas
-                            font.pixelSize: theme.tiny
+                            renderType: Text.CurveRendering
+                            font.pixelSize: diagrama.letra.fila
                             font.family: theme.ui
                             font.weight: Font.DemiBold
                             font.letterSpacing: 1
@@ -856,7 +896,8 @@ Item {
                                               + (arista.modelData.alBorrar && arista.modelData.alBorrar !== "NO ACTION"
                                                  ? "  ·  al borrar " + arista.modelData.alBorrar : "")
                                         color: diagrama.pal.tinta
-                                        font.pixelSize: 10
+                                        renderType: Text.CurveRendering
+                                        font.pixelSize: diagrama.letra.fila
                                         font.family: theme.mono
                                     }
                                 }
@@ -953,7 +994,8 @@ Item {
                                         text: caja.nombre
                                         elide: Text.ElideMiddle
                                         color: caja.elegidaAqui ? diagrama.pal.tintaInvertida : diagrama.pal.tinta
-                                        font.pixelSize: theme.small
+                                        renderType: Text.CurveRendering
+                                        font.pixelSize: diagrama.letra.nombre
                                         font.family: theme.ui
                                         font.weight: Font.DemiBold
                                     }
@@ -965,7 +1007,8 @@ Item {
                                         text: caja.modelData.filas === null || caja.modelData.filas === undefined ? ""
                                               : (diagrama.datos.aproximadas ? "≈" : "") + Cifras.numero(caja.modelData.filas)
                                         color: caja.elegidaAqui ? diagrama.pal.tintaInvertida : diagrama.pal.debil
-                                        font.pixelSize: theme.tiny
+                                        renderType: Text.CurveRendering
+                                        font.pixelSize: diagrama.letra.tipo
                                         font.family: theme.mono
                                     }
                                 }
@@ -981,34 +1024,37 @@ Item {
                                         height: diagrama._alturaFila
                                         Text {
                                             x: 8
-                                            width: 20
+                                            width: 24
                                             anchors.verticalCenter: parent.verticalCenter
                                             text: columna.modelData.pk ? "PK" : columna.modelData.fk ? "FK" : columna.modelData.unica ? "UQ" : ""
                                             color: columna.modelData.pk ? diagrama.pal.tinta : diagrama.pal.debil
-                                            font.pixelSize: 9
+                                            renderType: Text.CurveRendering
+                                            font.pixelSize: diagrama.letra.marca
                                             font.family: theme.mono
                                             font.weight: Font.Bold
                                         }
                                         Text {
-                                            x: 32
-                                            width: parent.width * 0.55 - 32
+                                            x: 36
+                                            width: parent.width * 0.6 - 36
                                             anchors.verticalCenter: parent.verticalCenter
                                             text: columna.modelData.nombre
                                             elide: Text.ElideRight
                                             color: columna.modelData.pk || columna.modelData.fk ? diagrama.pal.tinta : diagrama.pal.tenue
-                                            font.pixelSize: theme.tiny
+                                            renderType: Text.CurveRendering
+                                            font.pixelSize: diagrama.letra.fila
                                             font.family: theme.ui
                                             font.weight: columna.modelData.pk ? Font.DemiBold : Font.Normal
                                         }
                                         Text {
-                                            x: parent.width * 0.55 + 4
-                                            width: parent.width * 0.45 - 14
+                                            x: parent.width * 0.6 + 4
+                                            width: parent.width * 0.4 - 14
                                             anchors.verticalCenter: parent.verticalCenter
                                             horizontalAlignment: Text.AlignRight
                                             text: columna.modelData.tipo
                                             elide: Text.ElideRight
                                             color: diagrama.pal.debil
-                                            font.pixelSize: 9
+                                            renderType: Text.CurveRendering
+                                            font.pixelSize: diagrama.letra.tipo
                                             font.family: theme.mono
                                         }
                                     }
@@ -1016,13 +1062,14 @@ Item {
                                 // Las que no caben; o, sin columnas a la vista, cuántas tiene.
                                 Text {
                                     visible: caja.modelData.mas > 0
-                                    x: caja.modelData.columnas.length ? 32 : 10
+                                    x: caja.modelData.columnas.length ? 36 : 10
                                     y: diagrama._cabecera + caja.modelData.columnas.length * diagrama._alturaFila + 3
                                     text: caja.modelData.columnas.length === 0
                                           ? caja.modelData.mas + (caja.modelData.mas === 1 ? " columna" : " columnas")
                                           : "+" + caja.modelData.mas + (caja.modelData.mas === 1 ? " columna más" : " columnas más")
                                     color: diagrama.pal.debil
-                                    font.pixelSize: theme.tiny
+                                    renderType: Text.CurveRendering
+                                    font.pixelSize: diagrama.letra.fila
                                     font.family: theme.ui
                                     font.italic: true
                                 }
@@ -1465,8 +1512,16 @@ Item {
         menuWidth: 300
         itemHeight: 26
         elevated: true
-        readonly property bool hayDibujo: diagrama._lienzo && !!diagrama.datos && !diagrama.datos.error && diagrama._cajas.length > 0
+        readonly property bool hayDibujo: diagrama._lienzo
+            ? !!diagrama.datos && !diagrama.datos.error && diagrama._cajas.length > 0
+            : relacional.relaciones.length > 0
 
+        ThemedMenuItem {
+            iconName: "copy"
+            text: "Copiar imagen  (Ctrl+Mayús+C)"
+            enabled: menuExportar.hayDibujo
+            onTriggered: diagrama.copiarImagen()
+        }
         ThemedMenuItem {
             iconName: "image"
             text: "Imagen PNG…"

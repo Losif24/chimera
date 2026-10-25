@@ -36,7 +36,9 @@ class Postgres(MotorServidor):
     def conectar(self) -> None:
         import psycopg
         p = self.perfil
-        opciones = "-c default_transaction_read_only=on" if self.solo_lectura else None
+        limite = int(p.get("limite") or 0)
+        opciones = " ".join(o for o in ("-c default_transaction_read_only=on" if self.solo_lectura else "",
+                                         f"-c statement_timeout={limite * 1000}" if limite else "") if o) or None
         try:
             self._con = psycopg.connect(host=p.get("host") or "localhost", port=int(p.get("puerto") or 5432),
                                         dbname=p.get("base") or None, user=p.get("usuario") or None,
@@ -65,6 +67,9 @@ class Postgres(MotorServidor):
         if isinstance(e, ErrorDeBase):
             return e
         if isinstance(e, psycopg.errors.QueryCanceled):
+            if "statement timeout" in str(e):
+                return ErrorDeBase(f"Cortada: pasó el límite de {self.perfil.get('limite')} s por sentencia "
+                                   f"de esta conexión.", indice)
             return ErrorDeBase("Cancelada.", indice, cancelada=True)
         texto = str(e).strip() or type(e).__name__
         return ErrorDeBase(texto, indice)

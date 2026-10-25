@@ -1956,7 +1956,11 @@ Item {
         }
         Text {
             Layout.fillWidth: true
-            text: "Se ejecuta al momento, fuera de ninguna transacción. Escribe <b>" + confirmar.nombre + "</b> para confirmarlo."
+            text: (consulta.ensayo ? "Es un ensayo: al final se deshace (salvo los cambios de estructura en MySQL, que se quedan). "
+                   : consulta.transaccionAbierta ? "Va dentro de la transacción abierta: se puede deshacer con ROLLBACK hasta el COMMIT "
+                                                   + "(salvo los cambios de estructura en MySQL, que se confirman al momento). "
+                   : "Se ejecuta al momento y nada lo deshace. ")
+                  + "Escribe <b>" + confirmar.nombre + "</b> para confirmarlo."
             textFormat: Text.StyledText
             wrapMode: Text.WordWrap
             color: theme.ink_dim

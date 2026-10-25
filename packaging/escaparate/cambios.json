@@ -243,5 +243,8 @@
   ],
   "1.23.0": [
     "Issue False Trojan"
+  ],
+  "1.24.0": [
+    "Improvements in Chimera DB"
   ]
 }

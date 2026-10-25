@@ -57,8 +57,21 @@ class MySql(MotorServidor):
             if self.solo_lectura:
                 with self._con.cursor() as c:
                     c.execute("SET SESSION TRANSACTION READ ONLY")
+            self._poner_limite()
         except Exception as e:
             raise self._error(e) from None
+
+    def _poner_limite(self) -> None:
+        """El límite por sentencia del perfil: MariaDB lo aplica a todas (`max_statement_time`, s);
+        MySQL sólo a los SELECT (`max_execution_time`, ms)."""
+        limite = int(self.perfil.get("limite") or 0)
+        if not limite:
+            return
+        with self._con.cursor() as c:
+            try:
+                c.execute("SET SESSION max_statement_time = %s", (limite,))
+            except Exception:
+                c.execute("SET SESSION max_execution_time = %s", (limite * 1000,))
 
     def _matar_consulta(self) -> None:
         import pymysql
@@ -90,7 +103,10 @@ class MySql(MotorServidor):
         if isinstance(e, ErrorDeBase):
             return e
         codigo, texto = (e.args[0], e.args[1]) if len(getattr(e, "args", ())) >= 2 else (0, str(e))
-        if codigo in (1317, 3024):          # interrumpida · max_execution_time
+        if codigo in (1969, 3024) and not self._cancelada:    # max_statement_time · max_execution_time
+            return ErrorDeBase(f"Cortada: pasó el límite de {self.perfil.get('limite')} s por sentencia "
+                               f"de esta conexión.", indice)
+        if codigo in (1317, 1969, 3024):    # interrumpida (KILL QUERY o el límite tras cancelar)
             return ErrorDeBase("Cancelada.", indice, cancelada=True)
         return ErrorDeBase(f"{texto} ({codigo})" if codigo else str(texto), indice)
 

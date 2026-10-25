@@ -23,9 +23,9 @@ from .panorama import _desnudo, _formas, _raices_de
 ATRIBUTOS = ("todos", "clave", "ninguno")
 #: Atributos que se dibujan por figura; los que pasen van en una elipse «+N».
 MAX_ATRIBUTOS = 12
-ENTIDAD_ALTO = 34
-ROMBO_ALTO = 44
-ATRIBUTO_ALTO = 22
+ENTIDAD_ALTO = 40
+ROMBO_ALTO = 52
+ATRIBUTO_ALTO = 26
 HUECO_X = 46
 HUECO_Y = 22
 HUECO_ISLAS = 90
@@ -219,7 +219,7 @@ def _filtrar(atributos: list[dict], modo: str) -> list[dict]:
         lista = lista[:MAX_ATRIBUTOS] + [{"nombre": f"+{resto}", "tipo": "", "nula": True,
                                           "clave": False, "parcial": False, "mas": True}]
     for a in lista:
-        a["w"] = 44 if a["mas"] else round(min(170, max(50, 1.22 * ancho_texto(a["nombre"], 11) + 16)))
+        a["w"] = 44 if a["mas"] else round(min(200, max(56, 1.22 * ancho_texto(a["nombre"], 12) + 18)))
         a["h"] = ATRIBUTO_ALTO
     return lista
 
@@ -255,10 +255,10 @@ def _caja(n: _Nodo, modo: str) -> dict:
     """La figura con sus atributos alrededor, en una caja centrada en ella (así las líneas
     entre figuras de la misma altura salen rectas)."""
     if n.clase == "entidad":
-        w = min(260, max(96, ancho_texto(n.texto, 12, True) + 28)) + (8 if n.debil else 0)
+        w = min(300, max(110, ancho_texto(n.texto, 15, True) + 32)) + (8 if n.debil else 0)
         h = ENTIDAD_ALTO + (6 if n.debil else 0)
     else:
-        w = min(240, max(76, 1.5 * ancho_texto(n.texto, 11) + 16)) + (12 if n.debil else 0)
+        w = min(280, max(86, 1.5 * ancho_texto(n.texto, 13) + 18)) + (12 if n.debil else 0)
         h = ROMBO_ALTO + (8 if n.debil else 0)
     w = round(w)
     lista = _filtrar(n.atributos, modo)

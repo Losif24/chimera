@@ -14,6 +14,7 @@ Item {
     //: Lo que devuelve `diagrama_er.diagrama_er` (nodos y líneas).
     property var datos: null
     readonly property var pal: er.diagrama ? er.diagrama.pal : ({})
+    readonly property var letra: er.diagrama ? er.diagrama.letra : ({ titulo: 15, nombre: 13, fila: 12 })
     //: Cuánto se comban las líneas repetidas entre la misma pareja (relación consigo misma).
     readonly property real comba: 70
 
@@ -97,7 +98,8 @@ Item {
                 y: p.y - implicitHeight / 2
                 text: er.diagrama.minmax ? "(" + linea.modelData.min + "," + linea.modelData.max + ")" : linea.modelData.card
                 color: er.pal.tinta
-                font.pixelSize: theme.tiny
+                renderType: Text.CurveRendering
+                font.pixelSize: er.letra.fila
                 font.family: theme.ui
                 font.weight: Font.Bold
             }
@@ -109,7 +111,8 @@ Item {
                 y: p.y - implicitHeight - 4
                 text: linea.modelData.rol
                 color: er.pal.tenue
-                font.pixelSize: theme.tiny
+                renderType: Text.CurveRendering
+                font.pixelSize: er.letra.fila
                 font.family: theme.ui
                 font.italic: true
             }
@@ -194,7 +197,8 @@ Item {
                         text: atributo.modelData.nombre
                         elide: Text.ElideRight
                         color: atributo.modelData.mas ? er.pal.debil : er.pal.tinta
-                        font.pixelSize: theme.tiny
+                        renderType: Text.CurveRendering
+                        font.pixelSize: er.letra.fila
                         font.family: theme.ui
                         font.italic: atributo.modelData.mas
                         font.underline: atributo.modelData.clave
@@ -275,7 +279,8 @@ Item {
                 text: nodo.modelData.texto
                 elide: Text.ElideMiddle
                 color: nodo.elegidaAqui ? er.pal.tintaInvertida : er.pal.tinta
-                font.pixelSize: nodo.entidad ? theme.body : theme.small
+                renderType: Text.CurveRendering
+                font.pixelSize: nodo.entidad ? er.letra.titulo : er.letra.nombre
                 font.family: theme.ui
                 font.weight: nodo.entidad ? Font.DemiBold : Font.Normal
             }

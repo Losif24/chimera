@@ -71,10 +71,23 @@ def _formas(raiz: str) -> list[str]:
 
 
 def _clave_simple(t: Tabla) -> str:
+    """Su clave de una columna; sin clave declarada (tablas copiadas con CREATE … SELECT),
+    la que se llama «id», «id_<tabla>» o «<tabla>_id»."""
     pk = t.pk()
     if len(pk) == 1:
         return pk[0]
-    return "id" if any(c.nombre.lower() == "id" for c in t.columnas) and not pk else ""
+    if pk:
+        return ""
+    nombres = {c.nombre.lower(): c.nombre for c in t.columnas}
+    if "id" in nombres:
+        return nombres["id"]
+    for forma in _formas(_desnudo(t.nombre)):
+        for cand in (f"id_{forma}", f"{forma}_id"):
+            if cand in nombres:
+                return nombres[cand]
+    # «causa_retiro (id_causa, …)»: la primera columna, si tiene pinta de identificador.
+    primera = t.columnas[0].nombre if t.columnas else ""
+    return primera if re.match(r"^(id_\w+|\w+_id)$", primera, re.I) else ""
 
 
 def relaciones(esquema: Esquema) -> list[dict]:

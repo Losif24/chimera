@@ -507,6 +507,7 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
         bridge.attach_context(context)
         bridge.poner_tema()
         context.setContextProperty("servidor", bridge.servidor)
+        context.setContextProperty("empresa", bridge.empresa)
     if role == "r":
         # Como DB: los colores de CODE y las medidas compactas de su rejilla.
         bridge.attach_context(context)

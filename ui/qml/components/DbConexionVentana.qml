@@ -38,6 +38,7 @@ Ventanita {
         recordar.checked = true;
         cifrado.currentIndex = 0;
         produccion.checked = false;
+        limite.valor = 0;
         ventana._recordadaAntes = false;
         ventana._prueba = "";
         ventana.open();
@@ -57,6 +58,7 @@ Ventanita {
         recordar.checked = !!p.recordada || !p.sin_clave;
         cifrado.currentIndex = Math.max(0, ["preferir", "exigir", "no"].indexOf(p.ssl));
         produccion.checked = !!p.produccion;
+        limite.valor = p.limite || 0;
         ventana._prueba = "";
         ventana.open();
         nombre.forceActiveFocus();
@@ -74,12 +76,13 @@ Ventanita {
         sinClave.checked = !!p.sin_clave;
         recordar.checked = !!contrasena;
         produccion.checked = !!p.produccion;
+        limite.valor = p.limite || 0;
     }
     function _datos() {
         return { id: ventana._id, motor: ventana.motor, nombre: nombre.text, host: servidor.text,
                  puerto: puerto.text, base: base.text, usuario: usuario.text,
                  ssl: ["preferir", "exigir", "no"][cifrado.currentIndex], produccion: produccion.checked,
-                 sin_clave: sinClave.checked };
+                 limite: limite.valor, sin_clave: sinClave.checked };
     }
     function probar() {
         ventana._probando = true;
@@ -241,6 +244,45 @@ Ventanita {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: cifrado.currentIndex = index
+                    }
+                }
+            }
+        }
+    }
+    // Lo que más puede tardar cada sentencia; pasado ese tiempo el servidor la corta.
+    Campo {
+        rotulo: "Tiempo máximo"
+        Row {
+            id: limite
+            property int valor: 0
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 4
+            Repeater {
+                model: [{ s: 0, t: "Sin límite" }, { s: 30, t: "30 s" }, { s: 60, t: "1 min" },
+                        { s: 300, t: "5 min" }, { s: 900, t: "15 min" }, { s: 3600, t: "1 h" }]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool elegido: limite.valor === modelData.s
+                    width: limiteTexto.implicitWidth + 16
+                    height: 28
+                    radius: theme.radius_small
+                    color: elegido ? theme.accent : limiteRaton.containsMouse ? theme.raised : "transparent"
+                    border.width: elegido ? 0 : 1
+                    border.color: theme.border_strong
+                    Text {
+                        id: limiteTexto
+                        anchors.centerIn: parent
+                        text: modelData.t
+                        color: parent.elegido ? theme.ink_inverse : theme.ink_dim
+                        font.pixelSize: theme.small
+                        font.family: theme.ui
+                    }
+                    MouseArea {
+                        id: limiteRaton
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: limite.valor = modelData.s
                     }
                 }
             }

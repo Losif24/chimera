@@ -35,15 +35,24 @@ class _Ficha:
 
 _PALABRA = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 _NUMERO = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_DOLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 
 
-def _fichas(texto: str):
-    """Las fichas del texto, saltando espacios y comentarios."""
-    i, n = 0, len(texto)
+def _fichas(texto: str, desde: int = 0, dolar: bool = True, barra: bool = False):
+    """Las fichas del texto, saltando espacios y comentarios. `$$ … $$` y
+    `$etiqueta$ … $etiqueta$` (cuerpos de PostgreSQL) son una cadena, salvo con
+    `dolar=False`: tras un `DELIMITER $$` de MySQL esos signos cierran sentencias.
+    `barra=True` (MySQL): dentro de una cadena, la barra invertida escapa lo que sigue."""
+    i, n = desde, len(texto)
     while i < n:
         c = texto[i]
         if c.isspace():
             i += 1
+        elif c == "$" and dolar and (m := _DOLAR.match(texto, i)):
+            fin = texto.find(m.group(0), m.end())
+            fin = n if fin == -1 else fin + len(m.group(0))
+            yield _Ficha("cadena", texto[i:fin], i)
+            i = fin
         elif texto.startswith("--", i):
             fin = texto.find("\n", i)
             i = n if fin == -1 else fin + 1
@@ -54,6 +63,9 @@ def _fichas(texto: str):
             # Comilla doblada = comilla dentro ('O''Brien', "a""b").
             j = i + 1
             while j < n:
+                if barra and c != "`" and texto[j] == "\\":
+                    j += 2
+                    continue
                 if texto[j] == c:
                     if j + 1 < n and texto[j + 1] == c:
                         j += 2
@@ -80,50 +92,118 @@ def _fichas(texto: str):
             i += 1
 
 
-def dividir(script: str) -> list[Sentencia]:
-    """Las sentencias del script, sin las vacías ni las que son sólo comentario."""
+def dividir(script: str, barra: bool = False) -> list[Sentencia]:
+    """Las sentencias del script, sin las vacías ni las que son sólo comentario.
+    Entiende `DELIMITER //` del cliente de MySQL (la línea no se envía y el `//`
+    no va en el texto) y, sin él, deja entero el cuerpo BEGIN … END de un
+    disparador, procedimiento, función o evento. `barra`: cadenas de MySQL con barra invertida."""
     sentencias: list[Sentencia] = []
     inicio: int | None = None
-    palabras: list[str] = []          # las primeras, para reconocer CREATE TRIGGER
-    profundidad = 0                   # BEGIN/CASE … END dentro de un disparador
+    palabras: list[str] = []          # las primeras, para reconocer CREATE PROCEDURE…
+    profundidad = 0                   # BEGIN/CASE … END dentro de un cuerpo
+    tras_end = False                  # END visto: la palabra siguiente dice qué cierra
     ultimo = 0
+    separador = ";"
+    desde = 0
 
-    def cerrar(fin: int) -> None:
-        nonlocal inicio, palabras, profundidad
+    def cerrar(fin: int, hasta: int | None = None) -> None:
+        nonlocal inicio, palabras, profundidad, tras_end
         if inicio is not None:
-            sentencias.append(Sentencia(script[inicio:fin], inicio, fin))
-        inicio, palabras, profundidad = None, [], 0
+            texto = script[inicio:fin if hasta is None else hasta].rstrip()
+            if texto:
+                sentencias.append(Sentencia(texto, inicio, fin))
+        inicio, palabras, profundidad, tras_end = None, [], 0, False
 
-    for ficha in _fichas(script):
-        if ficha.tipo == "signo" and ficha.valor == ";" and profundidad == 0:
-            if inicio is not None:
-                cerrar(ficha.inicio + 1)
-            continue
-        if inicio is None:
-            inicio = ficha.inicio
-        ultimo = ficha.inicio + len(ficha.valor)
-        if ficha.tipo == "palabra":
-            palabra = ficha.valor.upper()
-            if len(palabras) < 4:
-                palabras.append(palabra)
-            if _es_disparador(palabras):
-                if palabra in ("BEGIN", "CASE"):
-                    profundidad += 1
-                elif palabra == "END" and profundidad > 0:
+    while True:
+        reiniciar = None
+        for ficha in _fichas(script, desde, dolar=separador == ";", barra=barra):
+            if inicio is None and ficha.tipo == "palabra" and ficha.valor.upper() == "DELIMITER" \
+                    and not script[script.rfind("\n", 0, ficha.inicio) + 1:ficha.inicio].strip():
+                fin_linea = script.find("\n", ficha.inicio)
+                fin_linea = len(script) if fin_linea == -1 else fin_linea
+                nuevo = script[ficha.inicio + len(ficha.valor):fin_linea].split()
+                if nuevo:
+                    separador = nuevo[0]
+                    reiniciar = fin_linea
+                    break
+            if separador != ";":
+                # `END$$` llega como una sola palabra (MySQL admite `$` en los nombres).
+                pos = -1
+                if ficha.tipo == "signo" and script.startswith(separador, ficha.inicio):
+                    pos = ficha.inicio
+                elif ficha.tipo == "palabra":
+                    if separador.isalnum():
+                        pos = ficha.inicio if ficha.valor.upper() == separador.upper() else -1
+                    elif (k := ficha.valor.find(separador)) >= 0:
+                        pos = ficha.inicio + k
+                if pos >= 0:
+                    if inicio is None and pos > ficha.inicio:
+                        inicio = ficha.inicio
+                    cerrar(pos + len(separador), pos)
+                    reiniciar = pos + len(separador)
+                    break
+            elif ficha.tipo == "signo" and ficha.valor == ";":
+                if tras_end:
+                    profundidad, tras_end = profundidad - 1, False
+                if profundidad <= 0:
+                    if inicio is not None:
+                        cerrar(ficha.inicio + 1)
+                    continue
+            if inicio is None:
+                inicio = ficha.inicio
+            ultimo = ficha.inicio + len(ficha.valor)
+            if ficha.tipo == "palabra" and separador == ";":
+                palabra = ficha.valor.upper()
+                if len(palabras) < 12:
+                    palabras.append(palabra)
+                if tras_end:
+                    # END IF / END LOOP / END WHILE … cierran algo que no se contó;
+                    # END CASE cierra un CASE contado; END a secas o END etiqueta, un BEGIN.
+                    tras_end = False
+                    if palabra in ("IF", "LOOP", "WHILE", "REPEAT", "FOR"):
+                        continue
                     profundidad -= 1
+                    if palabra == "CASE":
+                        continue
+                if palabras == ["BEGIN", "NOT", "ATOMIC"]:
+                    profundidad += 1          # su BEGIN llegó antes de saber que era un bloque
+                elif _con_cuerpo(palabras):
+                    if palabra in ("BEGIN", "CASE"):
+                        profundidad += 1
+                    elif palabra == "END" and profundidad > 0:
+                        tras_end = True
+        if reiniciar is None:
+            break
+        desde = reiniciar
     if inicio is not None:
         cerrar(ultimo)
     return sentencias
 
 
-def _es_disparador(palabras: list[str]) -> bool:
-    """CREATE [TEMP|TEMPORARY] TRIGGER: su cuerpo lleva `;` que no la terminan."""
+_CON_CUERPO = {"TRIGGER", "PROCEDURE", "FUNCTION", "EVENT"}
+_ANTES_DEL_OBJETO = {"OR", "REPLACE", "TEMP", "TEMPORARY", "AGGREGATE", "IF", "NOT", "EXISTS"}
+
+
+def _con_cuerpo(palabras: list[str]) -> bool:
+    """CREATE [OR REPLACE] [DEFINER = …] TRIGGER / PROCEDURE / FUNCTION / EVENT, o
+    el bloque anónimo BEGIN NOT ATOMIC de MariaDB: su cuerpo lleva `;` que no la terminan."""
+    if palabras[:3] == ["BEGIN", "NOT", "ATOMIC"]:
+        return True
     if palabras[:1] != ["CREATE"]:
         return False
-    resto = palabras[1:]
-    if resto[:1] in (["TEMP"], ["TEMPORARY"]):
-        resto = resto[1:]
-    return resto[:1] == ["TRIGGER"]
+    usuario = 0                       # DEFINER = usuario@equipo: hasta dos palabras sueltas
+    for p in palabras[1:]:
+        if p in _CON_CUERPO:
+            return True
+        if p == "DEFINER":
+            usuario = 2
+        elif p in _ANTES_DEL_OBJETO:
+            continue
+        elif usuario > 0:
+            usuario -= 1
+        else:
+            return False
+    return False
 
 
 def sentencia_en(script: str, posicion: int) -> Sentencia | None:
@@ -204,57 +284,188 @@ def _nombre(fichas: list[_Ficha], i: int) -> tuple[str, int]:
     return (partes[-1] if partes else ""), j
 
 
-def _nivel_cero(fichas: list[_Ficha], desde: int):
+def _usuario(fichas: list[_Ficha], i: int) -> str:
+    """El usuario en `fichas[i]`: 'ana'@'localhost', `ana`, ana o "ana" → ana."""
+    if i >= len(fichas):
+        return ""
+    f = fichas[i]
+    if f.tipo == "cadena":
+        return f.valor[1:-1].replace("''", "'")
+    return sin_comillas(f.valor) if f.tipo in ("palabra", "nombre") else ""
+
+
+def _cierra(fichas: list[_Ficha], desde: int) -> int:
+    """La posición del `)` que cierra el `(` de `fichas[desde]`."""
     nivel = 0
-    for f in fichas[desde:]:
+    for k in range(desde, len(fichas)):
+        if fichas[k].tipo == "signo":
+            nivel += (fichas[k].valor == "(") - (fichas[k].valor == ")")
+            if nivel == 0:
+                return k
+    return len(fichas)
+
+
+def _pelar(fichas: list[_Ficha]) -> list[_Ficha]:
+    while len(fichas) >= 2 and fichas[0].valor == "(" and _cierra(fichas, 0) == len(fichas) - 1:
+        fichas = fichas[1:-1]
+    return fichas
+
+
+def _siempre_cierta(fichas: list[_Ficha]) -> bool:
+    """WHERE 1, WHERE TRUE, WHERE 1 = 1, WHERE 'a' = 'a', o algo de eso unido con OR:
+    un WHERE que no filtra nada."""
+    partes, actual, nivel = [], [], 0
+    for f in _pelar(fichas):
         if f.tipo == "signo":
             nivel += (f.valor == "(") - (f.valor == ")")
-        elif nivel == 0:
-            yield f
+        if nivel == 0 and f.tipo == "palabra" and f.valor.upper() == "OR":
+            partes.append(actual)
+            actual = []
+        else:
+            actual.append(f)
+    partes.append(actual)
+    for parte in map(_pelar, partes):
+        if len(parte) == 1 and (parte[0].valor.upper() == "TRUE"
+                                or (parte[0].tipo == "numero" and float(parte[0].valor) != 0)):
+            return True
+        if len(parte) == 3 and parte[1].valor == "=" and parte[0].tipo in ("numero", "cadena") \
+                and parte[0].valor == parte[2].valor:
+            return True
+    return False
+
+
+def _filtro(fichas: list[_Ficha]) -> list[_Ficha] | None:
+    """Lo que hay tras el WHERE de primer nivel (hasta ORDER, LIMIT, RETURNING o `;`), o None sin WHERE."""
+    nivel, dentro, cond = 0, False, []
+    for f in fichas[1:]:
+        palabra = f.valor.upper() if f.tipo == "palabra" else ""
+        if nivel == 0 and (palabra in ("ORDER", "LIMIT", "RETURNING") or f.valor == ";") and dentro:
+            break
+        if dentro:
+            cond.append(f)
+        elif nivel == 0 and palabra == "WHERE":
+            dentro = True
+        if f.tipo == "signo":
+            nivel += (f.valor == "(") - (f.valor == ")")
+    return cond if dentro else None
+
+
+_OBJETOS = {"TABLE": "la tabla", "VIEW": "la vista", "INDEX": "el índice", "TRIGGER": "el disparador",
+            "DATABASE": "la base", "SCHEMA": "el esquema", "USER": "el usuario", "ROLE": "el rol",
+            "PROCEDURE": "el procedimiento", "FUNCTION": "la función", "EVENT": "el evento",
+            "SEQUENCE": "la secuencia", "TYPE": "el tipo", "EXTENSION": "la extensión",
+            "MATERIALIZED": "la vista materializada"}
+_PERMISOS_DE_TODO = {"ALL", "SUPER", "GRANT", "FILE", "SHUTDOWN", "SUPERUSER"}
 
 
 def riesgo(texto: str) -> dict | None:
     """{motivo, nombre} si la sentencia merece escribir el nombre antes de ejecutarla:
-    borra o cambia TODAS las filas, o elimina un objeto o una columna."""
+    borra o cambia TODAS las filas, elimina un objeto, una columna o una clave,
+    o toca usuarios y permisos de forma que cuesta deshacer."""
     fichas = list(_fichas(texto))
     palabras = [f.valor.upper() if f.tipo == "palabra" else f.valor for f in fichas]
     if not palabras:
         return None
     verbo = palabras[0]
-    sin_where = not any(f.tipo == "palabra" and f.valor.upper() == "WHERE" for f in _nivel_cero(fichas, 1))
-    if verbo == "DELETE" and sin_where:
-        i = palabras.index("FROM") + 1 if "FROM" in palabras else 1
-        nombre, _ = _nombre(fichas, i)
-        return {"motivo": f"Borra TODAS las filas de «{nombre}».", "nombre": nombre}
-    if verbo == "UPDATE" and sin_where:
+    if verbo in ("DELETE", "UPDATE"):
+        cond = _filtro(fichas)
+        if cond is not None and not _siempre_cierta(cond):
+            return None
+        todas = "TODAS las filas" + (" (su WHERE no filtra nada)" if cond is not None else "")
+        if verbo == "DELETE":
+            i = palabras.index("FROM") + 1 if "FROM" in palabras else 1
+            nombre, _ = _nombre(fichas, i)
+            return {"motivo": f"Borra {todas} de «{nombre}».", "nombre": nombre}
         i = 1
-        while i < len(palabras) and palabras[i] in ("OR", "ROLLBACK", "ABORT", "REPLACE", "FAIL", "IGNORE"):
+        while i < len(palabras) and palabras[i] in ("OR", "ROLLBACK", "ABORT", "REPLACE", "FAIL", "IGNORE",
+                                                     "LOW_PRIORITY"):
             i += 1
         nombre, _ = _nombre(fichas, i)
-        return {"motivo": f"Cambia TODAS las filas de «{nombre}».", "nombre": nombre}
+        return {"motivo": f"Cambia {todas} de «{nombre}».", "nombre": nombre}
     if verbo == "DROP" and len(palabras) > 2:
         objeto = palabras[1]
-        i = 2
+        i = 3 if objeto == "MATERIALIZED" else 2
         if palabras[i:i + 2] == ["IF", "EXISTS"]:
             i += 2
-        nombre, _ = _nombre(fichas, i)
-        que = {"TABLE": "la tabla", "VIEW": "la vista", "INDEX": "el índice", "TRIGGER": "el disparador",
-               "DATABASE": "la base", "SCHEMA": "el esquema"}.get(objeto, objeto.lower())
+        if objeto in ("USER", "ROLE"):
+            nombre = _usuario(fichas, i)
+        else:
+            nombre, _ = _nombre(fichas, i)
+        que = _OBJETOS.get(objeto, objeto.lower())
         return {"motivo": f"Elimina {que} «{nombre}».", "nombre": nombre}
     if verbo == "TRUNCATE":
         i = 2 if palabras[1:2] == ["TABLE"] else 1
         nombre, _ = _nombre(fichas, i)
         return {"motivo": f"Vacía «{nombre}».", "nombre": nombre}
     if verbo == "ALTER" and palabras[1:2] == ["TABLE"]:
-        nombre, j = _nombre(fichas, 2)
+        i = 4 if palabras[2:4] == ["IF", "EXISTS"] else 2
+        nombre, j = _nombre(fichas, i)
         resto = palabras[j:]
         if "DROP" in resto:
             k = resto.index("DROP") + 1
-            if resto[k:k + 1] == ["COLUMN"]:
-                k += 1
-            columna, _ = _nombre(fichas, j + k)
-            return {"motivo": f"Quita la columna «{columna}» de «{nombre}».", "nombre": nombre}
+            clase = resto[k:k + 2]
+            if clase[:1] == ["PRIMARY"]:
+                return {"motivo": f"Quita la clave primaria de «{nombre}».", "nombre": nombre}
+            que, salto = {"FOREIGN": ("la clave foránea", 2), "CONSTRAINT": ("la restricción", 1),
+                          "CHECK": ("la restricción", 1), "INDEX": ("el índice", 1), "KEY": ("el índice", 1),
+                          "PARTITION": ("la partición", 1), "COLUMN": ("la columna", 1)}.get(
+                              clase[0] if clase else "", ("la columna", 0))
+            k += salto
+            if resto[k:k + 2] == ["IF", "EXISTS"]:
+                k += 2
+            objeto, _ = _nombre(fichas, j + k)
+            return {"motivo": f"Quita {que} «{objeto}» de «{nombre}».", "nombre": nombre}
+        return None
+    if verbo in ("GRANT", "REVOKE"):
+        hacia = "TO" if verbo == "GRANT" else "FROM"
+        if hacia not in palabras:
+            return None
+        k = palabras.index(hacia)
+        permisos = set(palabras[1:palabras.index("ON") if "ON" in palabras else k])
+        usuario = _usuario(fichas, k + 1)
+        if verbo == "REVOKE":
+            if "ALL" in permisos:
+                return {"motivo": f"Quita todos los permisos a «{usuario}».", "nombre": usuario}
+            return None
+        en_todo = "ON" in palabras and palabras[palabras.index("ON") + 1:palabras.index("ON") + 4] == ["*", ".", "*"]
+        if permisos & _PERMISOS_DE_TODO:
+            motivo = f"Da todos los permisos a «{usuario}»." if "ALL" in permisos \
+                else f"Da a «{usuario}» permisos de administrador."
+        elif en_todo:
+            motivo = f"Da a «{usuario}» permisos sobre todas las bases del servidor."
+        elif "OPTION" in palabras[k:]:
+            motivo = f"Deja que «{usuario}» reparta sus permisos a otros."
+        else:
+            return None
+        return {"motivo": motivo, "nombre": usuario}
+    if verbo in ("ALTER", "SET", "RENAME") and len(palabras) > 2:
+        if verbo == "SET" and palabras[1:3] == ["PASSWORD", "FOR"]:
+            usuario = _usuario(fichas, 3)
+            return {"motivo": f"Cambia la contraseña de «{usuario}».", "nombre": usuario}
+        if palabras[1] in ("USER", "ROLE"):
+            i = 4 if palabras[2:4] == ["IF", "EXISTS"] else 2
+            usuario = _usuario(fichas, i)
+            resto = set(palabras[i + 1:])
+            if verbo == "RENAME":
+                return {"motivo": f"Cambia el nombre del usuario «{usuario}».", "nombre": usuario}
+            if resto & {"IDENTIFIED", "PASSWORD"}:
+                return {"motivo": f"Cambia la contraseña de «{usuario}».", "nombre": usuario}
+            if "SUPERUSER" in resto:
+                return {"motivo": f"Convierte a «{usuario}» en superusuario.", "nombre": usuario}
+            if "LOCK" in resto:
+                return {"motivo": f"Bloquea la cuenta «{usuario}».", "nombre": usuario}
     return None
+
+
+_CLAVE = re.compile(r"(IDENTIFIED\s+(?:WITH\s+\S+\s+)?(?:BY|AS)\s+(?:PASSWORD\s+)?"
+                    r"|(?:^|;)\s*SET\s+PASSWORD[^=;]*=\s*(?:PASSWORD\s*\(\s*)?|PASSWORD\s*\(?\s*)'(?:[^'\\]|\\.|'')*'",
+                    re.I | re.M)
+
+
+def ocultar_claves(texto: str) -> str:
+    """Las contraseñas de CREATE USER, ALTER USER/ROLE y SET PASSWORD, cambiadas por •••:
+    lo que se apunta (historial, bitácora) no puede guardarlas."""
+    return _CLAVE.sub(lambda m: m.group(1) + "'•••'", texto)
 
 
 # ── nombres y valores ───────────────────────────────────────────────────────

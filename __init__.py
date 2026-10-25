@@ -1,3 +1,3 @@
 """chimera — el mapa que un proyecto se dibuja a sí mismo."""
 
-__version__ = "1.23.0"
+__version__ = "1.24.0"

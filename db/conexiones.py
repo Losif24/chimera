@@ -22,7 +22,9 @@ MOTORES = {"postgres": {"nombre": "PostgreSQL", "puerto": 5432},
            "mysql": {"nombre": "MySQL", "puerto": 3306}}
 CIFRADO = ("preferir", "exigir", "no")
 _CAMPOS = ("id", "nombre", "motor", "host", "puerto", "base", "usuario", "ssl", "produccion", "sin_clave",
-           "arrancar_local")
+           "arrancar_local", "limite")
+#: Segundos que puede durar una sentencia antes de que el servidor la corte (0: sin límite).
+LIMITES = (0, 30, 60, 300, 900, 3600)
 
 
 def _archivo() -> Path:
@@ -115,6 +117,7 @@ def guardar(datos: dict, clave: str | None = None, recordar: bool = False) -> di
         "ssl": datos.get("ssl") if datos.get("ssl") in CIFRADO else "preferir",
         "produccion": bool(datos.get("produccion")),
         "sin_clave": bool(datos.get("sin_clave")),
+        "limite": max(0, min(int(datos.get("limite") or 0), 86400)),
         # Lo decide la ventanita de «no está en marcha» (ver `servidores_locales.py`), no el formulario.
         "arrancar_local": bool(datos.get("arrancar_local", anterior.get("arrancar_local", False))),
     }
