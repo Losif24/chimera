@@ -32,6 +32,7 @@ _WS_THICKFRAME = 0x00040000
 _WS_MINIMIZEBOX = 0x00020000
 _WS_MAXIMIZEBOX = 0x00010000
 _SWP_FLAGS = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020   # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+_SW_RESTORE = 9
 _SM_CXSIZEFRAME, _SM_CYSIZEFRAME, _SM_CXPADDEDBORDER = 32, 33, 92
 
 
@@ -109,6 +110,25 @@ class VentanaNativa(QObject):
               estilo | _WS_CAPTION | _WS_SYSMENU | _WS_THICKFRAME | _WS_MINIMIZEBOX | _WS_MAXIMIZEBOX)
         # Que Windows relea el marco ya con el área de cliente entera.
         user32.SetWindowPos(wintypes.HWND(hwnd), None, 0, 0, 0, 0, _SWP_FLAGS)
+
+    @Slot(QObject, int, int, int, int)
+    def geometria(self, ventana, x: int, y: int, ancho: int, alto: int) -> None:
+        """Posición y tamaño de UNA vez. Desde QML eran cuatro cambios (x, y, ancho y alto), y
+        con cada ancho y cada alto la ventana entera se volvía a maquetar. En todas partes."""
+        if ventana is not None:
+            ventana.setGeometry(x, y, ancho, alto)
+
+    @Slot(QObject, result=bool)
+    def desminimizar(self, ventana) -> bool:
+        """Sacarla de la barra de tareas como estaba: maximizada por Windows (Win+↑, acoplada
+        arriba) vuelve maximizada; `showNormal()` la dejaba en su tamaño normal."""
+        if not _WINDOWS or ventana is None:
+            return False
+        hwnd = int(ventana.winId())
+        if not hwnd:
+            return False
+        ctypes.windll.user32.ShowWindow(wintypes.HWND(hwnd), _SW_RESTORE)
+        return True
 
 
 _UNICA: list[VentanaNativa] = []

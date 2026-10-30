@@ -110,8 +110,10 @@ ApplicationWindow {
         if (rol === "code") folderDialog.open();
         else if (rol === "db") baseDialog.open();
         else if (rol === "r") scriptDialog.open();
-        else win.openApp("analysis", { cmd: "addProject" });
+        else proyectoDialog.open();
     }
+    //: «Añadir proyecto…» lo indexa el launcher (`app.addProject`), sin abrir ANÁLISIS.
+    readonly property bool indexando: app.indexando !== ""
 
     //: Las tarjetas de «Continuar» de cada app.
     function tarjetasDe(rol) {
@@ -1050,7 +1052,9 @@ ApplicationWindow {
                                         onClicked: win.openApp(win.selectedApp)
                                     }
                                     ActionButton {
-                                        label: win.current.secondary
+                                        readonly property bool indexa: win.selectedApp === "analysis" && win.indexando
+                                        label: indexa ? "Indexando…" : win.current.secondary
+                                        busy: indexa
                                         onClicked: win.accionSecundaria(win.selectedApp)
                                     }
                                     // La carga: el sello de la app gira mientras arranca.
@@ -1259,7 +1263,7 @@ ApplicationWindow {
                                 Text { text: win.projectList.length + (win.projectList.length === 1 ? " proyecto indexado" : " proyectos indexados"); color: "#9A9080"; font.family: theme.ui; font.pixelSize: 11 }
                             }
                             Item { Layout.fillWidth: true }
-                            ActionButton { label: "Añadir proyecto…"; compact: true; tone: win.apps.analysis.accent; onClicked: win.openApp("analysis", { cmd: "addProject" }) }
+                            ActionButton { label: win.indexando ? "Indexando…" : "Añadir proyecto…"; compact: true; busy: win.indexando; tone: win.apps.analysis.accent; onClicked: proyectoDialog.open() }
                         }
                         // Filas por páginas, sin barra de desplazamiento: las que caben
                         // en el alto de la ventana y sólo ésas existen (con cientos de
@@ -2229,6 +2233,11 @@ ApplicationWindow {
         id: folderDialog
         title: "Abrir carpeta en CODE"
         onAccepted: win.openApp("code", { cmd: "openFolder", folder: app.localPath(selectedFolder.toString()) })
+    }
+    FolderDialog {
+        id: proyectoDialog
+        title: "Añadir un proyecto a la biblioteca"
+        onAccepted: app.addProject(selectedFolder.toString())
     }
 
     FileDialog {

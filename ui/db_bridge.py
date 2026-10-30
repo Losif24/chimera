@@ -880,13 +880,23 @@ class DbBridge(QObject):
     # ── el editor SQL ───────────────────────────────────────────────────────
     @Slot(str, result="QVariantList")
     def analizar(self, texto: str) -> list:
-        """Las sentencias del texto: dónde están, qué hacen y si hay que confirmarlas."""
+        return self.analizarEn("", texto)
+
+    @Slot(str, str, result="QVariantList")
+    def analizarEn(self, ruta: str, texto: str) -> list:
+        """Las sentencias del texto: dónde están, qué hacen y si hay que confirmarlas.
+        En MySQL la barra invertida escapa dentro de las cadenas: un `;` tras `\\'` no corta."""
         return [{"texto": s.texto, "inicio": s.inicio, "fin": s.fin, "clase": dbsql.clasificar(s.texto),
-                 "riesgo": dbsql.riesgo(s.texto) or {}} for s in dbsql.dividir(texto)]
+                 "riesgo": dbsql.riesgo(s.texto) or {}}
+                for s in dbsql.dividir(texto, barra=ruta.startswith("mysql://"))]
 
     @Slot(str, int, result="QVariantMap")
     def sentenciaEn(self, texto: str, posicion: int) -> dict:
-        s = dbsql.sentencia_en(texto, posicion)
+        return self.sentenciaEnDe("", texto, posicion)
+
+    @Slot(str, str, int, result="QVariantMap")
+    def sentenciaEnDe(self, ruta: str, texto: str, posicion: int) -> dict:
+        s = dbsql.sentencia_en(texto, posicion, barra=ruta.startswith("mysql://"))
         if s is None:
             return {}
         return {"texto": s.texto, "inicio": s.inicio, "fin": s.fin, "clase": dbsql.clasificar(s.texto),

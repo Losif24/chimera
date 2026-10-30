@@ -73,12 +73,12 @@ Item {
 
     // ── ejecutar ────────────────────────────────────────────────────────────
     function ejecutarActual() {
-        var s = app.sentenciaEn(editor.text, editor.cursorPosition);
+        var s = app.sentenciaEnDe(consulta.ruta, editor.text, editor.cursorPosition);
         if (!s.texto) { consulta.aviso("No hay ninguna sentencia que ejecutar."); return; }
         consulta._conConfirmacion([s]);
     }
     function ejecutarTodo() {
-        var lista = app.analizar(editor.text);
+        var lista = app.analizarEn(consulta.ruta, editor.text);
         if (lista.length === 0) { consulta.aviso("No hay ninguna sentencia que ejecutar."); return; }
         consulta._conConfirmacion(lista);
     }
@@ -87,7 +87,7 @@ Item {
     }
     //: Sólo las sentencias de un tramo (lo elegido en CODE), con sus posiciones en el texto entero.
     function ejecutarRango(desde, hasta) {
-        var lista = app.analizar(editor.text.substring(desde, hasta));
+        var lista = app.analizarEn(consulta.ruta, editor.text.substring(desde, hasta));
         if (lista.length === 0) { consulta.aviso("No hay ninguna sentencia que ejecutar."); return; }
         for (var i = 0; i < lista.length; i++) {
             lista[i].inicio += desde;
@@ -142,7 +142,7 @@ Item {
     //: El plan de la sentencia del cursor; `medir` la ejecuta de verdad y la deshace.
     function verPlan(medir) {
         if (consulta.planCargando) return;
-        var s = app.sentenciaEn(editor.text, editor.cursorPosition);
+        var s = app.sentenciaEnDe(consulta.ruta, editor.text, editor.cursorPosition);
         if (!s.texto) { consulta.aviso("No hay ninguna sentencia que analizar."); return; }
         consulta.planCargando = true;
         consulta.plan = ({ sql: s.texto });
@@ -637,7 +637,7 @@ Item {
                 id: actualTimer
                 interval: 120
                 onTriggered: {
-                    consulta._actual = app.sentenciaEn(editor.text, editor.cursorPosition);
+                    consulta._actual = app.sentenciaEnDe(consulta.ruta, editor.text, editor.cursorPosition);
                     consulta._firma = editor.activeFocus ? app.firma(consulta.ruta, editor.text, editor.cursorPosition) : ({});
                 }
             }

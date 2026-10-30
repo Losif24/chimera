@@ -246,5 +246,8 @@
   ],
   "1.24.0": [
     "Improvements in Chimera DB"
+  ],
+  "1.24.1": [
+    "Improvements Chimera Code Multiple windows"
   ]
 }

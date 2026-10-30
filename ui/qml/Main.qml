@@ -324,6 +324,10 @@ ApplicationWindow {
             window._present();
             projectBar.openAddProjectDialog();
             break;
+        case "proyectoNuevo":
+            // Lo indexó el launcher: sólo sale en la lista, sin enseñar esta ventana.
+            app.projects.recargar();
+            break;
         case "quit":
             Qt.quit();
             break;

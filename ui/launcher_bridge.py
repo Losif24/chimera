@@ -26,7 +26,7 @@ from ..db import recientes as db_recientes
 from ..r import recientes as r_recientes
 from . import archivos_proyecto as archivos
 from . import inicio_windows, ipc, logs, reservas
-from .bridge import _lang_icon_url, _load_launcher_prefs, _local_path, _save_launcher_prefs
+from .bridge import _IndexWorker, _lang_icon_url, _load_launcher_prefs, _local_path, _save_launcher_prefs
 
 #: Las apps que abre el launcher, en el orden de sus pestañas (ver `apps.py`).
 APPS = VENTANAS
@@ -71,10 +71,14 @@ class LauncherBridge(QObject):
     notice = Signal(str)
     #: Una carpeta de un proyecto cambió por algo que terminó en segundo plano.
     carpetaCambiada = Signal(str)
+    indexandoChanged = Signal()
 
     def __init__(self, hub: ipc.Hub, parent=None):
         super().__init__(parent)
         self._hub = hub
+        #: La carpeta que «Añadir proyecto…» está indexando ("" si ninguna) y su trabajo.
+        self._indexando = ""
+        self._trabajo: _IndexWorker | None = None
         self._running = {role: False for role in APPS}
         self._launching: dict[str, float] = {}
         #: Proyectos sin carpeta ya buscados en esta sesión (nombre, ruta): una vez cada uno.
@@ -429,6 +433,53 @@ class LauncherBridge(QObject):
                 self.notice.emit(f"No se pudo terminar: {error}")
             self.carpetaCambiada.emit(raiz)
         threading.Thread(target=correr, daemon=True).start()
+
+    # ── añadir un proyecto ──────────────────────────────────────────────────
+    indexando = Property(str, lambda self: self._indexando, notify=indexandoChanged)
+
+    @Slot(str)
+    def addProject(self, carpeta: str) -> None:
+        """«Añadir proyecto…»: se indexa aquí, en otro hilo, sin abrir ANÁLISIS (antes se le
+        pedía a él y se enseñaba). Al acabar, las apps abiertas lo ven en su lista."""
+        ruta = _local_path(carpeta)
+        if ruta is None or not ruta.is_dir():
+            self.notice.emit("Esa carpeta no existe.")
+            return
+        if self._indexando:
+            return
+        hallado = registry.project_for_path(ruta)
+        if hallado is not None and not hallado[1]:
+            self.notice.emit(f"«{hallado[0].name}» ya está en la biblioteca.")
+            return
+        self._indexando = ruta.name or str(ruta)
+        self.indexandoChanged.emit()
+        self.notice.emit(f"Indexando {ruta} …")
+        trabajo = _IndexWorker(ruta, None)
+        trabajo.finished.connect(self._indexado)
+        trabajo.failed.connect(self._indexado_mal)
+        self._trabajo = trabajo
+        # Un hilo de Python, como `_en_segundo_plano`: si el launcher se cierra a medias, no
+        # queda un QThread vivo que tumbe el proceso al salir.
+        threading.Thread(target=trabajo.run, daemon=True).start()
+
+    @Slot(str, object)
+    def _indexado(self, nombre: str, informe) -> None:
+        self._acabar_indexado()
+        self.libraryChanged.emit()
+        self._avisar_apps({"cmd": "proyectoNuevo", "name": nombre}, roles=("code", "analysis"))
+        n_archivos, n_lineas = (f"{n:,}".replace(",", ".") for n in (informe.files, informe.lines))
+        self.notice.emit(f"«{nombre}» está en la biblioteca: {n_archivos} archivos, {n_lineas} líneas.")
+
+    @Slot(str)
+    def _indexado_mal(self, error: str) -> None:
+        self._acabar_indexado()
+        self.notice.emit(f"No se pudo indexar: {error}")
+
+    def _acabar_indexado(self) -> None:
+        # `_trabajo` se queda hasta el próximo: soltado aquí, su hilo podía ser el último en
+        # tenerlo y Qt lo borraría desde ese hilo, que no es el suyo.
+        self._indexando = ""
+        self.indexandoChanged.emit()
 
     # ── gestionar proyectos ─────────────────────────────────────────────────
     @Slot(str, str, bool, result="QVariantMap")

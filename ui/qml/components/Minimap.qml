@@ -50,6 +50,9 @@ Item {
 
     signal jumpToLine(real line)
 
+    //: Lo más ancho que se pone (`EditorPane` lo estira con la ventana hasta aquí).
+    readonly property int anchoMaximo: 104
+
     readonly property int _lineCount: mini.totalLines > 0
         ? mini.totalLines
         : (mini.sourceText.match(/\n/g) || []).length + 1
@@ -66,7 +69,9 @@ Item {
         id: mText
         x: 3
         y: 2
-        width: mini.width - 6
+        // Fijo, el del minimapa más ancho (lo de más se recorta): siguiendo al minimapa, que se
+        // estira con la ventana, el texto se re-maquetaba entero al maximizar y al redimensionar.
+        width: mini.anchoMaximo - 6
         readOnly: true
         textFormat: TextEdit.PlainText
         wrapMode: TextEdit.NoWrap

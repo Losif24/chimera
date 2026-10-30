@@ -91,6 +91,10 @@ CodeEditor {
         case "proyectoMovido":
             codeEditor.proyectoMovido(m);
             break;
+        // Añadido desde el launcher: sale ya en «Cambiar de proyecto».
+        case "proyectoNuevo":
+            app.projects.recargar();
+            break;
         case "quit":
             codeEditor.close();
             break;
@@ -101,6 +105,7 @@ CodeEditor {
         target: ipc
         function onMessageReceived(message) { codeEditor.handleMessage(message); }
         function onActivarPedido(message) { codeEditor.activar(message); }
+        function onSesionLibre(clave) { codeEditor.tomarSesion(clave); }
     }
 
     // Abierto sin launcher: avisar una vez de que hay versión nueva.

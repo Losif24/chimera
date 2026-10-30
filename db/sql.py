@@ -206,10 +206,10 @@ def _con_cuerpo(palabras: list[str]) -> bool:
     return False
 
 
-def sentencia_en(script: str, posicion: int) -> Sentencia | None:
+def sentencia_en(script: str, posicion: int, barra: bool = False) -> Sentencia | None:
     """La sentencia bajo el cursor: la que lo contiene; entre dos, la de antes
     si el cursor sigue en su última línea y si no la siguiente."""
-    sentencias = dividir(script)
+    sentencias = dividir(script, barra=barra)
     if not sentencias:
         return None
     anterior = None

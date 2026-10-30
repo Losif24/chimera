@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from PySide6.QtCore import QUrl
+
 from ..core.store import registry
 
 #: Sesiones recordadas (se olvidan las más viejas) y pestañas por sesión.
@@ -30,6 +32,34 @@ def _normalizar(clave: str) -> str:
     if clave.startswith("folder:"):
         return "folder:" + os.path.normcase(os.path.abspath(clave[7:])).replace("\\", "/")
     return clave
+
+
+def misma(a: str, b: str) -> bool:
+    """Dos claves que son la misma sesión (una carpeta, escrita de cualquier forma)."""
+    return bool(a) and bool(b) and _normalizar(a) == _normalizar(b)
+
+
+def clave_de_encargo(mensaje: dict) -> str:
+    """La sesión que pide un encargo de otra app; "" si no pide ninguna (`focus`, un archivo
+    sin proyecto). La raíz de un proyecto es ESE proyecto, como en `CodeEditor.openStandalone`."""
+    cmd = mensaje.get("cmd")
+    if cmd == "openProject":
+        nombre = str(mensaje.get("name") or "")
+    elif cmd == "openFile":
+        nombre = str(mensaje.get("project") or "")
+    elif cmd == "openFolder":
+        carpeta = str(mensaje.get("folder") or "")
+        if carpeta.startswith("file:"):
+            carpeta = QUrl(carpeta).toLocalFile()
+        if not carpeta:
+            return ""
+        hallado = registry.project_for_path(Path(carpeta))
+        if hallado is None or hallado[1]:
+            return _normalizar("folder:" + carpeta)
+        nombre = hallado[0].name
+    else:
+        return ""
+    return "project:" + nombre if nombre else ""
 
 
 def _todas() -> dict:

@@ -27,7 +27,7 @@ from PySide6.QtQuick import QQuickWindow
 from .. import __version__
 from ..apps import APPS, POR_ROL, VENTANAS
 from ..render.theme import THEME, tema_code
-from . import ipc, logs, reservas
+from . import ipc, logs, reservas, sesion_code
 from .bridge import ESCALA_ARRANQUE, Bridge, _load_launcher_prefs, escala_guardada, para_qml
 from .iconprovider import PROVIDER_ID, IconProvider
 from .pantallas import pantallas
@@ -139,6 +139,8 @@ class CanalVentana(QObject):
     messageReceived = Signal("QVariantMap")
     #: Una ventana preparada de antemano (oculta) pasa a usarse con esto.
     activarPedido = Signal("QVariantMap")
+    #: La ventana dueña de esa sesión la dejó: ésta (en el mismo proyecto) pasa a guardarla.
+    sesionLibre = Signal(str)
 
     def __init__(self, anfitrion: "AnfitrionCode", inicial: dict | None):
         super().__init__(anfitrion)
@@ -177,16 +179,26 @@ class CanalVentana(QObject):
     @Slot(str, result=bool)
     def sesionEnOtra(self, clave: str) -> bool:
         """Si otra ventana de CODE ya está en ese proyecto o carpeta: las pestañas son suyas, y
-        reabrirlas aquí daría dos documentos del mismo archivo pisándose al guardar."""
+        reabrirlas aquí daría dos documentos del mismo archivo pisándose al guardar. Cuenta sólo
+        la dueña: las demás del mismo proyecto no guardan nada."""
         for otra in self._anfitrion.ventanas:
-            if otra is self.ventana or otra.root is None:
-                continue
-            try:
-                if otra.root.isVisible() and otra.root.property("claveSesion") == clave:
-                    return True
-            except RuntimeError:                 # cerrándose: Qt ya la borró
-                continue
+            if otra is not self.ventana and _visible(otra) and _propiedad(otra, "sesionPropia") \
+                    and sesion_code.misma(_propiedad(otra, "claveSesion"), clave):
+                return True
         return False
+
+    @Slot(result="QVariantMap")
+    def cercaDe(self) -> dict:
+        """El centro de la última ventana de CODE usada ({} si no hay): ahí sale una nueva."""
+        for otra in reversed(self._anfitrion._orden):
+            if otra is not self.ventana and _visible(otra):
+                return {"x": otra.root.x() + otra.root.width() // 2, "y": otra.root.y() + otra.root.height() // 2}
+        return {}
+
+    @Slot(str)
+    def sesionSoltada(self, clave: str) -> None:
+        """Esta ventana dejó de guardar esa sesión (cambió de proyecto o cerró la carpeta)."""
+        QTimer.singleShot(0, lambda v=self.ventana: self._anfitrion.ofrecer_sesion(clave, v))
 
     @Slot()
     def cerrarTodas(self) -> None:
@@ -277,9 +289,9 @@ class AnfitrionCode(QObject):
 
     def atender(self, mensaje: dict) -> None:
         cmd = mensaje.get("cmd")
-        if cmd in ("rutaMovida", "proyectoMovido"):
-            # Un aviso de otra app (renombrados): no abre ni despierta nada, sólo
-            # lo oyen las ventanas que ya hay.
+        if cmd in ("rutaMovida", "proyectoMovido", "proyectoNuevo"):
+            # Un aviso de otra app (renombrados, un proyecto añadido): no abre ni despierta
+            # nada, sólo lo oyen las ventanas que ya hay.
             for ventana in list(self.ventanas):
                 ventana.canal.messageReceived.emit(mensaje)
             return
@@ -287,14 +299,31 @@ class AnfitrionCode(QObject):
             self._despertar(mensaje)
             return
         if cmd == "quit":
-            for ventana in list(self.ventanas):
+            # De la menos usada a la última: la que se cierra al final es la que se recuerda.
+            for ventana in list(self._orden):
                 ventana.canal.messageReceived.emit(mensaje)
             return
-        destino = None if cmd in ("soloArchivo", "newWindow") else self._principal()
+        destino = self._destino(mensaje)
         if destino is not None:
             destino.canal.messageReceived.emit(mensaje)
         else:
             self.abrir(mensaje)
+
+    def _destino(self, mensaje: dict) -> Ventana | None:
+        """A qué ventana va un encargo (None: a una nueva). Lo que ya está abierto en una, a
+        ésa; otro proyecto o carpeta, a la principal sólo si está vacía: si no, ventana nueva y
+        la de antes sigue con lo suyo (como `code carpeta` en VS Code)."""
+        if mensaje.get("cmd") in ("soloArchivo", "newWindow"):
+            return None
+        principal = self._principal()
+        clave = sesion_code.clave_de_encargo(mensaje)
+        if not clave or principal is None:
+            return principal
+        for ventana in reversed(self._orden):
+            if not ventana.aparte and ventana is not self._preparada and _visible(ventana) \
+                    and sesion_code.misma(_propiedad(ventana, "claveVentana"), clave):
+                return ventana
+        return None if _propiedad(principal, "ocupada") else principal
 
     def abrir(self, mensaje: dict) -> Ventana | None:
         preparada, self._preparada = self._preparada, None
@@ -338,6 +367,8 @@ class AnfitrionCode(QObject):
             self._vigia.stop()
         for ventana in self.ventanas:
             ventana.hub = principal
+            # Lo añadido en la biblioteca mientras dormía (a la reserva no le llegan avisos).
+            ventana.bridge.projects.recargar()
         self.atender(mensaje)
 
     def _vigilar_desde_ya(self) -> None:
@@ -367,13 +398,29 @@ class AnfitrionCode(QObject):
         self.ventanas.remove(ventana)
         if ventana in self._orden:
             self._orden.remove(ventana)
+        clave = _propiedad(ventana, "claveSesion") if _propiedad(ventana, "sesionPropia") else ""
         sesion = ventana.bridge.session
         _desmontar_ventana(ventana)
         # La sesión, cuando la ventana ya no exista y no quede un enlace leyéndola.
         QTimer.singleShot(500, sesion.close)
+        if clave:
+            self.ofrecer_sesion(clave)
         if not any(v.root is not None and v.root.isVisible() for v in self.ventanas) \
                 and not self._quedarse_caliente():
             QCoreApplication.quit()
+
+    def ofrecer_sesion(self, clave: str, excepto: Ventana | None = None) -> None:
+        """La dueña de una sesión la dejó: la toma la última usada de las que siguen en ese
+        proyecto, y desde ahí guarda ella. Así lo que queda es lo de la última en cerrarse."""
+        if any(v is not excepto and _visible(v) and _propiedad(v, "sesionPropia")
+               and sesion_code.misma(_propiedad(v, "claveSesion"), clave) for v in self.ventanas):
+            return                                     # ya la tomó otra entretanto
+        for ventana in reversed(self._orden):
+            suya = _propiedad(ventana, "claveSesion")
+            if ventana is not excepto and _visible(ventana) and not _propiedad(ventana, "sesionPropia") \
+                    and sesion_code.misma(suya, clave):
+                ventana.canal.sesionLibre.emit(suya)
+                return
 
     def _quedarse_caliente(self) -> bool:
         """Cerrada la última ventana, el proceso no se va: pasa a reserva oculta con el último
@@ -431,6 +478,21 @@ def _vueltas_de_eventos(veces: int = 5) -> None:
     for _ in range(veces):
         QCoreApplication.processEvents()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def _propiedad(ventana: Ventana, nombre: str):
+    """Una propiedad de la raíz de QML de una ventana de CODE; None si ya no existe."""
+    try:
+        return ventana.root.property(nombre) if ventana.root is not None else None
+    except RuntimeError:                         # cerrándose: Qt ya la borró
+        return None
+
+
+def _visible(ventana: Ventana) -> bool:
+    try:
+        return ventana.root is not None and ventana.root.isVisible()
+    except RuntimeError:
+        return False
 
 
 def _desmontar_ventana(ventana: Ventana) -> None:
@@ -495,7 +557,8 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
         en_reserva = hub is not None and hub.enReserva
         bridge.set_auto_reindex(role == "analysis" and not en_reserva)
         if role == "analysis" and en_reserva:
-            hub.despertada.connect(lambda: bridge.set_auto_reindex(True))
+            # Y la biblioteca al día: lo añadido mientras dormía no le llegó (ver `proyectoNuevo`).
+            hub.despertada.connect(lambda: (bridge.set_auto_reindex(True), bridge.projects.recargar()))
         opened = bridge.start(project_name)
         bridge.attach_context(context)
     _contexto_comun(context, role, updater)

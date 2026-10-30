@@ -32,10 +32,12 @@ VentanaSinMarco {
     // si ya está a la vista, se respeta el tamaño que le haya dado el usuario.
     function _present() {
         if (!root.visible) {
-            root._maximize();
+            // Una ventana más sale en la pantalla de la última usada, no siempre en la principal.
+            root._maximize(typeof ipc.cercaDe === "function" ? ipc.cercaDe() : null);
             root.show();
         } else if (root.visibility === Window.Minimized) {
-            root.showNormal();
+            // Como estaba: maximizada por Windows (Win+↑) vuelve maximizada, no a su tamaño normal.
+            if (!ventanaNativa.desminimizar(root)) root.showNormal();
         }
         // Sin pantalla (pruebas, capturas) Qt no sabe traer al frente y lo avisa.
         if (Qt.platform.pluginName !== "offscreen") root.raise();
@@ -591,20 +593,15 @@ VentanaSinMarco {
                          && g.x < area.x + area.width - 60 && g.y < area.y + area.height - 40;
             root._maximized = false;
             if (root.visibility === Window.Maximized) root.showNormal();
-            root.width = w;
-            root.height = h;
-            root.x = dentro ? g.x : area.x + area.width - w - 24;
-            root.y = dentro ? g.y : area.y + area.height - h - 24;
+            root._ponerGeometria(dentro ? g.x : area.x + area.width - w - 24,
+                                 dentro ? g.y : area.y + area.height - h - 24, w, h);
         } else {
             app.setUiPref("code.mini", JSON.stringify({x: root.x, y: root.y, w: root.width, h: root.height}));
             var a = root._antesDeMini;
             root.modoMini = false;
             if (a) {
                 root._reponerPaneles(a.paneles);
-                root.width = a.w;
-                root.height = a.h;
-                root.x = a.x;
-                root.y = a.y;
+                root._ponerGeometria(a.x, a.y, a.w, a.h);
                 if (a.maximizada) {
                     root._maximize();
                     root._normalGeometry = a.normal;
@@ -1857,6 +1854,12 @@ VentanaSinMarco {
     property string claveSesion: ""
     //: Otra ventana de CODE ya tenía abierto este proyecto: sus pestañas son de ella.
     property bool _sesionAjena: false
+    //: Ésta guarda la sesión de su proyecto; las demás ventanas en él, no (ver `ipc.sesionEnOtra`).
+    readonly property bool sesionPropia: root.claveSesion !== "" && !root._sesionAjena
+    //: Lo que enseña y si tiene algo dentro: `AnfitrionCode._destino` manda ahí lo que ya está
+    //: abierto, y otro proyecto pedido desde fuera, a una ventana nueva si ésta está ocupada.
+    readonly property string claveVentana: root._claveActual
+    readonly property bool ocupada: !root._nothingOpen || openTabsModel.count > 0
     //: Hasta el primer encargo no: la ventana de reserva nace oculta y sin saber a qué va.
     property bool _sesionIniciada: false
     property bool _restaurando: false
@@ -1883,12 +1886,22 @@ VentanaSinMarco {
         root._sesionIniciada = true;
         var clave = root._claveActual;
         if (clave === root.claveSesion) return;
+        var soltada = root.sesionPropia ? root.claveSesion : "";
         if (root.claveSesion) root._guardarSesion();       // la de antes, con sus pestañas
         root.claveSesion = clave;
         root._sesionAjena = clave !== "" && ipc.sesionEnOtra(clave);
+        if (soltada) ipc.sesionSoltada(soltada);           // otra ventana en ella pasa a guardarla
         if (clave === "" || root._sesionAjena) return;
         var sesion = app.sesionCode(clave);
         if (sesion.pestanas && sesion.pestanas.length > 0) root._restaurar(sesion);
+        root._sesionCambio();
+    }
+
+    //: La dueña de esta sesión se cerró o se fue a otra (`ipc.sesionLibre`): desde ahora la
+    //: guarda ésta, con SUS pestañas. Lo que queda es lo de la última ventana en cerrarse.
+    function tomarSesion(clave) {
+        if (clave !== root.claveSesion || !root._sesionAjena) return;
+        root._sesionAjena = false;
         root._sesionCambio();
     }
 
@@ -2669,7 +2682,9 @@ VentanaSinMarco {
     function _doCloseFolder() {
         // Antes de cerrar sus pestañas: al volver a abrir la carpeta, vuelven.
         root._guardarSesion();
+        var soltada = root.sesionPropia ? root.claveSesion : "";
         root.claveSesion = "";
+        if (soltada) ipc.sesionSoltada(soltada);
         while (openTabsModel.count > 0) root._doCloseTab(openTabsModel.count - 1);
         root.standalone = true;
         root.standaloneRoot = "";
@@ -2741,6 +2756,8 @@ VentanaSinMarco {
             confirmDialog.open();
             return;
         }
+        // Si la dueña ya no está (y no le pasó el relevo), la guarda ésta: es la última en ella.
+        if (root._sesionAjena && !ipc.sesionEnOtra(root.claveSesion)) root._sesionAjena = false;
         root._guardarSesion();
         // `close()` sólo OCULTA esta ventana —es un `Item` fijo de
         // Main.qml, no algo creado con `Qt.createComponent`— así que
@@ -2755,6 +2772,9 @@ VentanaSinMarco {
         root.terminalOpen = false;
         root.closed();
         if (root._quitAfterClose) ipc.cerrarTodas();
+        // Lo que abre CODE la próxima vez (y su reserva) es lo de la última ventana en cerrarse;
+        // con «Salir», ésta: las demás se acaban de cerrar en la línea de arriba.
+        root._rememberSession();
     }
 
     //: La terminal, creada ahora si aún no lo estaba (ver `terminalCarga`).
@@ -5276,10 +5296,28 @@ VentanaSinMarco {
                                     }
                                     active: _vista
                                     x: root.dividido && grupoPestana === 1 ? editorStack.anchoIzquierda + 5 : 0
-                                    width: !root.dividido ? editorStack.width
+                                    readonly property real _anchoSitio: !root.dividido ? editorStack.width
                                            : grupoPestana === 1 ? editorStack.width - editorStack.anchoIzquierda - 5
                                            : editorStack.anchoIzquierda
-                                    height: editorStack.height
+                                    //: Oculta y con su editor ya hecho, se queda con el tamaño que tenía: al maximizar
+                                    //: o redimensionar sólo se re-maqueta la que se ve (cada pestaña abierta rehacía su
+                                    //: editor y su minimapa). Al volver a verse toma el de ahora; sin editor, el vivo.
+                                    property real _anchoQuieto: 0
+                                    property real _altoQuieto: 0
+                                    Binding {
+                                        target: cargaPestana; property: "_anchoQuieto"
+                                        value: cargaPestana._anchoSitio
+                                        when: cargaPestana.visible || cargaPestana.item === null
+                                        restoreMode: Binding.RestoreNone
+                                    }
+                                    Binding {
+                                        target: cargaPestana; property: "_altoQuieto"
+                                        value: editorStack.height
+                                        when: cargaPestana.visible || cargaPestana.item === null
+                                        restoreMode: Binding.RestoreNone
+                                    }
+                                    width: _anchoQuieto
+                                    height: _altoQuieto
                                     visible: _aLaVista && _asentado
                                     sourceComponent: EditorPane {
                                         // Escribir en la otra mitad le da el foco (y con él, guardar, buscar…).

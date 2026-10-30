@@ -19,6 +19,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QUrl                             # noqa: E402
 from PySide6.QtGui import QGuiApplication, QTextDocument   # noqa: E402
 
 _app = QGuiApplication.instance() or QGuiApplication([])
@@ -164,6 +165,36 @@ class SesionDeCode(_Temporal):
             self.assertEqual(bridge.Bridge.recentCodeSessions(None), [])
             bridge.Bridge.setLastCodeSession(None, "project", "Cartas")
             self.assertEqual([r["value"] for r in bridge.Bridge.recentCodeSessions(None)], ["Cartas"])
+
+
+class EncargoAVentana(unittest.TestCase):
+    """A qué sesión va lo que piden las otras apps (ver `AnfitrionCode._destino`): con eso
+    CODE manda lo ya abierto a su ventana y lo demás a una nueva. El registro, simulado."""
+
+    def _clave(self, mensaje, hallado=None):
+        with mock.patch.object(registry, "project_for_path", return_value=hallado):
+            return bridge.sesion_code.clave_de_encargo(mensaje)
+
+    def test_proyecto_archivo_y_lo_que_no_pide_nada(self):
+        self.assertEqual(self._clave({"cmd": "openProject", "name": "tienda"}), "project:tienda")
+        self.assertEqual(self._clave({"cmd": "openFile", "project": "tienda", "path": "a.py"}), "project:tienda")
+        self.assertEqual(self._clave({"cmd": "openFile", "path": "C:/x/a.py"}), "")
+        self.assertEqual(self._clave({"cmd": "focus"}), "")
+        self.assertEqual(self._clave({"cmd": "soloArchivo", "path": "C:/x/a.py"}), "")
+
+    def test_carpeta_la_raiz_de_un_proyecto_es_el_proyecto(self):
+        tienda = SimpleNamespace(name="tienda")
+        self.assertEqual(self._clave({"cmd": "openFolder", "folder": "C:/x/tienda"}, (tienda, "")), "project:tienda")
+        dentro = self._clave({"cmd": "openFolder", "folder": "C:/x/tienda/sql"}, (tienda, "sql"))
+        self.assertTrue(bridge.sesion_code.misma(dentro, "folder:C:\\X\\Tienda\\SQL"), dentro)
+        url = QUrl.fromLocalFile("C:/Otra carpeta").toString()
+        self.assertTrue(bridge.sesion_code.misma(self._clave({"cmd": "openFolder", "folder": url}), "folder:c:/otra carpeta"))
+
+    def test_misma(self):
+        misma = bridge.sesion_code.misma
+        self.assertTrue(misma("project:tienda", "project:tienda"))
+        self.assertFalse(misma("project:tienda", "project:Tienda"), "los nombres de proyecto no se igualan")
+        self.assertFalse(misma("", ""))
 
 
 class ResaltadoMarkdown(unittest.TestCase):

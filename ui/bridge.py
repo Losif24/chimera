@@ -630,6 +630,11 @@ class ProjectsBridge(QObject):
         if era_actual and nuevo:
             self.open(nuevo)
 
+    @Slot()
+    def recargar(self) -> None:
+        """Otro proceso cambió la biblioteca (el launcher añadió un proyecto): la lista, de nuevo."""
+        self.listChanged.emit()
+
     @Slot(str)
     def forget(self, name: str) -> None:
         if not name:

@@ -235,6 +235,9 @@ Item {
     //: ancho a eso hace que el TextEdit re-maquete el archivo ENTERO en cada tecla
     //: (270 ms por letra en un .cpp de 6.500 líneas; así, 4 ms). La letra es fija: columnas × ancho.
     property real _anchoLineas: 0
+    //: Lo que ocupa el texto sin ajuste: la línea más larga, 8 + 8 de relleno y aire para el caret.
+    //: En píxeles ENTEROS (ver el ancho de `editor`). La barra horizontal va por esto.
+    readonly property int _anchoTexto: Math.ceil(pane._anchoLineas + 16 + 4 * ceroMetrics.advanceWidth)
     //: Las líneas del archivo entero al abrirlo: el canal de números nace con sus dígitos. Al
     //: llegar por tramos crecía al pasar de 9.999 o 99.999 líneas, el código encogía y Qt
     //: re-maquetaba todo el archivo (2,8 s de ventana parada al abrir 100.000 líneas, medido).
@@ -2859,7 +2862,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            contentWidth: Math.max(width, editor.width)
+            contentWidth: pane.ajuste ? width : Math.max(width, pane._anchoTexto)
             contentHeight: editor.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
@@ -3050,8 +3053,11 @@ Item {
                 //: En píxeles ENTEROS: con decimales, el documento lo guarda redondeado, «¿cambió el
                 //: ancho?» sale siempre que sí y el TextEdit re-maqueta el archivo en cada tecla.
                 // Con ajuste de línea, el ancho del hueco (sin barra horizontal): el texto se parte ahí.
+                // Sin ajuste, nunca más estrecho que el escritorio: maximizar, restaurar o redimensionar
+                // no le cambia el ancho, y cambiarlo re-maqueta el archivo ENTERO (~800 ms en uno
+                // grande, medido). Lo que sobra a la derecha no se ve: `contentWidth` va por `_anchoTexto`.
                 width: pane.ajuste ? Math.floor(body.width)
-                                   : Math.ceil(Math.max(body.width, pane._anchoLineas + 16 + 4 * ceroMetrics.advanceWidth))
+                                   : Math.max(Math.ceil(body.width), pane._anchoTexto, Screen.desktopAvailableWidth)
                 padding: 8
                 topPadding: 8
                 rightPadding: 8 + _empuje
@@ -3761,7 +3767,7 @@ Item {
         Minimap {
             id: minimap
             visible: pane._conMinimapa
-            Layout.preferredWidth: Math.round(Math.max(64, Math.min(104, pane.width * 0.075)))
+            Layout.preferredWidth: Math.round(Math.max(64, Math.min(minimap.anchoMaximo, pane.width * 0.075)))
             Layout.fillHeight: true
             sourceText: pane._minimapText
             totalLines: editor.lineCount + pane._hidden

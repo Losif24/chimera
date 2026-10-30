@@ -47,32 +47,41 @@ ApplicationWindow {
     //: También cuenta el maximizado nativo, el que hace Windows al acoplar.
     readonly property bool _isMaximized: ventana._maximized || ventana.visibility === Window.Maximized
 
-    function _maximize() {
-        if (!ventana._maximized && ventana.visible)
-            ventana._normalGeometry = Qt.rect(ventana.x, ventana.y, ventana.width, ventana.height);
-        var area = pantallas.areaUtil(ventana.x + ventana.width / 2, ventana.y + ventana.height / 2);
-        ventana._maximized = true;
-        ventana.x = area.x;
-        ventana.y = area.y;
-        ventana.width = area.width;
-        ventana.height = area.height;
+    //: Sitio y tamaño de una vez (`ventanaNativa.geometria`): x, y, ancho y alto por separado
+    //: eran cuatro cambios, y con cada ancho y cada alto todo lo de dentro se maquetaba otra vez.
+    function _ponerGeometria(x, y, w, h) {
+        ventanaNativa.geometria(ventana, Math.round(x), Math.round(y), Math.round(w), Math.round(h));
     }
 
-    function _restore() {
-        if (ventana.visibility === Window.Maximized) { ventana.showNormal(); return; }
-        ventana._maximized = false;
+    //: `cerca` ({x, y}, opcional): un punto de la pantalla donde maximizarla; si no, la suya.
+    function _maximize(cerca) {
+        if (!ventana._maximized && ventana.visible)
+            ventana._normalGeometry = Qt.rect(ventana.x, ventana.y, ventana.width, ventana.height);
+        var area = cerca && cerca.x !== undefined
+            ? pantallas.areaUtil(cerca.x, cerca.y)
+            : pantallas.areaUtil(ventana.x + ventana.width / 2, ventana.y + ventana.height / 2);
+        ventana._maximized = true;
+        ventana._ponerGeometria(area.x, area.y, area.width, area.height);
+    }
+
+    //: Adónde vuelve al restaurar: lo guardado o, sin tamaño guardado —nació maximizada— o uno
+    //: que no cabe, el 80 % centrado.
+    function _geometriaNormal() {
         var area = pantallas.areaUtil(ventana.x + ventana.width / 2, ventana.y + ventana.height / 2);
         var g = ventana._normalGeometry;
-        // Sin tamaño guardado —nació maximizada— o uno que no cabe: 80 %, centrada.
         if (g.width < ventana.minimumWidth || g.width > area.width || g.height > area.height) {
             var w = Math.round(area.width * 0.8), h = Math.round(area.height * 0.8);
             g = Qt.rect(area.x + Math.round((area.width - w) / 2),
                         area.y + Math.round((area.height - h) / 2), w, h);
         }
-        ventana.x = g.x;
-        ventana.y = g.y;
-        ventana.width = g.width;
-        ventana.height = g.height;
+        return g;
+    }
+
+    function _restore() {
+        if (ventana.visibility === Window.Maximized) { ventana.showNormal(); return; }
+        ventana._maximized = false;
+        var g = ventana._geometriaNormal();
+        ventana._ponerGeometria(g.x, g.y, g.width, g.height);
     }
 
     function _toggleMaximized() {
@@ -85,9 +94,17 @@ ApplicationWindow {
     function _restoreForDrag(pointerX) {
         var ratio = pointerX / Math.max(1, ventana.width);
         var globalX = ventana.x + pointerX;
-        ventana._restore();
-        ventana.x = Math.round(globalX - ventana.width * ratio);
-        ventana.y = pantallas.areaUtil(globalX, ventana.y + 1).y;
+        if (ventana.visibility === Window.Maximized) {         // maximizada por Windows
+            ventana.showNormal();
+            ventana.x = Math.round(globalX - ventana.width * ratio);
+            ventana.y = pantallas.areaUtil(globalX, ventana.y + 1).y;
+            return;
+        }
+        // La de siempre: ya restaurada y bajo el cursor, en un solo cambio.
+        var arriba = pantallas.areaUtil(globalX, ventana.y + 1).y;
+        ventana._maximized = false;
+        var g = ventana._geometriaNormal();
+        ventana._ponerGeometria(globalX - g.width * ratio, arriba, g.width, g.height);
     }
 
     //: Sin marco del sistema tampoco hay bordes con los que redimensionar.
