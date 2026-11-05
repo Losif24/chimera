@@ -18,9 +18,10 @@ from .legibilidad import primeros_por_carpeta
 from .scene import Emphasis, Frame, Label, Link, Node, NodeShape, Scene, files_text
 from .theme import THEME
 
-MUTED_ALPHA = 0.13
-#: Una ramita de carpeta: menos todavía que una arista apagada.
-BRANCH_ALPHA = 0.15
+#: Lo que no tiene que ver con lo elegido queda al 7 %: se intuye la red, se lee sólo lo encendido.
+MUTED_ALPHA = 0.07
+#: Una ramita de carpeta (secundaria): fina y al 10 % en reposo; al elegir su archivo se enciende como las demás.
+BRANCH_ALPHA = 0.10
 #: Una dependencia deducida por parecido (`Link.probable`): trazo de 4 y hueco de 3 (en grosores).
 TRAZOS = [4.0, 3.0]
 NORMAL_ALPHA = 0.42
@@ -409,13 +410,14 @@ class ScenePainter:
         fill = frame.fill if frame.fill > 0.0 else 0.05 + 0.03 * frame.depth
         painter.setBrush(self.color(frame.color, fill))
         if frame.borde:
-            painter.setPen(QPen(self.color(frame.color, 0.55), 1.0, Qt.DashLine if frame.dashed else Qt.SolidLine))
+            painter.setPen(QPen(self.color(frame.color, frame.trazo or 0.55), 1.0,
+                                Qt.DashLine if frame.dashed else Qt.SolidLine))
         else:
             painter.setPen(Qt.NoPen)
         if frame.redondo:
             painter.drawEllipse(rect)
         else:
-            painter.drawRoundedRect(rect, 3, 3)
+            painter.drawRoundedRect(rect, frame.radio, frame.radio)
 
     def _velo_cerca(self) -> float:
         """De cerca las aristas sueltas se apagan por escalones: dejan de tapar los nombres de las tarjetas."""
@@ -424,8 +426,8 @@ class ScenePainter:
     def _link_style(self, link: Link, emphasis: Emphasis) -> tuple:
         """(color, opacidad, grosor, a trazos) de una arista; lo piden la suelta y la agrupada."""
         trazos = True if link.probable else (link.patron or False)
-        if link.decorative:
-            return (link.color, BRANCH_ALPHA, link.width, False)
+        if link.decorative and (emphasis in (Emphasis.NORMAL, Emphasis.MUTED) or not link.dst):
+            return (link.color, BRANCH_ALPHA if emphasis is Emphasis.NORMAL else MUTED_ALPHA, link.width, False)
         if link.adelgaza and emphasis is Emphasis.NORMAL:
             # Por escalones de una décima: la pluma va en caché y el zoom cambia en cada fotograma.
             fino = min(1.0, max(ADELGAZA_MIN, round(self._zoom / ADELGAZA_ZOOM, 1)))
@@ -464,7 +466,8 @@ class ScenePainter:
                 order.append(key)
             stroke.moveTo(x0, y0)
             stroke.cubicTo(cx1, cy1, cx2, cy2, x1, y1)
-            if link.arrow and arrows and not link.decorative and emphasis is not Emphasis.MUTED:
+            if link.arrow and arrows and emphasis is not Emphasis.MUTED and (
+                    not link.decorative or emphasis is not Emphasis.NORMAL):
                 heads.setdefault(key, []).append((x1, y1, cx2, cy2, link.arrow_inset, link.target_half))
 
         order.sort(key=lambda k: (k[1], k[2]))
@@ -492,7 +495,8 @@ class ScenePainter:
         path = QPainterPath(QPointF(x0, y0))
         path.cubicTo(QPointF(cx1, cy1), QPointF(cx2, cy2), QPointF(x1, y1))
         painter.drawPath(path)
-        if link.arrow and arrows and not link.decorative and emphasis is not Emphasis.MUTED:
+        if link.arrow and arrows and emphasis is not Emphasis.MUTED and (
+                    not link.decorative or emphasis is not Emphasis.NORMAL):
             self._arrow(painter, x1, y1, cx2, cy2, link.arrow_inset, link.target_half,
                         self.color(colour, alpha))
 
@@ -542,7 +546,7 @@ class ScenePainter:
             painter.drawRoundedRect(rect.adjusted(-4, -4, 4, 4), 8, 8)
 
         painter.setBrush(self.color(THEME.palette.raised if live else THEME.palette.surface,
-                                    1.0 if live else 0.55))
+                                    1.0 if live else 0.45))
         border = style.color if emphasis is not Emphasis.NORMAL else node.color
         # SquareCap explícito: el remate por omisión de la caché es el redondo de las aristas.
         painter.setPen(self.pen(border, style.alpha if live else 0.3,

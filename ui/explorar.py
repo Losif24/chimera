@@ -211,12 +211,14 @@ class Explorador(QObject):
             pass                                       # la ventana ya se cerró
 
     # ── en el hilo de la ventana ────────────────────────────────────────────
+    @Slot()
     def _al_avanzar(self) -> None:
         hechos, total = self._hechos
         self._estado = "leyendo" if hechos < total else "listo"
         self._progreso = f"{hechos:,} de {total:,}".replace(",", ".")
         self.cambio.emit()
 
+    @Slot(int)
     def _al_llegar(self, numero: int) -> None:
         llegada = self._llegadas.pop(numero, None)
         if llegada is None:

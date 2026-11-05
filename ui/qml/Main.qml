@@ -259,9 +259,19 @@ ApplicationWindow {
     }
     // Doble clic o Intro en el mapa: un módulo de la rama (carpeta/ o fuera:…) no se
     // abre en CODE (es una carpeta y daba «Permission denied»): se entra en él.
+    // Un archivo se abre en la ventanita de código, junto a su ficha (CODE, desde su menú).
     function abrirOEntrar(path) {
-        if (path.endsWith("/") || path.indexOf("fuera:") === 0) app.graph.activate(path);
-        else window.openEditor(path);
+        if (path.endsWith("/") || path.indexOf("fuera:") === 0) { app.graph.activate(path); return; }
+        var linea = 0;
+        if (path.indexOf("::") >= 0) {
+            var sitio = app.graph.ubicarNodo(path);
+            path = sitio.path;
+            linea = sitio.line || 0;
+        }
+        // La ventanita es otra ventana: la ficha del mapa y ANÁLISIS, en pantalla.
+        var b = canvas.hoveredBox, p = canvas.mapToGlobal(b.x, b.y);
+        codigo.zona = Qt.rect(window.x, window.y, window.width, window.height);
+        codigo.abrir(path, b.width > 0 ? Qt.rect(p.x, p.y, b.width, b.height) : b, linea);
     }
 
     // El botón «casa»: al launcher, abriéndolo si hace falta.
@@ -353,6 +363,12 @@ ApplicationWindow {
 
     // ── atajos ──────────────────────────────────────────────────────────────
     // Esc deshace lo último pendiente: primero un corte, luego la selección.
+    // Cerrar ANÁLISIS cierra también la ventanita; con cambios sin guardar, primero pregunta.
+    onClosing: function(close) {
+        if (!codigo.abierta) return;
+        if (codigo.sucio) { close.accepted = false; codigo._traer(); codigo.cerrar(); }
+        else codigo.visible = false;
+    }
     Shortcut { sequence: "Esc";          enabled: !window.hayVentanita && !inspector.renaming
                onActivated: {
                    if (window.cortado) { window.cortado = ""; window.flash("Corte cancelado"); }
@@ -365,6 +381,7 @@ ApplicationWindow {
     // `=` junto a `+`: en un teclado normal el más lleva Shift.
     Shortcut { sequences: ["+", "="];    onActivated: canvas.zoomIn() }
     Shortcut { sequences: ["-", "_"];    onActivated: canvas.zoomOut() }
+    // Con la ventanita de código delante, Ctrl+S guarda el archivo; si no, la imagen del mapa.
     Shortcut { sequence: "Ctrl+S";       onActivated: canvas.askForPng() }
     Shortcut { sequence: "Ctrl+C";       onActivated: { app.reportsPane.copy(); flash("Informe copiado"); } }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: {
@@ -516,32 +533,43 @@ ApplicationWindow {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 5
+                        spacing: 4
                         IconButton {
+                            //: Barra baja a la escala de la lista (26 px, icono 14).
+                            Layout.preferredHeight: 26
+                            iconSize: 14
                             iconName: "back"
                             enabled: app.graph.canGoBack
                             tip: "Atrás  (Alt+←)"
                             onClicked: app.graph.back()
                         }
                         IconButton {
+                            Layout.preferredHeight: 26
+                            iconSize: 14
                             iconName: "forward"
                             enabled: app.graph.canGoForward
                             tip: "Adelante  (Alt+→)"
                             onClicked: app.graph.forward()
                         }
                         IconButton {
+                            Layout.preferredHeight: 26
+                            iconSize: 14
                             iconName: "plus"
                             enabled: app.projects.current !== ""
                             tip: "Nuevo archivo junto al elegido  (Ctrl+N)"
                             onClicked: window.nuevoEn(window.carpetaDe(window.selected))
                         }
                         IconButton {
+                            Layout.preferredHeight: 26
+                            iconSize: 14
                             iconName: "folder"
                             enabled: app.projects.current !== ""
                             tip: "Nueva carpeta junto al elegido; «a/b» crea varias  (Ctrl+Mayús+N)"
                             onClicked: window.nuevaCarpetaEn(window.carpetaDe(window.selected))
                         }
                         IconButton {
+                            Layout.preferredHeight: 26
+                            iconSize: 14
                             Layout.fillWidth: true
                             //: Con el panel estrecho se queda en icono (lo dice el tooltip) en vez de «Fijar co…».
                             elideText: true
@@ -861,11 +889,12 @@ ApplicationWindow {
         }
 
         // Hermanas del SplitView dentro del Item: fuera, el ColumnLayout les reescribía x/y en cada pasada.
+        // Centradas sobre el tirador de 5 px (handle de splitView).
         CollapseTab {
             visible: !window.graphFullscreen
             attachedLeft: true
             collapsed: filesPanel.collapsed
-            x: filesPanel.x + filesPanel.width
+            x: Math.round(filesPanel.x + filesPanel.width + (5 - width) / 2)
             y: filesPanel.y + (filesPanel.height - height) / 2
             tip: filesPanel.collapsed ? "Mostrar los archivos" : "Colapsar a iconos"
             onActivated: filesPanel.toggleCollapse()
@@ -874,7 +903,7 @@ ApplicationWindow {
             visible: !window.graphFullscreen
             attachedLeft: false
             collapsed: reportsPanel.collapsed
-            x: reportsPanel.x - width
+            x: Math.round(reportsPanel.x - 5 + (5 - width) / 2)
             y: reportsPanel.y + (reportsPanel.height - height) / 2
             tip: reportsPanel.collapsed ? "Mostrar los informes" : "Colapsar a iconos"
             onActivated: reportsPanel.toggleCollapse()
@@ -887,6 +916,13 @@ ApplicationWindow {
             message: app.projects.busy ? app.projects.status : app.graph.status
             note: app.projects.busy ? "" : app.projects.status
         }
+    }
+
+    // Ventana aparte, sin dueño: minimizar ANÁLISIS no la minimiza.
+    CodigoRapido {
+        id: codigo
+        onFlash: function(message) { window.flash(message); }
+        onAbrirEnCode: function(path, line) { window.openEditor(path, line); }
     }
 
     // ── lo que pide un carril colapsado, en un modal y no expandiendo ───────

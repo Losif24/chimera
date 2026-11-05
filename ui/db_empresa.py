@@ -436,6 +436,7 @@ class EmpresaPuente(QObject):
     def desprogramar(self, ruta: str) -> None:
         copias.desprogramar(ruta)
 
+    @Slot()
     def _programadas(self) -> None:
         """Las copias programadas que tocan: de las bases abiertas, de los archivos SQLite que
         existen y de los servidores con la contraseña guardada (o que no la piden)."""

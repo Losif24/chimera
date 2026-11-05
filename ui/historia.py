@@ -843,6 +843,7 @@ class HistoriaArchivo(QObject):
                 pass
         threading.Thread(target=hilo, name="historia", daemon=True).start()
 
+    @Slot(int, "QVariantMap")
     def _al_cargar(self, pedido: int, datos: dict) -> None:
         clave = tuple(datos.pop("_clave", ()))
         if datos.get("estado") in ("ok", "sin_seguimiento", "sin_git") and clave:
@@ -947,6 +948,7 @@ class HistoriaArchivo(QObject):
         threading.Thread(target=hilo, name="historia-dif", daemon=True).start()
         return pedido
 
+    @Slot(int)
     def _al_comparar(self, pedido: int) -> None:
         datos = self._llegadas.pop(("dif", pedido), None)
         if datos is None:
@@ -1043,6 +1045,7 @@ class HistoriaArchivo(QObject):
         return {"estado": "ok", "sinConfirmar": False, "lineaOrigen": datos["origenes"][en_head - 1],
                 **datos["commits"][lineas[en_head - 1]]}
 
+    @Slot(str, str)
     def _al_tener_autoria(self, ruta: str, clave: str) -> None:
         self._pidiendo.discard(clave)
         datos = self._llegadas.pop(("autoria", clave), None)

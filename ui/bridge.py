@@ -552,6 +552,7 @@ class ProjectsBridge(QObject):
             self._detalles_en = ahora
         return self._detalles
 
+    @Slot()
     def _olvidar_detalles(self) -> None:
         self._detalles = None
 
@@ -572,6 +573,7 @@ class ProjectsBridge(QObject):
 
     status = Property(str, _get_status, notify=statusChanged)
 
+    @Slot(str)
     def _set_status(self, text: str) -> None:
         self._status = text
         self.statusChanged.emit()
@@ -839,6 +841,7 @@ class GraphBridge(QObject):
         item.viewportSettled.connect(self._on_viewport)
         self.rebuild()
 
+    @Slot()
     def _on_viewport(self) -> None:
         """El lienzo cambió de tamaño: las vistas a medida se rehacen si su medida cambió."""
         if self._mode in RESPONSIVE and self._item is not None:
@@ -3080,6 +3083,7 @@ class Bridge(QObject):
         self._clave_arbol = clave
         self._vigia.vigilar(raiz)
 
+    @Slot(str)
     def _releer_arbol(self, _raiz: str = "") -> None:
         """En un hilo: recorrer un proyecto grande eran ~0,2 s con la ventana quieta."""
         if self._releyendo:

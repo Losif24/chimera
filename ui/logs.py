@@ -7,6 +7,7 @@ perdían sin rastro. Aquí quedan escritos (`launcher.log`, `code.log`,
 """
 from __future__ import annotations
 
+import faulthandler
 import sys
 import traceback
 from datetime import datetime
@@ -56,6 +57,10 @@ def install(role: str) -> None:
 
     qInstallMessageHandler(on_qt)
     sys.excepthook = on_exception
+
+    # Un cierre en seco (acceso inválido dentro de Qt) no pasa por excepthook: la pila de Python de
+    # todos los hilos queda en el mismo log, que es lo único que dice qué lo provocó.
+    faulthandler.enable(_handle, all_threads=True)
 
 
 def _write(level: str, message: str) -> None:

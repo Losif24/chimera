@@ -145,6 +145,10 @@ class Frame:
     borde: bool = True
     #: Elipse en vez de rectángulo (halos y aros de la gráfica).
     redondo: bool = False
+    #: Radio de las esquinas y opacidad del contorno (0 = la de siempre): el recinto de un dominio
+    #: va redondeado como sus tarjetas más su aire y con un borde que se intuye, no que se lee.
+    radio: float = 3.0
+    trazo: float = 0.0
 
 
 @dataclass(slots=True)

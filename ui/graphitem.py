@@ -209,7 +209,7 @@ class GraphItem(QQuickPaintedItem):
         self._fantasma_t0 = 0.0
         self._pulso_fundido = QTimer(self)
         self._pulso_fundido.setInterval(16)
-        self._pulso_fundido.timeout.connect(self.update)
+        self._pulso_fundido.timeout.connect(self._latir_fundido)
         #: De 0 a 1 al cambiar lo encendido: el fondo apagado y las aristas vivas entran a la vez.
         # Por RELOJ, como el fantasma: valueChanged no llegaba y lo resaltado parpadeaba o no salía.
         self._luz_t0 = -1e9
@@ -356,7 +356,10 @@ class GraphItem(QQuickPaintedItem):
         if self._fantasma is not None:
             t = (time.perf_counter() - self._fantasma_t0) * 1000 / FUNDIDO_MS
             if t >= 1.0:
-                self._soltar_fantasma()
+                # Esto corre en el hilo de render: sólo se suelta la imagen. Parar aquí el pulso
+                # («Timers cannot be stopped from another thread») tumbaba la ventana al pulsar un archivo.
+                self._fantasma = None
+                self._fantasma_alfa = 0.0
             else:
                 self._fantasma_alfa = (1.0 - t) ** 3          # OutCubic al revés
         fantasma = self._fantasma
@@ -369,6 +372,13 @@ class GraphItem(QQuickPaintedItem):
         self._fantasma = None
         self._fantasma_alfa = 0.0
         self._pulso_fundido.stop()
+
+    @Slot()
+    def _latir_fundido(self) -> None:
+        """En el hilo de la ventana: el pulso se para él solo cuando el fantasma ya se fue."""
+        if self._fantasma is None or (time.perf_counter() - self._fantasma_t0) * 1000 >= FUNDIDO_MS:
+            self._soltar_fantasma()
+        self.update()
 
     @Slot()
     def _fin_fundido(self) -> None:
@@ -613,6 +623,7 @@ class GraphItem(QQuickPaintedItem):
         self._live(painter, "arriba", dimmed)
         self._pintar_arrastre(painter)
 
+    @Slot()
     def _settle(self) -> None:
         """La mano ha parado: toca dejarlo nítido."""
         self.update()
@@ -1262,6 +1273,7 @@ class GraphItem(QQuickPaintedItem):
         return self._anchor
 
     # ── levantar un archivo y soltarlo en otra carpeta ──────────────────────
+    @Slot()
     def _levantar(self) -> None:
         """La pulsación larga cumplió su tiempo sin moverse: el archivo va pegado al ratón."""
         if not self._hold_path or self._scene is None or not self._scene.zones:
@@ -1445,6 +1457,7 @@ class GraphItem(QQuickPaintedItem):
         if path:
             self.nodeActivated.emit(path)
 
+    @Slot()
     def _emit_pending_click(self) -> None:
         if self._pending_click:
             self.nodeClicked.emit(self._pending_click)

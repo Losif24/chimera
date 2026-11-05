@@ -16,7 +16,7 @@ PX_LETRA = 6.8
 MIN_FLEX = 90
 #: En un panel ancho el cuaderno no se estira: columna centrada, como el de Jupyter.
 MAX_COLUMNA = 880
-PROMPT_W = 46
+PROMPT_W = 38
 
 
 class CuadernoRenderer(HtmlRenderer):
@@ -36,7 +36,7 @@ class CuadernoRenderer(HtmlRenderer):
         partes = [p.strip() for p in document.subtitle.split(" · ")] if document.subtitle else []
         cifras = [_CIFRA.match(p) for p in partes]
         numerico = len(partes) >= 2 and all(cifras)
-        cabecera = [f'<p style="margin:0;font-size:{t["large"] + 4}px;font-weight:600;color:{t["ink"]}">'
+        cabecera = [f'<p style="margin:0;font-size:{t["large"] + 1}px;font-weight:600;color:{t["ink"]}">'
                     f'{self._texto(document.title)}</p>']
         if document.subtitle and not numerico:
             cabecera.append(f'<p style="margin:6px 0 0 0;color:{t["ink_dim"]}">{self._texto(document.subtitle)}</p>')
@@ -60,7 +60,7 @@ class CuadernoRenderer(HtmlRenderer):
     # ── bloques ─────────────────────────────────────────────────────────────
     def section(self, block: Section) -> None:
         t = self.t
-        tam = t["large"] if block.level <= 1 else t["medium"]
+        tam = t["medium"] + 1 if block.level <= 1 else t["medium"]
         md = [f'<p style="margin:0;font-size:{tam}px;font-weight:600;color:{t["ink"]}">'
               f'{self._texto(block.title)}</p>']
         if block.subtitle:
@@ -135,11 +135,11 @@ class CuadernoRenderer(HtmlRenderer):
         for i, (tipo, prompt, html) in enumerate(self._celdas):
             if not html:
                 continue
-            arriba = 0 if i == 0 else (14 if tipo == "md" else 6)
-            relleno = "8px 0 6px 0" if tipo == "md" else ("0" if tipo == "code" else "2px 0 2px 0")
+            arriba = 0 if i == 0 else (12 if tipo == "md" else 4)
+            relleno = "6px 0 4px 0" if tipo == "md" else ("0" if tipo == "code" else "2px 0 2px 0")
             partes.append(
                 f'<table {medida} cellspacing="0" cellpadding="0" style="margin-top:{arriba}px"><tr>'
-                f'<td width="{PROMPT_W}" valign="top" style="padding-top:{7 if tipo == "code" else 4}px;'
+                f'<td width="{PROMPT_W}" valign="top" style="padding-top:{6 if tipo == "code" else 4}px;'
                 f'font-family:\'{t["mono"]}\';font-size:{t["tiny"]}px;color:{t["ink_faint"]}">{prompt}</td>'
                 f'<td valign="top" style="padding:{relleno}">{"".join(html)}</td></tr></table>')
         partes.append("</body>")
@@ -154,7 +154,7 @@ class CuadernoRenderer(HtmlRenderer):
             tinta = t["ink_faint"] if trozo.startswith("-") else t["ink_dim"] if trozo.startswith(("\"", "'")) else t["ink"]
             pintado.append(f'<span style="color:{tinta}">{escape(trozo)}</span>')
         return (f'<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>'
-                f'<td style="padding:6px 10px;background-color:{t["raised"]};border:1px solid {t["border_strong"]};'
+                f'<td style="padding:5px 10px;background-color:{t["raised"]};border:1px solid {t["border_strong"]};'
                 f'font-family:\'{t["mono"]}\';white-space:pre-wrap">{" ".join(pintado)}</td></tr></table>')
 
     def _disponible(self) -> float:
@@ -172,8 +172,8 @@ class CuadernoRenderer(HtmlRenderer):
         Si no cabe en el panel, las columnas de texto largas bajan de renglón con un ancho repartido;
         sólo si ni así cabe, la tabla se desliza de lado."""
         t = self.t
-        base = "padding:4px 10px;white-space:nowrap"
-        libre = "padding:4px 10px"
+        base = "padding:3px 10px;white-space:nowrap"
+        libre = "padding:3px 10px"
         raya = f"border-bottom:1px solid {t['border_strong']}"
         indice = indice or [str(j) for j in range(len(filas))]
         columnas = list(zip(*filas)) if filas else [()] * len(headers)

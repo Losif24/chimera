@@ -26,7 +26,7 @@ class HtmlRenderer:
     def render(self, document: Document) -> str:
         t = self.t
         self._out = [f'<body style="color:{t["ink_dim"]}">']
-        self._out.append(f'<p style="margin:0;font-size:{t["large"] + 2}px;font-weight:600;'
+        self._out.append(f'<p style="margin:0;font-size:{t["large"] + 1}px;font-weight:600;'
                          f'color:{t["ink"]}">{self._texto(document.title)}</p>')
         if document.subtitle:
             self._subtitulo(document.subtitle)

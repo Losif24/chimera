@@ -158,6 +158,7 @@ class EditorTools(QObject):
         if doc is not None:
             doc.contentsChange.connect(self._cambio)
 
+    @Slot(int, int, int)
     def _cambio(self, posicion=0, quitados=0, puestos=0):
         self._sucio = True
         self._filas_mapa = None

@@ -111,6 +111,7 @@ class RBridge(QObject):
     def cerrar_todo(self) -> None:
         self._cerrar_sesion()
 
+    @Slot()
     def _mirar(self) -> None:
         if self._sesion is None:
             return

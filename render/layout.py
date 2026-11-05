@@ -14,7 +14,7 @@ from ..core.model import FolderNode
 from .legibilidad import extra_px
 from .scene import (Emphasis, Frame, Label, Link, Node, NodeShape, Scene,
                     files_text, text_width)
-from .theme import THEME, ROLE_COLORS, categorical_palette
+from .theme import THEME, ROLE_COLORS, domain_color, domain_of
 
 CARD_W, CARD_H = 172.0, 30.0
 VACIA_PISTA = "vacía"
@@ -28,8 +28,6 @@ class ColorScheme:
     def __init__(self, view: ProjectView, by_role: bool = True):
         self.view = view
         self.by_role = by_role
-        self._groups = {name: i for i, name in enumerate(view.layer_order)}
-        self._palette = categorical_palette(len(self._groups))
 
     def of(self, path: str) -> str:
         row = self.view.by_path.get(path)
@@ -37,19 +35,15 @@ class ColorScheme:
             return THEME.palette.ink_faint
         if self.by_role:
             return ROLE_COLORS.get(row.role, THEME.palette.ink_faint)
-        if not self._palette:
-            return THEME.palette.ink_faint
-        return self._palette[self._groups.get(row.layer, 0) % len(self._palette)]
+        return self.group(row.layer, self.view.layer_order)
 
     def group(self, name: str, order: Iterable[str]) -> str:
+        """El color de dominio de una carpeta o capa (core azul, ui cian…); sin dominio, por turno."""
         names = tuple(order)
-        palette = categorical_palette(len(names))
-        if not palette:
-            return THEME.palette.ink_faint
         indices = self.__dict__.get("_indices")
         if indices is None or indices[0] != names:
             indices = self.__dict__["_indices"] = (names, {n: i for i, n in enumerate(names)})
-        return palette[indices[1].get(name, 0) % len(palette)]
+        return domain_color(name, indices[1].get(name, 0))
 
 
 # ── 1 · el mapa conceptual ───────────────────────────────────────────────────
@@ -72,6 +66,13 @@ FONDOS_MAX = 120
 FONDO_PAD = 12.0
 #: Cuántas carpetas, como mucho, llevan el rótulo en claro (las más pobladas).
 PRINCIPALES = 12
+#: Jerarquía de tarjetas por conexiones: lo de fuera, el 20 % más enlazado y el 5 % de arriba.
+ALTO_FUERA, ALTO_MEDIO, ALTO_CLAVE = 24.0, 38.0, 46.0
+#: El recinto de un dominio: radio de tarjeta (5) más su aire, y un borde que se intuye.
+RECINTO_RADIO = 5.0 + FONDO_PAD
+RECINTO_RELLENO, RECINTO_TRAZO = 0.10, 0.34
+#: Las de dentro de una carpeta (secundarias) y las que cruzan de dominio (principales).
+GROSOR_DENTRO, GROSOR_CRUCE = 0.7, 1.35
 
 
 def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] | None = None) -> Scene:
@@ -95,13 +96,18 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
     # Los colores salen del orden de las carpetas con código: una vacía nueva no se los cambia a las demás.
     huecas = sorted(set(vacias or ()) - set(folders))
 
+    alto = _altos(view, files)
     blocks = []
+    filas: dict[str, list[float]] = {}
     for name in order + huecas:
-        members = sorted(folders.get(name, []), key=lambda f: f.path)
+        # Las más enlazadas primero (arriba a la izquierda) y, a igualdad, por ruta.
+        members = sorted(folders.get(name, []), key=lambda f: (-alto[f.path], f.path))
         cols = max(1, round(math.sqrt(len(members))))
         rows = max(1, math.ceil(len(members) / cols))
+        filas[name] = [max(alto[f.path] for f in members[r * cols:(r + 1) * cols]) if members else CARD_H
+                       for r in range(rows)]
         width = cols * CARD_W + (cols - 1) * ORBIT_GAP
-        height = rows * CARD_H + (rows - 1) * ORBIT_GAP
+        height = sum(filas[name]) + (rows - 1) * ORBIT_GAP
         if not members:
             # Vacía: tan ancha como su ruta y alta como dos tarjetas, para soltar sin apuntar.
             width = min(VACIA_MAX_W, max(CARD_W, text_width(name.upper(), THEME.typography.small, True)))
@@ -126,11 +132,11 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
                 text=VACIA_PISTA, x=cx, y=cy, color=THEME.palette.ink_faint,
                 size=THEME.typography.tiny, align="center", max_width=width - 12, grow=True))
         elif len(blocks) <= FONDOS_MAX:
-            # Un fondo suave por carpeta: se ve dónde acaba una y empieza otra sin leer el rótulo.
+            # El recinto del dominio, teñido de su color: se ve dónde acaba uno sin leer el rótulo.
             scene.frames.append(Frame(
                 x=left - FONDO_PAD, y=top - FONDO_PAD, width=width + 2 * FONDO_PAD,
-                height=height + 2 * FONDO_PAD, color=THEME.palette.ink_faint if painter.by_role else colour,
-                label=name, fill=0.11, borde=False))
+                height=height + 2 * FONDO_PAD, color=colour, label=name, fill=RECINTO_RELLENO,
+                radio=RECINTO_RADIO, trazo=RECINTO_TRAZO))
         # El título se aleja del centro: arriba en la mitad de arriba, abajo en la de abajo.
         label_y = top - 30 if cy < 0 else top + height + 30
         scene.labels.append(_titulo_carpeta(name, cx, label_y, colour, painter, width, not members,
@@ -138,15 +144,17 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
                                             principal is not None and len(members) >= principal))
         scene.zones.append((name, left - 18, top - 48, left + width + 18, top + height + 48))
 
+        y_fila = [top + sum(filas[name][:r]) + r * ORBIT_GAP for r in range(len(filas[name]))]
         for i, row in enumerate(members):
             r, col = divmod(i, cols)
+            h = alto[row.path]
             scene.add_node(Node(
                 path=row.path, label=view.nombre(row.path),
                 x=left + col * (CARD_W + ORBIT_GAP) + CARD_W / 2,
-                y=top + r * (CARD_H + ORBIT_GAP) + CARD_H / 2,
-                color=painter.of(row.path), shape=NodeShape.CARD,
-                width=CARD_W, height=CARD_H, group=name, role=row.role.value,
-                detail=f"{row.lines} líneas"))
+                y=y_fila[r] + filas[name][r] / 2,
+                color=painter.of(row.path) if painter.by_role else colour, shape=NodeShape.CARD,
+                width=CARD_W, height=h, group=name, role=row.role.value,
+                detail=f"{row.lines} líneas", rank=_rango(h, view, row.path)))
 
         # El tronco del arranque a cada carpeta: con cientos de carpetas era un erizo de radios.
         if len(blocks) <= TRONCOS_MAX:
@@ -184,11 +192,14 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
         if atras:
             link = _card_link(a, b, True)
         elif a.group != b.group:
-            link = _orbit_link(a.x, a.y, b.x, b.y, src, dst, False, 0.35, half=CARD_HALF)
+            # Principal: cruza de dominio, más gruesa y más clara que las de dentro.
+            link = _orbit_link(a.x, a.y, b.x, b.y, src, dst, False, 0.35, half=(b.width / 2, b.height / 2))
             link.color = tinta_cruce
+            link.width = GROSOR_CRUCE
         else:
             link = _card_link(a, b, False)
             link.decorative = True
+            link.width = GROSOR_DENTRO
         # Agrupando, en reposo tampoco van las de dentro de cada carpeta: decenas de miles de adornos.
         link.oculta = agrupar and (a.group != b.group or link.decorative)
         scene.add_link(link)
@@ -228,7 +239,52 @@ def concept_map(view: ProjectView, painter: ColorScheme, vacias: Iterable[str] |
                                    view.is_backward(other, root_path), 0.0,
                                    inset=HUB_RADIUS + 4))
 
-    return _adelgazar_atras(scene).index()
+    return _mutuas(_adelgazar_atras(scene)).index()
+
+
+def _altos(view: ProjectView, files: list) -> dict[str, float]:
+    """Alto de cada tarjeta según sus conexiones: lo que más se usa abulta más (y se lee antes)."""
+    grados = {f.path: len(view.graph.depends_on(f.path)) + len(view.graph.used_by(f.path)) for f in files}
+    orden = sorted(grados.values())
+    medio = orden[int(len(orden) * 0.80)] if orden else 0
+    clave = orden[min(len(orden) - 1, int(len(orden) * 0.95))] if orden else 0
+    altos = {}
+    for f in files:
+        g = grados[f.path]
+        if domain_of(f.folder) == "external":
+            altos[f.path] = ALTO_FUERA
+        elif g >= max(4, clave):
+            altos[f.path] = ALTO_CLAVE
+        elif g >= max(2, medio):
+            altos[f.path] = ALTO_MEDIO
+        else:
+            altos[f.path] = CARD_H
+    return altos
+
+
+def _rango(alto: float, view: ProjectView, path: str) -> float:
+    """Quién gana sitio para su nombre: primero su escalón y, dentro, sus conexiones."""
+    grado = len(view.graph.depends_on(path)) + len(view.graph.used_by(path))
+    return {ALTO_CLAVE: 2000.0, ALTO_MEDIO: 1000.0}.get(alto, 0.0) + grado
+
+
+#: Separación de las dos curvas de un par que se usa en los dos sentidos.
+MUTUA_SEP = 16.0
+
+
+def _mutuas(scene: Scene) -> Scene:
+    """A y B que se usan entre sí: cada sentido se curva hacia su izquierda; dos arcos con su punta."""
+    pares = {(link.src, link.dst) for link in scene.links if link.src and link.dst and not link.decorative}
+    for link in scene.links:
+        if not link.src or link.decorative or (link.dst, link.src) not in pares:
+            continue
+        x0, y0, cx1, cy1, cx2, cy2, x1, y1 = link.points
+        largo = math.hypot(x1 - x0, y1 - y0)
+        if largo < 1.0:
+            continue
+        nx, ny = -(y1 - y0) / largo * MUTUA_SEP, (x1 - x0) / largo * MUTUA_SEP
+        link.points = (x0, y0, cx1 + nx, cy1 + ny, cx2 + nx, cy2 + ny, x1, y1)
+    return scene
 
 
 def _en_anillo(blocks: list[tuple]) -> list[tuple[float, float]]:
@@ -436,6 +492,14 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
             band = (strips - 1) * (CARD_W + STRIP_GAP)
             alto = max(alto, column_height)
 
+            if len(presentes) <= FONDOS_MAX:
+                # El carril de la capa, teñido de su dominio, con su cabecera dentro.
+                scene.frames.append(Frame(
+                    x=x - CARD_W / 2 - FONDO_PAD, y=top - cab.head - 4.0,
+                    width=band + CARD_W + 2 * FONDO_PAD,
+                    height=cab.head + 4.0 + column_height - CARD_H / 2 + FONDO_PAD,
+                    color=colour, label=name, fill=RECINTO_RELLENO,
+                    radio=RECINTO_RADIO, trazo=RECINTO_TRAZO))
             titulo = _titulo_carpeta(name, x + band / 2, top + cab.title_y, colour, painter,
                                      column_width + holgura, False, 1000.0 + len(members))
             titulo.size, titulo.max_size = THEME.typography.medium, cab.title_size
@@ -453,7 +517,8 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
                     x=x + strip * (CARD_W + STRIP_GAP), y=top + slot * (CARD_H + 12),
                     color=painter.of(row.path), shape=NodeShape.CARD,
                     width=CARD_W, height=CARD_H, group=name, role=row.role.value,
-                    detail=f"{row.lines} líneas"))
+                    detail=f"{row.lines} líneas",
+                    rank=float(len(view.graph.depends_on(row.path)) + len(view.graph.used_by(row.path)))))
             x += band + CARD_W + COLUMN_GAP_X
         top += alto + cab.gap
 
@@ -469,8 +534,11 @@ def layers(view: ProjectView, painter: ColorScheme, only_backward: bool = False,
             continue
         link = _card_link(a, b, backward)
         link.oculta = ocultar and not backward
+        if a.group == b.group and not backward:
+            # Dentro de la misma capa: secundaria, fina y casi transparente hasta que se elige.
+            link.width, link.alfa = GROSOR_DENTRO, 0.10
         scene.add_link(link)
-    return _adelgazar_atras(scene).index()
+    return _mutuas(_adelgazar_atras(scene)).index()
 
 
 #: Desde cuántas dependencias las de Capas que respetan la arquitectura sólo salen al encenderse.

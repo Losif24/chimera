@@ -382,6 +382,7 @@ class Depuracion(QObject):
 
         threading.Thread(target=trabajo, name="elegir-python", daemon=True).start()
 
+    @Slot("QVariantMap")
     def _al_elegir(self, eleccion: dict) -> None:
         if self._estado != "preparando":
             return                                     # se detuvo mientras se buscaba
@@ -475,6 +476,7 @@ class Depuracion(QObject):
         self._poner("", {})
 
     # ── el socket ───────────────────────────────────────────────────────────
+    @Slot()
     def _nueva_conexion(self) -> None:
         while self._servidor.hasPendingConnections():
             socket = self._servidor.nextPendingConnection()

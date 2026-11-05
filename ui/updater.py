@@ -480,6 +480,7 @@ class Updater(QObject):
         reply.downloadProgress.connect(self._on_progress)
         reply.finished.connect(lambda: self._on_downloaded(reply, part))
 
+    @Slot("qint64", "qint64")
     def _on_progress(self, received: int, total: int) -> None:
         total = total if total > 0 else (self._asset or {}).get("size", 0)
         if total:

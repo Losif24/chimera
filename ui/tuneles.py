@@ -422,6 +422,7 @@ class Tuneles(QObject):
         for clave in list(self._tuneles):
             self.detener(clave)
 
+    @Slot()
     def _al_salir(self) -> None:
         """CODE se cierra: se mata lo que se comparte ya, y el borrado en el servicio sigue solo (aparte)."""
         for clave, proceso in list(self._procesos.items()):

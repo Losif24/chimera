@@ -11,6 +11,8 @@ Rectangle {
     property color dot: "transparent"
     //: Explicación al pasar el ratón ("" = ninguna).
     property string tip: ""
+    //: Más baja y con menos aire (filtros de la lista de ANÁLISIS); por defecto, la de siempre.
+    property bool compacta: false
     signal toggled()
     //: doble clic izquierdo — distinto del clic simple, que sólo filtra.
     signal activated()
@@ -20,8 +22,8 @@ Rectangle {
                                : checked ? theme.accent
                                : mouse.containsMouse ? theme.ink : theme.ink_dim
 
-    implicitHeight: theme.pill_h || 26
-    implicitWidth: row.implicitWidth + 20
+    implicitHeight: compacta ? 22 : (theme.pill_h || 26)
+    implicitWidth: row.implicitWidth + (compacta ? 16 : 20)
     radius: height / 2
     color: solid ? (mouse.containsMouse ? Qt.darker(theme.accent, 1.1) : theme.accent)
          : checked ? theme.accent_soft
@@ -54,10 +56,10 @@ Rectangle {
     Row {
         id: row
         anchors.centerIn: parent
-        spacing: 6
+        spacing: pill.compacta ? 5 : 6
 
         Rectangle {
-            width: 7; height: 7; radius: 2
+            width: pill.compacta ? 6 : 7; height: width; radius: 2
             color: pill.dot
             // Se pregunta por el alfa: un color de tipo `color` no se compara con "transparent".
             visible: pill.dot.a > 0

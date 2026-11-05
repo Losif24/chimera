@@ -105,6 +105,47 @@ CATEGORICAL: tuple[str, ...] = (
     "#B388FF", "#2EC5C5", "#FF7A5C", "#7C8CFF",
 )
 
+#: Dominios de la arquitectura y su color (rama y capas): el mapa se lee por barrios antes que
+#: por archivos. Orden de la tabla de palabras = desempate; la carpeta más honda manda.
+DOMAIN_COLORS: dict[str, str] = {
+    "core": "#4C9AFF", "ui": "#22D3EE", "analysis": "#B388FF", "indicators": "#4ADE9B",
+    "data": "#F2C744", "orchestration": "#FF8A3D", "external": "#7C7C85",
+}
+_DOMAIN_WORDS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("external", frozenset({"vendor", "third_party", "thirdparty", "3rdparty", "external", "extern",
+                            "deps", "node_modules", "site-packages", "libs"})),
+    ("indicators", frozenset({"indicators", "indicator", "indicadores", "signals", "senales",
+                              "strategies", "estrategias"})),
+    ("analysis", frozenset({"analysis", "analisis", "análisis", "analytics", "metrics", "stats",
+                            "ml", "learning", "aprendizaje"})),
+    ("data", frozenset({"data", "datos", "store", "storage", "db", "database", "repository",
+                        "persistence", "cache", "io", "models", "schemas", "migrations"})),
+    ("orchestration", frozenset({"orchestration", "services", "service", "engine", "engines",
+                                 "pipeline", "workers", "jobs", "tasks", "scheduler", "bridge",
+                                 "controllers", "api", "server", "cli"})),
+    ("ui", frozenset({"ui", "qml", "gui", "view", "views", "components", "widgets", "screens",
+                      "pages", "features", "frontend", "render", "web", "templates", "styles", "assets"})),
+    ("core", frozenset({"core", "kernel", "base", "common", "shared", "lib", "utils", "util",
+                        "helpers", "domain", "types", "config", "model"})),
+)
+#: Sin palabra conocida, por turno entre los seis con color (el gris queda para lo de fuera).
+_DOMAIN_TURNO = ("core", "ui", "analysis", "indicators", "data", "orchestration")
+
+
+def domain_of(name: str) -> str:
+    """El dominio de una carpeta («core/analysis» → analysis); "" si ninguna parte suena."""
+    for parte in reversed(name.replace("\\", "/").lower().split("/")):
+        for dominio, palabras in _DOMAIN_WORDS:
+            if parte in palabras:
+                return dominio
+    return ""
+
+
+def domain_color(name: str, turno: int) -> str:
+    """Su color de dominio; sin dominio, el que le toque por `turno` (su puesto entre las carpetas)."""
+    return DOMAIN_COLORS[domain_of(name) or _DOMAIN_TURNO[turno % len(_DOMAIN_TURNO)]]
+
+
 #: Los ocho del arcoíris de sangría de CODE, que conserva su paleta de siempre.
 ARCOIRIS_CODE: tuple[str, ...] = (
     "#4C9AFF", "#4ADE9B", "#E04A9B", "#F2A63B",

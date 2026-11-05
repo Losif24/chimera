@@ -1,21 +1,13 @@
 // CollapseTab.qml — la pestaña que colapsa un panel lateral a una tira de
 // iconos.
 //
-// Vive DEL TODO fuera del panel, pegada a su borde (`left: 100%` en CSS
-// sería esto): no a caballo, no la mitad dentro y la mitad fuera. Flota
-// sobre lo que haya al otro lado sin tocar el ancho del panel, porque es
-// un hijo posicionado con anchors, no un miembro del Layout.
+// Una cápsula centrada SOBRE el tirador del SplitView: el tirador la parte
+// en dos mitades iguales, así no hay bordes que se pisen con los del panel.
+// Flota (hija posicionada, no del Layout) sin tocar el ancho del panel.
 //
-// Sólo el lado de fuera lleva esquina redondeada — el lado pegado al panel
-// va recto, como si naciera de él y no como una pastilla suelta al lado.
-// Qt Quick no tiene radio por esquina en Rectangle, así que se dibuja
-// redondo entero y se tapa el lado pegado con un rectángulo recto encima.
-//
-// La flecha no mira «a la izquierda» o «a la derecha» porque sí: mira
-// hacia donde va a aparecer el panel si se pulsa. Colapsado, hacia donde
-// se abre; expandido, hacia donde se cierra. Eso es lo mismo que decir
-// «colapsado apunta hacia el panel, expandido apunta hacia fuera», y por
-// eso el sentido depende de qué lado está pegado, no de un valor fijo.
+// La flecha mira hacia donde va a moverse el borde al pulsar: colapsado,
+// hacia donde se abre; expandido, hacia donde se cierra. El sentido depende
+// de qué lado está el panel (`attachedLeft`), no de un valor fijo.
 import QtQuick
 import QtQuick.Controls.Basic
 
@@ -32,32 +24,26 @@ Rectangle {
 
     readonly property bool pointsRight: attachedLeft ? collapsed : !collapsed
 
-    implicitWidth: 18
-    implicitHeight: 44
-    radius: 9
+    implicitWidth: 14
+    implicitHeight: 40
+    radius: width / 2
     color: mouse.containsMouse ? theme.raised : theme.surface
     border.width: 1
     border.color: mouse.containsMouse ? theme.border_strong : theme.border
     Behavior on color { ColorAnimation { duration: theme.fast } }
     Behavior on border.color { ColorAnimation { duration: theme.fast } }
+    //: Se hunde al 96 % al pulsar, como Pill e IconButton.
+    scale: mouse.pressed && theme.reducedMotion !== true ? 0.96 : 1.0
+    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
 
-    // Cuadra el lado pegado al panel tapando su esquina redonda: sin esto
-    // las cuatro esquinas salen redondas y la pestaña parece flotar suelta
-    // en vez de nacer del borde del panel.
-    Rectangle {
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.left: tab.attachedLeft ? parent.left : undefined
-        anchors.right: tab.attachedLeft ? undefined : parent.right
-        width: parent.radius
-        color: parent.color
-        Behavior on color { ColorAnimation { duration: theme.fast } }
-    }
+    //: Sombra corta de dos capas: se lee por encima del tirador y del mapa.
+    Rectangle { z: -1; x: -1; y: 1; width: parent.width + 2; height: parent.height + 2; radius: parent.radius + 1; color: "#26000000" }
+    Rectangle { z: -2; x: -2; y: 3; width: parent.width + 4; height: parent.height + 4; radius: parent.radius + 2; color: "#14000000" }
 
     IconoFundido {
         anchors.centerIn: parent
         name: "chevron-right"
-        size: 12
+        size: 10
         tint: mouse.containsMouse ? theme.ink : theme.ink_dim
         rotation: tab.pointsRight ? 0 : 180
         Behavior on rotation { NumberAnimation { duration: theme.normal; easing.type: Easing.OutCubic } }
@@ -65,7 +51,10 @@ Rectangle {
 
     MouseArea {
         id: mouse
+        //: 4 px más de blanco arriba y abajo: la cápsula es fina, el clic no.
         anchors.fill: parent
+        anchors.topMargin: -4
+        anchors.bottomMargin: -4
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: tab.activated()

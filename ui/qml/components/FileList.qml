@@ -27,7 +27,10 @@ ColumnLayout {
         list.positionViewAtIndex(i, ListView.Contain);
     }
 
-    spacing: theme.space_2
+    spacing: 6
+
+    //: Alto de cada fila (archivos y símbolos): denso, pero con el clic fácil.
+    readonly property int filaAlto: 24
 
     function focusSearch() { search.focusInput(); }
     function revealSelected() {
@@ -44,6 +47,8 @@ ColumnLayout {
     FilterField {
         Layout.fillWidth: true
         id: search
+        compact: true
+        Layout.preferredHeight: 26
         placeholder: "buscar archivo o símbolo…"
         shortcutHint: "/"
         flechas: true
@@ -65,9 +70,9 @@ ColumnLayout {
     ListView {
         id: papeles
         Layout.fillWidth: true
-        Layout.preferredHeight: theme.pill_h || 26
+        Layout.preferredHeight: 22
         orientation: ListView.Horizontal
-        spacing: 5
+        spacing: 4
         clip: true
         // Sin inercia: con ella un clic durante el deslizamiento sólo lo frenaba y no elegía el papel.
         interactive: false
@@ -76,6 +81,7 @@ ColumnLayout {
         delegate: Pill {
             required property var modelData
             required property int index
+            compacta: true
             label: modelData.label === "todos los papeles" ? "todos" : modelData.label
             dot: modelData.value ? modelData.color : "transparent"
             checked: roleFilter === modelData.value
@@ -150,7 +156,7 @@ ColumnLayout {
             flickDeceleration: 3000
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(
-                contentHeight, 26 * 5)
+                contentHeight, root.filaAlto * 5)
             clip: true
             spacing: 1
             model: root.symbolHits
@@ -159,7 +165,7 @@ ColumnLayout {
 
             delegate: Rectangle {
                 width: symbolList.width
-                height: theme.row_h || 26
+                height: root.filaAlto
                 radius: theme.radius_small
                 color: symbolHover.containsMouse ? theme.raised : "transparent"
                 Behavior on color { ColorAnimation { duration: theme.fast } }
@@ -167,12 +173,12 @@ ColumnLayout {
                 Text {
                     id: symbolName
                     anchors.left: parent.left
-                    anchors.leftMargin: 12
+                    anchors.leftMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.name
                     elide: Text.ElideRight
                     width: Math.min(implicitWidth, parent.width * 0.55)
-                    font.pixelSize: theme.body
+                    font.pixelSize: theme.small
                     font.family: theme.mono
                     color: theme.ink_dim
                 }
@@ -180,7 +186,7 @@ ColumnLayout {
                     anchors.left: symbolName.right
                     anchors.leftMargin: 8
                     anchors.right: parent.right
-                    anchors.rightMargin: 9
+                    anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.kind + "  ·  " + modelData.path.split("/").pop()
                     elide: Text.ElideMiddle
@@ -225,32 +231,34 @@ ColumnLayout {
 
         delegate: Rectangle {
             width: list.width
-            height: theme.row_h || 26
+            height: root.filaAlto
             radius: theme.radius_small
             // `raised` y no `background`: sobre negro puro, el ratón no señalaba nada.
             color: model.path === root.selectedPath ? theme.raised
                  : hover.containsMouse ? theme.raised : "transparent"
             Behavior on color { ColorAnimation { duration: theme.fast } }
 
+            // El papel, como cuadradito (no raya de borde); lo elegido lo dice el fondo.
             Rectangle {
-                width: 3
-                height: parent.height - 8
-                radius: 1.5
-                x: 0
+                id: papelMarca
+                width: 6
+                height: 6
+                radius: 2
+                x: 8
                 anchors.verticalCenter: parent.verticalCenter
                 color: model.roleColor
-                opacity: model.path === root.selectedPath ? 1 : 0.55
+                opacity: model.path === root.selectedPath ? 1 : 0.7
             }
 
             Text {
                 id: nameText
-                anchors.left: parent.left
-                anchors.leftMargin: 12
+                anchors.left: papelMarca.right
+                anchors.leftMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 // Ancho natural hasta donde quepa: detrás, en gris, su carpeta.
-                width: Math.min(implicitWidth, fanIn.x - 18 - x)
+                width: Math.min(implicitWidth, fanIn.x - 12 - x)
                 elide: Text.ElideMiddle
-                font.pixelSize: theme.body
+                font.pixelSize: theme.small
                 font.family: theme.ui
                 font.weight: model.path === root.selectedPath ? Font.DemiBold
                                                               : Font.Normal
@@ -273,7 +281,7 @@ ColumnLayout {
             // Tres «__init__.py» seguidos no se distinguen sin saber de qué carpeta es cada uno.
             Text {
                 anchors.left: nameText.right
-                anchors.leftMargin: 7
+                anchors.leftMargin: 6
                 anchors.right: fanIn.left
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
@@ -282,14 +290,17 @@ ColumnLayout {
                 elide: Text.ElideLeft
                 color: theme.ink_faint
                 opacity: 0.8
-                font.pixelSize: theme.small
+                font.pixelSize: theme.tiny
                 font.family: theme.ui
             }
 
+            // Ancho fijo y alineado a la derecha: las cifras quedan en columna y la carpeta no baila.
             Text {
                 id: fanIn
                 anchors.right: parent.right
-                anchors.rightMargin: 9
+                anchors.rightMargin: 8
+                width: 20
+                horizontalAlignment: Text.AlignRight
                 anchors.verticalCenter: parent.verticalCenter
                 text: model.fanIn > 0 ? model.fanIn : ""
                 // Muy usado (20 o más) se dice con peso, no con color.

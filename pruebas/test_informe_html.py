@@ -151,7 +151,7 @@ class Cuaderno(unittest.TestCase):
         doc.section("s").add(Table(["archivo", "líneas", "qué es"], [["TPOSweeper.hpp", "412", frase]],
                                    align=["left", "right", "left"]))
         html = CuadernoRenderer(para_qml(THEME.as_dict()), 420, "").render(doc)
-        self.assertIn('<table width="334"', html)                     # la tabla mide la celda
+        self.assertIn('<table width="342"', html)                     # la tabla mide la celda
         self.assertIn(">TPOSweeper.hpp</td>", html)                   # el nombre, entero
         self.assertIn("white-space:nowrap;background-color", html)    # nombres y cifras sin partir
         self.assertIn(frase.strip()[:40], html)

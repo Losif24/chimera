@@ -305,6 +305,7 @@ class Hub(QObject):
         self._escuchar()
         return True
 
+    @Slot()
     def _vigilar_launcher(self) -> None:
         if self._en_reserva() and not is_running("launcher"):
             QCoreApplication.quit()

@@ -380,6 +380,7 @@ class TerminalSession(QObject):
             if pty is not None:
                 _terminate(pty)                  # se cerró la pestaña mientras arrancaba
 
+    @Slot(int)
     def _al_arrancar(self, numero: int) -> None:
         pty, dato = self._nuevos.pop(numero, (None, ""))
         if numero != self._arranque:             # otro arranque (reiniciar) llegó después

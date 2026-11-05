@@ -14,7 +14,7 @@ import struct
 import sys
 import threading
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal, Slot
 
 from ..core.scan.walker import SKIP_DIRS
 
@@ -102,6 +102,7 @@ class Vigia(QObject):
         self._nombres, self._escritos = False, set()
         self._raiz = ""
 
+    @Slot(str, bool, list)
     def _al_cambiar(self, raiz: str, nombres_: bool = True, escritos: list | None = None) -> None:
         if raiz != self._raiz:
             return
@@ -109,6 +110,7 @@ class Vigia(QObject):
         self._escritos.update(escritos or [])
         self._espera.start()
 
+    @Slot()
     def _avisar(self) -> None:
         nombres_, escritos = self._nombres, sorted(self._escritos)
         self._nombres, self._escritos = False, set()

@@ -13,7 +13,8 @@ ColumnLayout {
     Item {
         id: tabStrip
         Layout.fillWidth: true
-        Layout.preferredHeight: theme.tab_h || 34
+        //: 30 px en cualquier densidad: las pestañas son navegación, no deben pesar más que el informe.
+        Layout.preferredHeight: 30
 
         property int visibleCount: tabRepeater.count
         readonly property bool overflowHasCurrent: {
@@ -61,19 +62,19 @@ ColumnLayout {
                     required property var modelData
                     required property int index
                     readonly property bool current: app.reportsPane.tab === modelData.id
-                    width: label.width + (theme.compacta ? 18 : 26)
+                    width: label.width + (theme.compacta ? 16 : 20)
                     height: tabStrip.height
                     visible: index < tabStrip.visibleCount
 
                     Row {
                         id: label
                         anchors.centerIn: parent
-                        spacing: 6
+                        spacing: 5
                         // En compacta, sólo el nombre: caben dos pestañas más sin el botón de «más».
                         IconoFundido {
                             visible: !theme.compacta
                             name: tabDelegate.modelData.icon
-                            size: 14
+                            size: 13
                             tint: tabDelegate.current ? theme.accent
                                  : tabMouse.containsMouse ? theme.ink : theme.ink_faint
                             anchors.verticalCenter: parent.verticalCenter
@@ -226,7 +227,7 @@ ColumnLayout {
             font.pixelSize: theme.body
         }
         onWidthChanged: {
-            app.reportsPane.setColumns(Math.floor((width - theme.space_4 - 10) / metrics.averageCharacterWidth));
+            app.reportsPane.setColumns(Math.floor((width - theme.space_3 * 2 - 10) / metrics.averageCharacterWidth));
             app.reportsPane.setAncho(width);
         }
         Component.onCompleted: app.reportsPane.setAncho(width)
@@ -235,10 +236,10 @@ ColumnLayout {
         TextEdit {
             id: body
             width: scroller.width
-            leftPadding: theme.space_4
-            rightPadding: theme.space_4
-            topPadding: theme.space_4
-            bottomPadding: theme.space_5
+            leftPadding: theme.space_3
+            rightPadding: theme.space_3
+            topPadding: theme.space_3
+            bottomPadding: theme.space_4
             text: app.reportsPane.html
             readOnly: true
             selectByMouse: true
@@ -259,14 +260,19 @@ ColumnLayout {
     RowLayout {
         id: actions
         Layout.fillWidth: true
-        Layout.margins: theme.space_2
-        spacing: theme.space_2
+        Layout.leftMargin: theme.space_2
+        Layout.rightMargin: theme.space_2
+        Layout.topMargin: 6
+        Layout.bottomMargin: 6
+        spacing: 6
 
         // Estrecho: las secundarias en icono (lo dice el tooltip); muy estrecho, también «Copiar informe».
         readonly property bool compact: width < 340
         readonly property bool estrecho: width < 480
 
         IconButton {
+            Layout.preferredHeight: 26
+            iconSize: 14
             iconName: "copy"
             text: actions.compact ? "" : "Copiar informe"
             accent: true
@@ -274,6 +280,8 @@ ColumnLayout {
             onClicked: { app.reportsPane.copy(); root.flash("Informe copiado"); }
         }
         IconButton {
+            Layout.preferredHeight: 26
+            iconSize: 14
             iconName: "cycle"
             tip: "Copia la cadena completa de dependencias del archivo elegido  (Ctrl+Shift+F)"
             text: actions.estrecho ? "" : "Flujo"
@@ -286,6 +294,8 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
         // Cuaderno (como un .ipynb) o documento: el mismo informe, otra lectura.
         IconButton {
+            Layout.preferredHeight: 26
+            iconSize: 14
             iconName: "book"
             text: actions.estrecho ? "" : (app.reportsPane.formato === "cuaderno" ? "Cuaderno" : "Documento")
             active: app.reportsPane.formato === "cuaderno"
@@ -294,12 +304,16 @@ ColumnLayout {
         }
         // El informe como cuaderno de Jupyter de verdad, para abrirlo en Jupyter o VS Code y compartirlo.
         IconButton {
+            Layout.preferredHeight: 26
+            iconSize: 14
             iconName: "share"
             text: actions.estrecho ? "" : ".ipynb"
             tip: "Guardar este informe como cuaderno .ipynb (Jupyter, VS Code)"
             onClicked: notebookDialog.open()
         }
         IconButton {
+            Layout.preferredHeight: 26
+            iconSize: 14
             iconName: "save"
             text: actions.estrecho ? "" : "MAPA.md"
             tip: "Escribe el README completo dentro del proyecto"

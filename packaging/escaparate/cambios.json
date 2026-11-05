@@ -249,5 +249,8 @@
   ],
   "1.24.1": [
     "Improvements Chimera Code Multiple windows"
+  ],
+  "1.25.0": [
+    "Improvements Analytics ui/ux Chimera"
   ]
 }

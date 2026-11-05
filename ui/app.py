@@ -13,6 +13,7 @@ quedarse abierto fingiendo que todo está bien.
 """
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import time
@@ -378,6 +379,7 @@ class AnfitrionCode(QObject):
             self._vigia.timeout.connect(self._vigilar_reserva)
         self._vigia.start()
 
+    @Slot()
     def _vigilar_reserva(self) -> None:
         """La del launcher se va con él. La que se quedó al cerrar CODE, al pasar
         `RESIDENTE_MAX_S` sin usarse o si la memoria se pone justa (con launcher, decide él)."""
@@ -604,6 +606,23 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
     return Ventana(role, engine, root, bridge, hub, updater)
 
 
+def _recolector_en_hilo_principal(app: QGuiApplication) -> None:
+    """El recolector de ciclos sólo en el hilo de la ventana: si salta en un hilo de fondo (maqueta,
+    flujo, pintado) destruye objetos de Qt ajenos a ese hilo y la aplicación se cuelga y se cierra."""
+    gc.disable()
+    vueltas = [0]
+
+    def recoger() -> None:
+        # Cada segundo lo joven; cada medio minuto, todo.
+        vueltas[0] += 1
+        gc.collect() if vueltas[0] % 30 == 0 else gc.collect(0)
+
+    temporizador = QTimer(app)
+    temporizador.setInterval(1000)
+    temporizador.timeout.connect(recoger)
+    temporizador.start()
+
+
 def run(project_name: str | None = None, role: str = "analysis",
         message: dict | None = None) -> int:
     """Abre la ventana de un rol.  Devuelve el código de salida."""
@@ -622,6 +641,7 @@ def run(project_name: str | None = None, role: str = "analysis",
     if escala and escala != "1":
         os.environ["QT_SCALE_FACTOR"] = escala
     app = QGuiApplication(sys.argv)
+    _recolector_en_hilo_principal(app)
     if escala and escala != "1":
         del os.environ["QT_SCALE_FACTOR"]
         ESCALA_ARRANQUE[0] = escala
