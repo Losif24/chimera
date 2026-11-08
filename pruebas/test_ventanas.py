@@ -198,6 +198,9 @@ class Ventanas(unittest.TestCase):
     def test_chimera_r_consola_script_tabla_grafica_y_ayuda(self):
         self._revisar(escenario("r"))
 
+    def test_chimera_terminal_recientes_cajon_y_pestanas(self):
+        self._revisar(escenario("chterminal"))
+
     def test_db_servidor_de_chimera_sin_xampp(self):
         self._revisar(escenario("servidor"))
 

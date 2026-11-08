@@ -1,7 +1,7 @@
 """
 portadas.py — la lámina fija de cada app en el launcher.
 
-CODE conserva el bucle animado de `portada.py`; ANÁLISIS, DB y R llevan cada
+CODE conserva el bucle animado de `portada.py`; ANÁLISIS, DB, R y TERMINAL llevan cada
 una su grabado, con el mismo tratamiento (tinta sepia sobre pergamino que se
 funde con el fondo) pero sin vídeo: una imagen quieta no gasta nada.
 
@@ -10,6 +10,7 @@ Fuentes (Rijksmuseum, CC0), en fuentes/:
   · pegaso_1512.jpg  — «Pegasus», Jacopo de' Barbari, RP-P-OB-1870 → DB
   · pegaso_1677.jpg  — «Bellerophon op Pegasus», Charles de La Haye según
                        Pietro da Cortona, RP-P-H-OB-207.731 → R
+  · belerofonte_1641.jpg — Belerofonte mata a la Quimera, según Rubens → TERMINAL
 
     python packaging/identidad/portadas.py [--vista]
 """
@@ -40,6 +41,7 @@ LAMINAS = {
     "analysis": ("quimera_1780.jpg", (40, 0, 2300, 1640)),
     "db": ("pegaso_1512.jpg", (0, 0, 2400, 1560)),
     "r": ("pegaso_1677.jpg", (380, 300, 2040, 1400)),
+    "terminal": ("belerofonte_1641.jpg", (230, 230, 1780, 1780)),
 }
 
 

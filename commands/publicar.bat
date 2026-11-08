@@ -19,7 +19,11 @@ rem   commands\publicar.bat --simular        solo ensena lo que haria
 rem   commands\publicar.bat -m "Mensaje"     con tu mensaje de commit
 rem   commands\publicar.bat --menor          fuerza 1.x+1.0 (o --mayor, --parche)
 rem   commands\publicar.bat --help
-python commands\publicar.py %*
+rem "python" puede ser otro (el de msys64 va antes en el PATH y no trae PySide6):
+rem se usa el 3.13 del lanzador "py" si lo tiene; si no, el "python" de siempre.
+set "PY=python"
+py -3.13 -c "import PySide6" >nul 2>nul && set "PY=py -3.13"
+%PY% commands\publicar.py %*
 if errorlevel 1 (
   if not defined CHIMERA_NOPAUSE pause
   exit /b 1

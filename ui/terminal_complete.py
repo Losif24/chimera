@@ -21,6 +21,7 @@ la línea que se está escribiendo y la carpeta donde está la shell de verdad
     ch-code / ch-an   proyectos de la biblioteca, carpetas y archivos
     ch-db             bases de datos (.db, .sqlite…) y carpetas
     ch-r / Rscript    scripts de R (.R) y carpetas
+    ch-t              proyectos de la biblioteca y carpetas
 
 Cada sugerencia trae la línea ENTERA ya reescrita (el panel borra lo tecleado y
 la escribe) y las posiciones que coinciden, para resaltarlas. Sin Qt: se prueba
@@ -563,7 +564,7 @@ def completar(linea: str, cwd: str, raiz: str = "", shell: str = "pwsh", carpeta
         salida = _hijos(antes, actual, cwd_ruta, shell, archivos=True, extensiones=(".txt",))
     elif comando in _ARCHIVOS and not actual.startswith("-"):
         salida = _hijos(antes, actual, cwd_ruta, shell, archivos=True, extensiones=_ARCHIVOS[comando])
-    elif comando in ("ch", "ch-an"):
+    elif comando in ("ch", "ch-an", "ch-t"):
         salida = _proyectos(antes, actual) + _hijos(antes, actual, cwd_ruta, shell)
     elif comando in _CUALQUIERA:
         salida = (_proyectos(antes, actual) if comando == "ch-code" else []) \

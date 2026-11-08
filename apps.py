@@ -39,6 +39,9 @@ APPS = (
         "DbApp.qml", "Losif24.Chimera.Db", "Chimera DB — bases de datos"),
     App("r", "r", "ChimeraR", "ch-r", "Chimera R", "R", "ChimeraR.ico", "chimera-r.png",
         "RApp.qml", "Losif24.Chimera.R", "Chimera R — análisis de datos"),
+    App("terminal", "terminal", "ChimeraTerminal", "ch-t", "Chimera Terminal", "TERMINAL",
+        "ChimeraTerminal.ico", "chimera-terminal.png", "TerminalApp.qml", "Losif24.Chimera.Terminal",
+        "Chimera Terminal — terminal"),
 )
 
 POR_ROL = {app.rol: app for app in APPS}

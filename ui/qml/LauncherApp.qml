@@ -87,6 +87,18 @@ ApplicationWindow {
             secondary: "Abrir script…",
             continuar: "CONTINUAR EN R",
             vacio: "Aún no has abierto nada en R. Pulsa ABRIR o «Abrir script…»."
+        },
+        // Pergamino también: la terminal de CODE en su propia ventana, «ch-t».
+        terminal: {
+            id: "terminal", name: "TERMINAL", tagline: "Tu terminal, con memoria",
+            description: "La terminal de CODE en su propia ventana: varias pestañas y shells, "
+                         + "completa rutas y comandos mientras escribes y recuerda las carpetas "
+                         + "y los comandos que usas para volver a ellos con un clic.",
+            features: ["Carpetas y comandos recientes", "Completa rutas al escribir", "Abre en CODE, ANÁLISIS y R"],
+            accent: "#D8D2C6", deep: "#1A1814", icon: appIcons.terminal,
+            secondary: "Abrir carpeta…",
+            continuar: "CARPETAS RECIENTES",
+            vacio: "Aún no has usado la terminal. Pulsa ABRIR o «Abrir carpeta…»."
         }
     })
     readonly property var current: win.apps[win.selectedApp]
@@ -98,11 +110,13 @@ ApplicationWindow {
     property var recentList: app.recentCode()
     property var recentDbList: app.recentDb()
     property var recentRList: app.recentR()
+    property var recentTerminalList: app.recentTerminal()
     function refreshLibrary() {
         win.projectList = app.projects();
         win.recentList = app.recentCode();
         win.recentDbList = app.recentDb();
         win.recentRList = app.recentR();
+        win.recentTerminalList = app.recentTerminal();
     }
 
     //: El botón de al lado de ABRIR: cada app el suyo.
@@ -110,6 +124,7 @@ ApplicationWindow {
         if (rol === "code") folderDialog.open();
         else if (rol === "db") baseDialog.open();
         else if (rol === "r") scriptDialog.open();
+        else if (rol === "terminal") terminalDialog.open();
         else proyectoDialog.open();
     }
     //: «Añadir proyecto…» lo indexa el launcher (`app.addProject`), sin abrir ANÁLISIS.
@@ -120,6 +135,7 @@ ApplicationWindow {
         if (rol === "code") return win.recentList;
         if (rol === "db") return win.recentDbList;
         if (rol === "r") return win.recentRList;
+        if (rol === "terminal") return win.recentTerminalList;
         return win.projectList;
     }
     onActiveChanged: { if (active) { refreshLibrary(); despertar(); } else presente = false; }
@@ -853,7 +869,7 @@ ApplicationWindow {
                             // tres a la vez (decodificadas en otro hilo) y cambiar de app
                             // es sólo un fundido: ni carga ni parpadeo.
                             Repeater {
-                                model: ["analysis", "db", "r"]
+                                model: ["analysis", "db", "r", "terminal"]
                                 delegate: Image {
                                     required property string modelData
                                     readonly property bool elegida: win.selectedApp === modelData
@@ -1192,7 +1208,7 @@ ApplicationWindow {
                                                 Text {
                                                     width: parent.width
                                                     text: card.rol === "code" ? card.modelData.title
-                                                          : card.rol === "db" || card.rol === "r" ? card.modelData.nombre : card.modelData.name
+                                                          : card.rol === "db" || card.rol === "r" || card.rol === "terminal" ? card.modelData.nombre : card.modelData.name
                                                     color: "#FFFFFF"
                                                     font.family: theme.ui
                                                     font.pixelSize: 11
@@ -1206,6 +1222,7 @@ ApplicationWindow {
                                                           : card.rol === "db" ? (card.modelData.conexion ? card.modelData.detalle
                                                                                                          : app.rutaNativa(card.modelData.carpeta || ""))
                                                           : card.rol === "r" ? app.rutaNativa(card.modelData.carpeta || "")
+                                                          : card.rol === "terminal" ? app.rutaNativa(card.modelData.padre || "")
                                                           : card.modelData.files + " archivos · " + Number(card.modelData.lines).toLocaleString(Qt.locale("es_CO"), "f", 0) + " líneas"
                                                     color: "#9A9080"
                                                     font.family: theme.ui
@@ -1229,6 +1246,7 @@ ApplicationWindow {
                                                     else if (card.rol === "db") win.openApp("db", { cmd: "abrirBase", path: card.modelData.ruta });
                                                     else if (card.rol === "r" && card.modelData.tipo === "carpeta") win.openApp("r", { cmd: "abrirCarpeta", folder: card.modelData.ruta });
                                                     else if (card.rol === "r") win.openApp("r", { cmd: "abrirScript", path: card.modelData.ruta });
+                                                    else if (card.rol === "terminal") win.openApp("terminal", { cmd: "abrirCarpeta", folder: card.modelData.ruta });
                                                     else if (card.rol === "analysis") win.openApp("analysis", { cmd: "openProject", name: card.modelData.name });
                                                     else if (card.modelData.kind === "project") win.openApp("code", { cmd: "openProject", name: card.modelData.value });
                                                     else win.openApp("code", { cmd: "openFolder", folder: card.modelData.value });
@@ -2252,6 +2270,12 @@ ApplicationWindow {
         title: "Abrir script en Chimera R"
         nameFilters: ["Scripts de R (*.R *.r)", "Todos los archivos (*)"]
         onAccepted: win.openApp("r", { cmd: "abrirScript", path: app.localPath(selectedFile.toString()) })
+    }
+
+    FolderDialog {
+        id: terminalDialog
+        title: "Abrir carpeta en Chimera Terminal"
+        onAccepted: win.openApp("terminal", { cmd: "abrirCarpeta", folder: app.localPath(selectedFolder.toString()) })
     }
 
     // La actualización pedida no llegó (el instalador falló o no terminó): se dice, con el registro

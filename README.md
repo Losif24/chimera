@@ -88,6 +88,7 @@ Instalado, Chimera son cinco `.exe` sobre la misma carpeta
 | `ChimeraAnalisis.exe` | ANÁLISIS: el grafo y los informes. |
 | `ChimeraDB.exe` | DB: bases SQLite, PostgreSQL y MySQL. |
 | `ChimeraR.exe` | R: scripts, consola, entorno, tablas, gráficas y ayuda de R. R va dentro (`{app}\r`): no hay que instalar nada. |
+| `ChimeraTerminal.exe` | TERMINAL: la terminal de CODE en su propia ventana, con carpetas y comandos recientes. |
 
 Se hablan por una tubería con nombre (`ui/ipc.py`): el doble clic en un
 archivo del grafo lo abre en CODE, «Ver en ANÁLISIS» (Ctrl+Alt+A) hace lo
@@ -116,7 +117,7 @@ Abrir CODE en frío cuesta segundos (Qt Quick y compilar el editor). Por eso:
 
 ### Desde Win+R, la terminal y el Explorador
 
-El instalador deja tres comandos (en Win+R y, en una terminal nueva, en
+El instalador deja estos comandos (en Win+R y, en una terminal nueva, en
 cualquier carpeta):
 
 | Comando | Qué abre |
@@ -129,13 +130,26 @@ cualquier carpeta):
 | `ch-an` · `ch-an .` · `ch-an TradingTuff` | ANÁLISIS con ese proyecto; una carpeta sin indexar se indexa |
 | `ch-db` · `ch-db tienda.db` · `ch-db "Conexión"` | DB con esa base o esa conexión guardada |
 | `ch-r` · `ch-r .` · `ch-r analisis.R` | R con esa carpeta de trabajo, o con ese script abierto |
+| `ch-t` · `ch-t .` · `ch-t TradingTuff` | Chimera Terminal en esa carpeta o en la raíz de ese proyecto |
 
-Son copias de los tres `.exe` con otro nombre (el nombre decide la ventana,
+Son copias de los `.exe` con otro nombre (el nombre decide la ventana,
 ver `chimera.py`), registradas en *App Paths* y con la carpeta en el `PATH`
 del usuario. Y en el clic derecho del Explorador: «Abrir con Chimera CODE»
 (carpetas, fondo de carpeta y archivos), «Analizar con Chimera» (carpetas),
-«Abrir con Chimera DB» (bases) y «Abrir con Chimera R» (scripts `.R`), con sus
+«Abrir con Chimera DB» (bases), «Abrir con Chimera R» (scripts `.R`) y «Abrir
+Chimera Terminal aquí» (carpetas y fondo de carpeta), con sus
 iconos. En Windows 11 salen dentro de «Mostrar más opciones».
+
+### Chimera Terminal por dentro
+
+Es el `TerminalDock` de CODE en su ventana (`ui/qml/TerminalApp.qml` +
+`ui/terminal_bridge.py`): pestañas, shells, dividir, buscar, completar rutas y
+comandos, historial y puertos, igual que allí. Cada pestaña comparte historial con
+CODE si cae dentro de un proyecto conocido. Además recuerda las carpetas por las que
+pasa la shell y deja fijar favoritas (`ui/terminal_lugares.py`, en
+`terminal_lugares.json`), y junta los comandos de todas las carpetas en un panel
+lateral; por debajo de 820 px el panel pasa a cajón. «Abrir en» manda la carpeta a
+CODE, ANÁLISIS o R.
 
 ### Chimera R por dentro
 

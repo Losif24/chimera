@@ -618,6 +618,15 @@ def encargo_para(rol: str, texto: str, cwd: Path) -> tuple[dict, str | None]:
         if por_ruta is not None:
             return por_ruta, None
         return {"cmd": "focus", "aviso": f"No encuentro «{texto.strip()}»: no es un script ni una carpeta."}, None
+    if rol == "terminal":
+        por_ruta = encargo_por_ruta(rol, texto, cwd)
+        if por_ruta is not None:
+            return por_ruta, None
+        # O un proyecto por su nombre: la pestaña, en su raíz.
+        proyecto = registry.find(texto.strip().strip('"'))
+        if proyecto is not None:
+            return {"cmd": "abrirCarpeta", "folder": str(proyecto.root)}, None
+        return {"cmd": "focus", "aviso": f"No encuentro «{texto.strip()}»: no es una carpeta ni un proyecto."}, None
     # Un enlace a una vista (`chimera://analisis/…`, de Ctrl+K → «Copiar el enlace»).
     from ..ui.paleta import leer_enlace
     enlace = leer_enlace(texto)
@@ -665,6 +674,14 @@ class R(Gui):
     usage = "r [script.R | carpeta]"
     summary = "abre Chimera R, análisis de datos con R (ChimeraR.exe, o «ch-r»)"
     role = "r"
+
+
+@command
+class Terminal(Gui):
+    name = "terminal"
+    usage = "terminal [carpeta | proyecto]"
+    summary = "abre Chimera Terminal (ChimeraTerminal.exe, o «ch-t»)"
+    role = "terminal"
 
 
 @command

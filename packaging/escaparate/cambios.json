@@ -252,5 +252,9 @@
   ],
   "1.25.0": [
     "Improvements Analytics ui/ux Chimera"
+  ],
+  "1.26.0": [
+    "Varias ventanas de CODE a la vez: abrirlo otra vez con CODE abierto abre una ventana más",
+    "Renombrar en CODE ya funciona y puedes crear archivos o carpetas en la ruta que quieras"
   ]
 }

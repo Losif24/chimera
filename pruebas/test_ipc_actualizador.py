@@ -156,6 +156,32 @@ class Canal(unittest.TestCase):
             self.assertEqual(resultado, [True])
             self.assertTrue(_esperar(lambda: len(recibidos) == 1))
             self.assertEqual(recibidos[0], {"cmd": "soloArchivo", "path": str(archivo.resolve())})
+            # Sólo la reserva, sin CODE abierto: abrirlo sin nada la despierta, no es otra ventana.
+            hilo = threading.Thread(target=lambda: rapida.intentar(["code"]))
+            hilo.start()
+            self.assertTrue(_esperar(lambda: len(recibidos) == 2, 10))
+            self.assertEqual(recibidos[1], {"cmd": "focus"})
+            hilo.join(10)
+        finally:
+            hub.close()
+
+    @unittest.skipUnless(sys.platform == "win32", "tuberías con nombre de Windows")
+    def test_abrir_code_otra_vez_es_una_ventana_mas(self):
+        """Inicio, Mayús+clic en la barra de tareas o `ch-code` a secas con CODE abierto: una
+        ventana nueva (como en cualquier editor). Las demás apps sólo salen al frente."""
+        from chimera import entrega_rapida as rapida
+        hub = ipc.Hub("code")
+        recibidos = []
+        hub.messageReceived.connect(recibidos.append)
+        self.assertTrue(hub.listen())
+        try:
+            resultado = []
+            hilo = threading.Thread(target=lambda: resultado.append(rapida.intentar(["code"])))
+            hilo.start()
+            self.assertTrue(_esperar(lambda: not hilo.is_alive(), 10))
+            self.assertEqual(resultado, [True])
+            self.assertTrue(_esperar(lambda: len(recibidos) == 1))
+            self.assertEqual(recibidos[0], {"cmd": "newWindow"})
         finally:
             hub.close()
 

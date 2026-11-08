@@ -172,7 +172,7 @@ def carga() -> None:
     esperar(250)
     check("launcher: biblioteca con el proyecto", js(v, "win.projectList.length") == 1)
     # Cada app en su puesto del carril (sale de `apps.py`), con Ctrl+1, Ctrl+2…
-    check("launcher: una pestaña por app", js(v, "app.apps.join(',')") == "code,analysis,db,r",
+    check("launcher: una pestaña por app", js(v, "app.apps.join(',')") == "code,analysis,db,r,terminal",
           js(v, "app.apps.join(',')"))
     QTest.keyClick(v.root, Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)
     esperar(250)
@@ -182,6 +182,10 @@ def carga() -> None:
     esperar(250)
     check("launcher: Ctrl+4 elige R", js(v, "win.selectedApp") == "r", js(v, "win.selectedApp"))
     check("launcher: R enseña lo último abierto en R", js(v, "win.current.continuar") == "CONTINUAR EN R")
+    QTest.keyClick(v.root, Qt.Key.Key_5, Qt.KeyboardModifier.ControlModifier)
+    esperar(250)
+    check("launcher: Ctrl+5 elige TERMINAL", js(v, "win.selectedApp") == "terminal", js(v, "win.selectedApp"))
+    check("launcher: TERMINAL enseña sus carpetas", js(v, "win.current.continuar") == "CARPETAS RECIENTES")
     js(v, "win.selectedApp = 'analysis'")
     esperar(250)
     # NOVEDADES con un historial de mentira: instalada, más nueva y anterior.
@@ -3455,9 +3459,45 @@ def reiniciar_lo_que_corre() -> None:
     v.cerrar()
 
 
+def chimera_terminal() -> None:
+    """Chimera Terminal («ch-t») con una shell de verdad: abre en la carpeta pedida, la
+    recuerda, el panel la enseña, se estrecha a cajón y Ctrl+Mayús+T abre otra pestaña."""
+    carpeta = registry.HOME / "taller"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    v = uiapp.montar("terminal", ipc.Hub("terminal", {"cmd": "abrirCarpeta", "folder": str(carpeta)}), Updater())
+    check("TERMINAL carga", v is not None)
+    if v is None:
+        return
+    check("TERMINAL: se minimiza desde la barra de tareas", se_minimiza_desde_la_barra(v))
+    ventana_sin_marco(v, "tApp", "TERMINAL")
+    misma = lambda a, b: os.path.normcase(str(a or "")).rstrip("\\/") == os.path.normcase(str(b)).rstrip("\\/")  # noqa: E731
+    check("TERMINAL: abre una pestaña", esperar(8000, lambda: js(v, "dock.count") == 1), js(v, "dock.count"))
+    check("TERMINAL: en la carpeta pedida", esperar(15000, lambda: misma(js(v, "tApp.carpetaActual"), carpeta)),
+          js(v, "tApp.carpetaActual"))
+    check("TERMINAL: la carpeta queda en recientes",
+          esperar(3000, lambda: any(misma(c["ruta"], carpeta) for c in js(v, "tApp.recientes") or [])),
+          js(v, "JSON.stringify(tApp.recientes)"))
+    js(v, f"app.fijarFavorita({json.dumps(str(carpeta))}, true)")
+    check("TERMINAL: fijada, sale en favoritas", esperar(2000, lambda: len(js(v, "tApp.favoritas") or []) == 1))
+    js(v, "tApp.showNormal(); tApp.width = 700")
+    esperar(200)
+    check("TERMINAL: estrecha, el panel pasa a cajón cerrado",
+          js(v, "tApp.angosta") is True and js(v, "tApp.panelVisible") is False)
+    js(v, "tApp.alternarPanel()")
+    esperar(100)
+    check("TERMINAL: y se abre encima", js(v, "tApp.panelVisible") is True)
+    js(v, "tApp.width = 1100")
+    esperar(200)
+    check("TERMINAL: ancha otra vez, panel fijo", js(v, "tApp.angosta") is False and js(v, "tApp.panelVisible") is True)
+    QTest.keyClick(v.root, Qt.Key.Key_T, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    check("TERMINAL: Ctrl+Mayús+T abre otra pestaña", esperar(8000, lambda: js(v, "dock.count") == 2), js(v, "dock.count"))
+    v.cerrar()
+    esperar(300)
+
+
 ESCENARIOS = {"carga": carga, "ipc": extremo_a_extremo, "gpu": gpu, "terminal": terminal_real,
               "pie": pie_y_formato,
-              "r": chimera_r,
+              "r": chimera_r, "chterminal": chimera_terminal,
               "tareas": compilar_y_ejecutar,
               "editor": editor_avanzado, "ejecutar": ejecutar_python, "dividir": editor_dividido,
               "ajuste": linea_y_ajuste, "columna": seleccion_en_columna, "sesion": sesion_restaurada,

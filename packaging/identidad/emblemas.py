@@ -53,6 +53,9 @@ SELLOS = {
     # anillo pergamino, como DB.
     "chimera-r": dict(caja=(312, 28, 184), borrar=[(312, 188, 405, 212), (480, 135, 496, 212)],
                       anillo=(226, 222, 214), ico="ChimeraR.ico", chico="silueta"),
+    # La cabeza del león de la Quimera, rugiendo hacia arriba; anillo pergamino, como DB y R.
+    "chimera-terminal": dict(caja=(528, 445, 175), borrar=[(528, 445, 545, 470)],
+                             anillo=(226, 222, 214), ico="ChimeraTerminal.ico", chico="silueta"),
 }
 
 

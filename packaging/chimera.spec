@@ -6,6 +6,7 @@
 #   ChimeraAnalisis.exe  ANÁLISIS
 #   ChimeraDB.exe        DB
 #   ChimeraR.exe         R
+#   ChimeraTerminal.exe  Terminal
 #
 # Todos son el mismo programa: `chimera.py` mira el nombre del .exe y abre su
 # ventana. Comparten `_internal` (Qt, Python, QML), así que cada uno más cuesta
@@ -81,7 +82,7 @@ datas = [
 ]
 for name in [app.icono for app in APPS] + [app.imagen for app in APPS] + ["chimera-portada.mp4",
                                                                         "chimera-portada.png"] \
-        + [f"chimera-portada-{rol}.png" for rol in ("analysis", "db", "r")]:
+        + [f"chimera-portada-{rol}.png" for rol in ("analysis", "db", "r", "terminal")]:
     datas.append((os.path.join(ICON, name), "chimera/icon"))
 
 # Módulos de Qt que el programa no usa y PyInstaller arrastra igual al copiar

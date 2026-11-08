@@ -15,7 +15,7 @@ import sys
 
 #: Lo que ocupa cada reserva, en MB (aprox., con su ventana creada; la de
 #: CODE lleva además el último proyecto montado: índice, árbol y pestañas).
-COSTE_MB = {"code": 380, "analysis": 280, "db": 200, "r": 220}
+COSTE_MB = {"code": 380, "analysis": 280, "db": 200, "r": 220, "terminal": 160}
 
 #: Lo que se deja siempre libre: lo mayor de un mínimo fijo y una fracción de la RAM.
 SUELO_MB = 1536

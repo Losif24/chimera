@@ -7,6 +7,7 @@ publicar.py — publicar Chimera sin pensar en versiones.
     python commands\\publicar.py -c "Un cambio" -c "Otro"   los cambios de la versión, sin preguntar
     python commands\\publicar.py --menor | --mayor  fuerza el tipo de salto
     python commands\\publicar.py 2.0.0              fuerza una versión concreta
+    python commands\\publicar.py --pruebas-completas  también las pruebas lentas de extremo a extremo
     python commands\\publicar.py --solo-instalador  construir y probar, sin subir nada
     python commands\\publicar.py --sin-escaparate   no tocar capturas ni el README público
 
@@ -348,7 +349,7 @@ def notas_release(version: str, cambios: list[str], archivos=(), commits=(),
         "El otro archivo (`ChimeraUpdate-…`) es la actualización ligera, sin R, que baja el launcher "
         "cuando R no ha cambiado.", "",
         "Una vez instalado, puedes abrirlo desde <kbd>Win</kbd> + <kbd>R</kbd> o desde cualquier terminal "
-        "con `ch`, `ch-code .`, `ch-an .`, `ch-db` o `ch-r .`.", "",
+        "con `ch`, `ch-code .`, `ch-an .`, `ch-db`, `ch-r .` o `ch-t .`.", "",
     ]
     if sha256:
         partes += ["<details>", "<summary>Verificar la integridad del instalador (SHA-256)</summary>", "",
@@ -529,9 +530,9 @@ def fallidas(salida: str) -> list[str]:
     return list(dict.fromkeys(_FALLIDA.findall(salida)))
 
 
-def _correr_mostrando(args: list[str], cwd: Path) -> tuple[int, str]:
+def _correr_mostrando(args: list[str], cwd: Path, env: dict | None = None) -> tuple[int, str]:
     """Como `correr`, pero además de enseñar la salida al momento (los puntos también) la devuelve."""
-    p = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     leer = codecs.getincrementaldecoder("utf-8")(errors="replace")
     trozos = []
     while trozo := p.stdout.read1(4096):
@@ -542,10 +543,14 @@ def _correr_mostrando(args: list[str], cwd: Path) -> tuple[int, str]:
     return p.wait(), "".join(trozos)
 
 
-def pruebas() -> None:
-    paso("Pruebas")
+def pruebas(completas: bool = False) -> None:
+    """Por defecto, las rápidas: sin las de extremo a extremo (R de verdad, launcher con
+    reserva, GPU, PowerShell 7), que dependen de la RAM libre y de lo que corra en el equipo.
+    Los .exe se arrancan igual después (`probar_exes`). `--pruebas-completas` las corre todas."""
+    paso("Pruebas" if completas else "Pruebas (rápidas)")
+    env = dict(os.environ) if completas else {**os.environ, "CHIMERA_PRUEBAS_RAPIDAS": "1"}
     codigo, salida = _correr_mostrando(
-        [sys.executable, "-m", "unittest", "discover", "-s", f"{ROOT.name}/pruebas", "-t", "."], ROOT.parent)
+        [sys.executable, "-m", "unittest", "discover", "-s", f"{ROOT.name}/pruebas", "-t", "."], ROOT.parent, env)
     if not codigo:
         return
     # Las de ventanas miden tiempos: con el equipo cargado alguna se pasa. Se repite cada una sola,
@@ -556,7 +561,7 @@ def pruebas() -> None:
     aviso(f"{len(nombres)} prueba(s) fallaron: se repite cada una sola, por si fue la carga del equipo.")
     for nombre in nombres:
         print(f"  · {nombre}", flush=True)
-        if correr([sys.executable, "-m", "unittest", nombre], cwd=ROOT.parent).returncode:
+        if correr([sys.executable, "-m", "unittest", nombre], cwd=ROOT.parent, env=env).returncode:
             falla(f"«{nombre}» falla también sola: no se publica nada.")
     aviso("Solas pasan todas: era la carga del equipo. Se sigue.")
 
@@ -728,10 +733,10 @@ def actualizar_escaparate(notas: bool) -> None:
 
 
 # ── el guion ────────────────────────────────────────────────────────────────
-def construir(version: str, con_pruebas: bool) -> list[Path]:
+def construir(version: str, con_pruebas: bool, completas: bool = False) -> list[Path]:
     """Los dos instaladores: el completo primero (es el de las notas y el de instalar)."""
     if con_pruebas:
-        pruebas()
+        pruebas(completas)
     runtime_r()
     empaquetar()
     probar_exes()
@@ -752,6 +757,8 @@ def main() -> int:
     salto.add_argument("--mayor", dest="salto", action="store_const", const="mayor", help="fuerza X+1.0.0")
     parser.add_argument("--simular", action="store_true", help="enseña lo que haría, sin tocar nada")
     parser.add_argument("--sin-pruebas", action="store_true", help="no correr las pruebas")
+    parser.add_argument("--pruebas-completas", action="store_true",
+                        help="también las de extremo a extremo (más lentas; por defecto, las rápidas)")
     parser.add_argument("--solo-instalador", action="store_true", help="construir y probar sin subir nada")
     parser.add_argument("--borrador", action="store_true", help="la release queda como borrador")
     parser.add_argument("--sin-escaparate", action="store_true",
@@ -771,7 +778,7 @@ def main() -> int:
             if version != local:
                 escribir_version(version)
             try:
-                instaladores = construir(version, not opciones.sin_pruebas)
+                instaladores = construir(version, not opciones.sin_pruebas, opciones.pruebas_completas)
             finally:
                 (ROOT / "__init__.py").write_text(respaldo, encoding="utf-8", newline="\n")
             print("\nListo (sin subir): " + ", ".join(str(i) for i in instaladores))
@@ -834,7 +841,7 @@ def main() -> int:
     respaldo = (ROOT / "__init__.py").read_text(encoding="utf-8")
     escribir_version(version)
     try:
-        instaladores = construir(version, not opciones.sin_pruebas)
+        instaladores = construir(version, not opciones.sin_pruebas, opciones.pruebas_completas)
     except BaseException:
         (ROOT / "__init__.py").write_text(respaldo, encoding="utf-8", newline="\n")
         aviso(f"__init__.py vuelve a {local}: no se ha subido nada.")

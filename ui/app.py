@@ -83,7 +83,7 @@ APP_IMAGES = {rol: ICON_DIR / POR_ROL[rol].imagen for rol in VENTANAS}
 HERO_VIDEO = ICON_DIR / "chimera-portada.mp4"
 HERO_IMAGE = ICON_DIR / "chimera-portada.png"
 #: Cada app su lámina fija (ver `packaging/identidad/portadas.py`); CODE, el bucle animado.
-HERO_COVERS = {rol: ICON_DIR / f"chimera-portada-{rol}.png" for rol in ("analysis", "db", "r")}
+HERO_COVERS = {rol: ICON_DIR / f"chimera-portada-{rol}.png" for rol in ("analysis", "db", "r", "terminal")}
 
 
 #: La ventana raíz, el nombre y el icono de cada rol (ver `apps.py`).
@@ -552,6 +552,10 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
         from .r_bridge import RBridge
         bridge = RBridge()
         opened = False
+    elif role == "terminal":
+        from .terminal_bridge import TerminalBridge
+        bridge = TerminalBridge()
+        opened = False
     else:
         bridge = Bridge()
         # El reindexado automático lo lleva ANÁLISIS: dos procesos
@@ -573,7 +577,7 @@ def montar(role: str, hub: ipc.Hub, updater: Updater, project_name: str | None =
         bridge.poner_tema()
         context.setContextProperty("servidor", bridge.servidor)
         context.setContextProperty("empresa", bridge.empresa)
-    if role == "r":
+    if role in ("r", "terminal"):
         # Como DB: los colores de CODE y las medidas compactas de su rejilla.
         bridge.attach_context(context)
         bridge.poner_tema()
@@ -715,6 +719,10 @@ def _run_code(app: QGuiApplication, project_name: str | None, message: dict | No
             return 0
         hub = ipc.Hub("code", message)
         if not hub.listen():
+            # Abierto otra vez sin nada que abrir, con CODE ya abierto: una ventana más.
+            if message is None:
+                message = encargo = {"cmd": "newWindow"}
+                cmd = "newWindow"
             if ipc.deliver("code", encargo, patience_ms=15000):
                 return 0
             if cmd not in ("soloArchivo", "newWindow"):

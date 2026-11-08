@@ -87,6 +87,9 @@ def encargo_por_ruta(rol: str, texto: str, cwd: Path) -> dict | None:
         if ruta.is_file():
             return {"cmd": "abrirScript", "path": str(ruta)}
         return {"cmd": "abrirCarpeta", "folder": str(ruta)}
+    if rol == "terminal":
+        # Una pestaña en la carpeta; con un archivo, en la suya.
+        return {"cmd": "abrirCarpeta", "folder": str(ruta if ruta.is_dir() else ruta.parent)}
     return {"cmd": "abrirRuta", "path": str(ruta)}
 
 
@@ -145,7 +148,9 @@ def intentar(argv: list[str]) -> bool:
         except ValueError:
             return False
     elif not args:
-        mensaje = {"cmd": "focus"}
+        # Abrir CODE otra vez (Inicio, Mayús+clic en la barra de tareas, `ch-code`) con CODE ya
+        # abierto es una ventana más, como en cualquier editor. Las demás apps, al frente.
+        mensaje = {"cmd": "newWindow" if rol == "code" and _abierto(rol) else "focus"}
     elif len(args) == 1:
         mensaje = encargo_por_ruta(rol, args[0], Path.cwd())
     else:

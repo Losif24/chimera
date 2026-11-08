@@ -282,6 +282,20 @@ class LauncherBridge(QObject):
                                  "nombre": "Carpeta" if d.get("tipo") == "carpeta" else "Script de R"}])
                 for d in r_recientes.leer() if d["existe"]][:8]
 
+    @Slot(result="QVariantList")
+    def recentTerminal(self) -> list:
+        """Las últimas carpetas de Chimera Terminal que siguen ahí (hasta 8), las
+        favoritas antes (ver `ui/terminal_lugares.py`)."""
+        from . import terminal_lugares
+        fichas = terminal_lugares.favoritas() + terminal_lugares.carpetas()
+        vistas, out = set(), []
+        for d in fichas:
+            clave = os.path.normcase(d["ruta"])
+            if d["existe"] and clave not in vistas:
+                vistas.add(clave)
+                out.append(dict(d, iconos=[{"src": ICONO_CARPETA, "nombre": "Carpeta"}]))
+        return out[:8]
+
     @Slot()
     def reloadLibrary(self) -> None:
         self.libraryChanged.emit()

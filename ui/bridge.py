@@ -2882,6 +2882,21 @@ class Bridge(QObject):
             return {"ok": False, "error": str(error)}
         return {"ok": True, "error": ""}
 
+    @Slot(str, bool, result="QVariantMap")
+    def crearEnRuta(self, ruta: str, es_carpeta: bool) -> dict:
+        """«Nuevo archivo/carpeta» de CODE en cualquier ruta absoluta, dentro o fuera
+        de lo abierto; crea las carpetas intermedias. Devuelve la ruta final."""
+        try:
+            destino = archivos.crear_en_ruta(ruta, es_carpeta)
+        except (OSError, ValueError) as error:
+            return {"ok": False, "error": str(error), "path": ""}
+        return {"ok": True, "error": "", "path": destino.as_posix()}
+
+    @Slot(str, str, result="QVariantList")
+    def sugerirCarpetas(self, base: str, escrito: str) -> list:
+        """Las carpetas que completan lo escrito en «Ubicación» (ver `sugerir_carpetas`)."""
+        return archivos.sugerir_carpetas(base, escrito)
+
     @Slot(str, result=str)
     def languageForPath(self, path: str) -> str:
         """El lenguaje de un archivo por su extensión, sin que haga falta

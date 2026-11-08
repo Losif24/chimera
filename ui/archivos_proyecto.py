@@ -274,6 +274,51 @@ def crear_carpetas(raiz: str | Path, rel_padre: str, ruta: str) -> str:
     return _relativa(raiz, destino)
 
 
+def crear_en_ruta(destino: str | Path, carpeta: bool) -> Path:
+    """Crea un archivo o carpeta en una ruta ABSOLUTA cualquiera, con las carpetas
+    intermedias que falten. Sólo se validan los tramos nuevos: los que ya existen
+    (la unidad, «Program Files»…) se respetan tal cual."""
+    destino = Path(os.path.normpath(str(destino)))
+    if not destino.is_absolute():
+        raise ValueError("Falta la ubicación completa.")
+    if destino.exists():
+        raise ValueError(f"Ya existe «{destino.name}» en {destino.parent}.")
+    existente = destino
+    while not existente.exists() and existente.parent != existente:
+        existente = existente.parent
+    if not existente.is_dir():
+        raise ValueError(f"«{existente.name}» es un archivo, no una carpeta.")
+    for parte in destino.relative_to(existente).parts:
+        validar_nombre(parte)
+    try:
+        if carpeta:
+            destino.mkdir(parents=True)
+        else:
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.touch(exist_ok=False)
+    except PermissionError:
+        raise ValueError(f"Windows no deja escribir en {existente}: elige otra carpeta.") from None
+    return destino
+
+
+def sugerir_carpetas(base: str | Path, escrito: str, tope: int = 12) -> list[dict]:
+    """Carpetas para completar lo escrito en «Ubicación», como una terminal:
+    «src/ut» → hijas de src que empiezan (o contienen) «ut». Relativo a `base`
+    salvo que lo escrito ya sea una ruta absoluta."""
+    escrito = (escrito or "").replace("\\", "/")
+    corte = escrito.rfind("/")
+    padre_txt, parcial = (escrito[:corte + 1], escrito[corte + 1:]) if corte >= 0 else ("", escrito)
+    padre = Path(padre_txt) if Path(padre_txt or ".").is_absolute() else Path(base) / padre_txt
+    try:
+        hijas = [h.name for h in padre.iterdir() if h.is_dir() and h.name not in OCULTOS]
+    except OSError:
+        return []
+    clave = parcial.casefold()
+    empiezan = sorted((n for n in hijas if n.casefold().startswith(clave)), key=str.casefold)
+    contienen = sorted((n for n in hijas if clave and clave in n.casefold() and n not in empiezan), key=str.casefold)
+    return [{"nombre": n, "ruta": padre_txt + n} for n in (empiezan + contienen)[:tope]]
+
+
 def carpetas_vacias(raiz: str | Path, saltar: frozenset[str], tope: int = 40) -> list[str]:
     """Las carpetas sin un solo archivo dentro (las recién creadas para ordenar), relativas a la raíz."""
     import os

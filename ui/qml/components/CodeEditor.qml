@@ -2166,13 +2166,13 @@ VentanaSinMarco {
         return (!f.folder || f.folder === "(raíz)") ? "" : f.folder;
     }
 
-    //: Nuevo archivo o carpeta donde se está (lo elegido en el árbol), como en cualquier
-    //: editor; sin nada elegido, en la raíz. El diálogo dice dónde («Dentro de: …»).
+    //: Nuevo archivo o carpeta: la ubicación parte de lo elegido en el árbol, pero se puede
+    //: escribir otra (relativa a lo abierto o absoluta, con sugerencias) o elegirla con «Examinar».
     function nuevaEntrada(modo, carpetaArbol) {
         if (carpetaArbol === undefined) carpetaArbol = root._carpetaElegida();
         newEntryDialog.mode = modo;
-        newEntryDialog.carpetaArbol = carpetaArbol;
-        newEntryDialog.parentFolder = root._targetFolder(carpetaArbol);
+        newEntryDialog.base = root._openFolderPath();
+        newEntryDialog.ubicacionInicial = carpetaArbol;
         newEntryDialog.open();
     }
 
@@ -3320,16 +3320,20 @@ VentanaSinMarco {
                             sidebar.renombrando = (tree.model || [])[i].path;
                             tree.positionViewAtIndex(i, ListView.Contain);
                         }
-                        function terminarRenombrar() {
+                        //: Cuándo se abrió el campo: perder el foco justo al abrirse (un menú o el árbol
+                        //: que lo recuperan) no cuenta como «hacer clic fuera».
+                        property double renombrarDesde: 0
+                        function terminarRenombrar(sinFoco) {
                             sidebar.renombrando = "";
                             sidebar.renombrarError = "";
-                            arbolTeclas.forceActiveFocus();
+                            if (!sinFoco) arbolTeclas.forceActiveFocus();
                         }
                         //: Pide el cambio al disco; pestañas, árbol, git e índice se ponen al día al instante.
-                        function confirmarRenombrar(de, nombreNuevo) {
+                        //: `sinFoco`: al hacer clic fuera, el foco se queda donde se hizo clic.
+                        function confirmarRenombrar(de, nombreNuevo, sinFoco) {
                             var viejo = de.slice(de.lastIndexOf("/") + 1);
                             nombreNuevo = nombreNuevo.trim();
-                            if (nombreNuevo === "" || nombreNuevo === viejo) { sidebar.terminarRenombrar(); return; }
+                            if (nombreNuevo === "" || nombreNuevo === viejo) { sidebar.terminarRenombrar(sinFoco); return; }
                             var deAbs = root._rutaDeFila(de);
                             var r = app.renamePath(deAbs, nombreNuevo);
                             if (!r.ok) { sidebar.renombrarError = r.error; return; }
@@ -3345,7 +3349,7 @@ VentanaSinMarco {
                             Qt.callLater(function() {
                                 var j = sidebar._indiceDe(relNueva);
                                 if (j >= 0) sidebar.elegir(j);
-                                arbolTeclas.forceActiveFocus();
+                                if (!sinFoco) arbolTeclas.forceActiveFocus();
                             });
                         }
                         //: El teclado del árbol vive aquí y no en el ListView: éste pasa el foco a una fila, y
@@ -3907,6 +3911,7 @@ VentanaSinMarco {
                                     border.width: 1
                                     border.color: sidebar.renombrarError !== "" ? theme.danger : theme.accent
                                     onVisibleChanged: if (visible) {
+                                        sidebar.renombrarDesde = Date.now();
                                         editorNombre.text = modelData.name;
                                         editorNombre.forceActiveFocus();
                                         var punto = modelData.name.lastIndexOf(".");
@@ -3929,9 +3934,15 @@ VentanaSinMarco {
                                         Keys.onReturnPressed: sidebar.confirmarRenombrar(modelData.path, text)
                                         Keys.onEnterPressed: sidebar.confirmarRenombrar(modelData.path, text)
                                         Keys.onEscapePressed: sidebar.terminarRenombrar()
-                                        onActiveFocusChanged: if (!activeFocus && campoRenombrar.visible
-                                                                  && sidebar.renombrarError === "")
-                                            sidebar.terminarRenombrar()
+                                        // Clic fuera = guardar (como el Explorador). Justo al abrirse, se recupera el foco.
+                                        onActiveFocusChanged: {
+                                            if (activeFocus || !campoRenombrar.visible || sidebar.renombrarError !== "") return;
+                                            if (Date.now() - sidebar.renombrarDesde < 400) {
+                                                Qt.callLater(function() { if (campoRenombrar.visible) editorNombre.forceActiveFocus(); });
+                                                return;
+                                            }
+                                            sidebar.confirmarRenombrar(modelData.path, text, true);
+                                        }
                                     }
                                     ToolTip {
                                         visible: campoRenombrar.visible && sidebar.renombrarError !== ""
@@ -3951,6 +3962,14 @@ VentanaSinMarco {
                             property bool targetIsFolder: false
                             property string targetName: ""
                             property string targetLogo: ""
+                            property bool renombrarAlCerrar: false
+                            onClosed: if (renombrarAlCerrar) {
+                                renombrarAlCerrar = false;
+                                Qt.callLater(function() {
+                                    sidebar.elegida = sidebarFileMenu.targetPath;
+                                    sidebar.renombrarElegida();
+                                });
+                            }
                             menuWidth: 252
                             itemHeight: 26
                             elevated: true
@@ -3998,7 +4017,9 @@ VentanaSinMarco {
                                 hint: "F2"
                                 iconName: "edit"
                                 checkColumn: false
-                                onTriggered: Qt.callLater(function() { sidebar.elegida = sidebarFileMenu.targetPath; sidebar.renombrarElegida(); })
+                                // Al terminar de cerrarse el menú: al cerrarse devuelve el foco al árbol,
+                                // y si el campo ya estaba abierto lo perdía y se cerraba solo.
+                                onTriggered: sidebarFileMenu.renombrarAlCerrar = true
                             }
                             // Sólo tiene sentido con un proyecto de verdad detrás
                             // —el modo CODE (`root.standalone`) no tiene índice con
@@ -7483,19 +7504,62 @@ VentanaSinMarco {
     }
 
     // ── nuevo archivo / nueva carpeta ────────────────────────────────────────
+    //: Dónde y cómo se llama, los dos editables. «Ubicación» acepta una ruta relativa a lo
+    //: abierto o absoluta (otra unidad, fuera del proyecto) y sugiere carpetas como una terminal;
+    //: el nombre puede llevar subcarpetas («src/util/x.py»): se crean las que falten.
     Dialog {
         id: newEntryDialog
         anchors.centerIn: parent
         modal: true
-        width: 380
+        width: 480
         title: newEntryDialog.mode === "folder" ? "Nueva carpeta" : "Nuevo archivo"
         header: CabeceraDialogo { texto: newEntryDialog.title }
         padding: theme.space_3
 
         property string mode: "file"          // "file" | "folder"
-        property string parentFolder: ""      // ruta ya resuelta por _targetFolder()
-        property string carpetaArbol: ""      // la misma, como la ve el árbol ("" = raíz)
+        property string base: ""              // la carpeta abierta, absoluta ("" = ninguna)
+        property string ubicacionInicial: ""  // la carpeta del árbol elegida, relativa a `base`
         property string error: ""
+        property var sugerencias: []
+        property int sugerida: -1
+
+        function _limpia(t) { return t.trim().replace(/\\/g, "/"); }
+        function _esAbsoluta(t) { return /^([A-Za-z]:\/|\/)/.test(t); }
+        //: La carpeta donde caerá, absoluta.
+        function carpetaFinal() {
+            var u = _limpia(ubicacionField.text).replace(/\/+$/, "");
+            if (_esAbsoluta(u) || /^[A-Za-z]:$/.test(u)) return /^[A-Za-z]:$/.test(u) ? u + "/" : u;
+            if (!base) return "";
+            return u ? base + "/" + u : base;
+        }
+        function rutaFinal() {
+            var n = _limpia(entryNameField.text).replace(/\/+$/, "");
+            if (!n) return "";
+            if (_esAbsoluta(n)) return n;
+            var c = carpetaFinal();
+            if (!c) return "";
+            return (c.slice(-1) === "/" ? c : c + "/") + n.replace(/^\/+/, "");
+        }
+        function sugerir() {
+            sugerencias = base || _esAbsoluta(_limpia(ubicacionField.text))
+                ? app.sugerirCarpetas(base, _limpia(ubicacionField.text)) : [];
+            sugerida = -1;
+        }
+        function aceptarSugerencia(i) {
+            if (i < 0 || i >= sugerencias.length) return;
+            ubicacionField.text = sugerencias[i].ruta + "/";
+            ubicacionField.cursorPosition = ubicacionField.text.length;
+            sugerir();
+        }
+        //: Con «Examinar»: dentro de lo abierto queda relativa, fuera, absoluta.
+        function ponerCarpeta(abs) {
+            abs = abs.replace(/\\/g, "/").replace(/\/+$/, "");
+            var b = base.toLowerCase();
+            if (b && abs.toLowerCase() === b) ubicacionField.text = "";
+            else if (b && abs.toLowerCase().indexOf(b + "/") === 0) ubicacionField.text = abs.slice(base.length + 1);
+            else ubicacionField.text = abs;
+            entryNameField.forceActiveFocus();
+        }
 
         background: Rectangle {
             color: theme.overlay
@@ -7505,30 +7569,27 @@ VentanaSinMarco {
         }
 
         onOpened: {
+            ubicacionField.text = newEntryDialog.ubicacionInicial;
             entryNameField.text = "";
             newEntryDialog.error = "";
+            newEntryDialog.sugerencias = [];
             entryNameField.forceActiveFocus();
         }
 
         contentItem: ColumnLayout {
-            spacing: theme.space_3
+            spacing: theme.space_2
 
             Text {
-                Layout.fillWidth: true
-                text: newEntryDialog.parentFolder
-                      ? "Dentro de: " + newEntryDialog.parentFolder
-                      : "En la raíz"
-                elide: Text.ElideMiddle
-                color: theme.ink_faint
+                text: "Nombre"
+                color: theme.ink_dim
                 font.pixelSize: theme.small
-                font.family: theme.mono
+                font.family: theme.ui
             }
-
             TextField {
                 id: entryNameField
                 HoverHandler { cursorShape: Qt.IBeamCursor }
                 Layout.fillWidth: true
-                placeholderText: newEntryDialog.mode === "folder" ? "nombre-de-carpeta" : "archivo.py"
+                placeholderText: newEntryDialog.mode === "folder" ? "nombre-de-carpeta  (o a/b/c)" : "archivo.py  (o carpeta/archivo.py)"
                 font.family: theme.mono
                 font.pixelSize: theme.body
                 color: theme.ink
@@ -7541,7 +7602,126 @@ VentanaSinMarco {
                     border.color: entryNameField.activeFocus ? theme.accent : theme.border
                 }
                 onTextChanged: newEntryDialog.error = ""
-                Keys.onReturnPressed: if (entryNameField.text.trim() !== "") createEntryButton.clicked()
+                Keys.onReturnPressed: if (createEntryButton.enabled) createEntryButton.clicked()
+                Keys.onEnterPressed: if (createEntryButton.enabled) createEntryButton.clicked()
+            }
+
+            Text {
+                Layout.topMargin: theme.space_1
+                text: "Ubicación"
+                color: theme.ink_dim
+                font.pixelSize: theme.small
+                font.family: theme.ui
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: theme.space_2
+                TextField {
+                    id: ubicacionField
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    Layout.fillWidth: true
+                    placeholderText: newEntryDialog.base ? "la raíz  (o src/, o C:/otra/carpeta)" : "C:/ruta/de/la/carpeta"
+                    font.family: theme.mono
+                    font.pixelSize: theme.body
+                    color: theme.ink
+                    selectByMouse: true
+                    leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
+                    background: Rectangle {
+                        color: theme.surface
+                        radius: theme.radius_small
+                        border.width: 1
+                        border.color: ubicacionField.activeFocus ? theme.accent : theme.border
+                    }
+                    onTextEdited: { newEntryDialog.error = ""; newEntryDialog.sugerir(); }
+                    onActiveFocusChanged: if (activeFocus) newEntryDialog.sugerir()
+                    Keys.onDownPressed: newEntryDialog.sugerida = Math.min(newEntryDialog.sugerida + 1, newEntryDialog.sugerencias.length - 1)
+                    Keys.onUpPressed: newEntryDialog.sugerida = Math.max(newEntryDialog.sugerida - 1, -1)
+                    Keys.onTabPressed: function(e) {
+                        if (newEntryDialog.sugerencias.length) {
+                            newEntryDialog.aceptarSugerencia(Math.max(newEntryDialog.sugerida, 0));
+                            e.accepted = true;
+                        } else e.accepted = false;
+                    }
+                    Keys.onReturnPressed: {
+                        if (newEntryDialog.sugerida >= 0) newEntryDialog.aceptarSugerencia(newEntryDialog.sugerida);
+                        else if (createEntryButton.enabled) createEntryButton.clicked();
+                    }
+                    Keys.onEscapePressed: function(e) {
+                        if (newEntryDialog.sugerencias.length) { newEntryDialog.sugerencias = []; e.accepted = true; }
+                        else e.accepted = false;
+                    }
+                }
+                IconButton {
+                    width: 104
+                    iconName: "folder"
+                    text: "Examinar"
+                    onClicked: {
+                        var c = newEntryDialog.carpetaFinal();
+                        if (c) ubicacionDialog.currentFolder = "file:///" + c;
+                        ubicacionDialog.open();
+                    }
+                }
+            }
+
+            //: Carpetas que completan lo escrito: clic, Tab o ↑↓ + Intro.
+            Rectangle {
+                Layout.fillWidth: true
+                visible: ubicacionField.activeFocus && newEntryDialog.sugerencias.length > 0
+                Layout.preferredHeight: visible ? Math.min(listaSugerencias.contentHeight, 6 * 24) + 8 : 0
+                color: theme.surface
+                radius: theme.radius_small
+                border.width: 1
+                border.color: theme.border
+                ListView {
+                    id: listaSugerencias
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: newEntryDialog.sugerencias
+                    currentIndex: newEntryDialog.sugerida
+                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    delegate: Rectangle {
+                        width: ListView.view.width
+                        height: 24
+                        radius: theme.radius_small
+                        color: index === newEntryDialog.sugerida || filaSug.containsMouse ? theme.raised : "transparent"
+                        Row {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+                            Icon { name: "folder"; size: 13; tint: theme.ink_dim; anchors.verticalCenter: parent.verticalCenter }
+                            Text {
+                                text: modelData.nombre
+                                color: theme.ink
+                                font.pixelSize: theme.small
+                                font.family: theme.mono
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                        MouseArea {
+                            id: filaSug
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: newEntryDialog.aceptarSugerencia(index)
+                        }
+                    }
+                }
+            }
+
+            //: Dónde quedará exactamente, siempre a la vista.
+            Text {
+                Layout.fillWidth: true
+                Layout.topMargin: theme.space_1
+                text: newEntryDialog.rutaFinal()
+                      ? "Se creará: " + newEntryDialog.rutaFinal()
+                      : (newEntryDialog.carpetaFinal() ? "En: " + newEntryDialog.carpetaFinal() : "Escribe una ubicación completa")
+                elide: Text.ElideMiddle
+                color: theme.ink_faint
+                font.pixelSize: theme.small
+                font.family: theme.mono
             }
 
             Text {
@@ -7574,36 +7754,47 @@ VentanaSinMarco {
                     width: 110
                     text: "Crear"
                     accent: true
-                    enabled: entryNameField.text.trim() !== ""
+                    enabled: newEntryDialog.rutaFinal() !== ""
                     onClicked: {
-                        var name = entryNameField.text.trim();
-                        var relPath = newEntryDialog.parentFolder
-                            ? newEntryDialog.parentFolder + "/" + name : name;
-                        var result = newEntryDialog.mode === "folder"
-                            ? app.createFolder(relPath) : app.createFile(relPath);
+                        var esCarpeta = newEntryDialog.mode === "folder";
+                        var result = app.crearEnRuta(newEntryDialog.rutaFinal(), esCarpeta);
                         if (!result.ok) {
                             newEntryDialog.error = result.error;
                             return;
                         }
                         newEntryDialog.close();
+                        var abs = result.path;
+                        var base = root._openFolderPath();
+                        var dentroDeLoAbierto = base && abs.toLowerCase().indexOf(base.toLowerCase() + "/") === 0;
+                        if (!dentroDeLoAbierto) {
+                            // Fuera de lo abierto: no sale en el árbol; el archivo se abre igual.
+                            if (esCarpeta) root.flash("Carpeta creada en " + abs);
+                            else { root.openFile(abs); root.flash("Creado fuera de la carpeta abierta: " + abs); }
+                            return;
+                        }
                         sidebar.reload();
                         if (!root.standalone) app.projects.reindex();
                         // Que se vea dónde quedó: su carpeta abierta y la fila elegida.
-                        var enArbol = (newEntryDialog.carpetaArbol ? newEntryDialog.carpetaArbol + "/" : "")
-                                      + name.replace(/\\/g, "/").replace(/\/+$/, "");
-                        var corte = enArbol.lastIndexOf("/");
-                        if (newEntryDialog.mode === "folder") {
-                            sidebar.revealFolder(enArbol);
-                            sidebar.elegida = enArbol;          // lo siguiente que se cree, dentro
+                        var rel = abs.slice(base.length + 1);
+                        var corte = rel.lastIndexOf("/");
+                        if (esCarpeta) {
+                            sidebar.revealFolder(rel);
+                            sidebar.elegida = rel;          // lo siguiente que se cree, dentro
                             return;
                         }
-                        if (corte > 0) sidebar.revealFolder(enArbol.slice(0, corte));
-                        sidebar.elegida = relPath;
-                        root.openFile(relPath);
+                        if (corte > 0) sidebar.revealFolder(rel.slice(0, corte));
+                        sidebar.elegida = root.standalone ? abs : rel;
+                        root.openFile(root._pathForTab(abs));
                     }
                 }
             }
         }
+    }
+
+    FolderDialog {
+        id: ubicacionDialog
+        title: "Dónde crearlo"
+        onAccepted: newEntryDialog.ponerCarpeta(app.localPath(selectedFolder))
     }
 
     // Diálogos que no se ven al abrir: se compilan y crean al primer uso (ver `Perezoso`).
